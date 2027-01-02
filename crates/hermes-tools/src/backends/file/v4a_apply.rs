@@ -459,7 +459,13 @@ fn apply_hunks(path: &str, current: &str, hunks: &[Hunk]) -> Result<String, Stri
                     found.count
                 )));
             }
-            Some(found) => text = view.replace(&[(found.start, found.end)], &replace),
+            Some(found) => {
+                let matched = &view.text()[found.start..found.end];
+                if let Some(why) = LocalPatchBackend::hidden_secret_refusal(&search, matched) {
+                    return Err(fail(&why));
+                }
+                text = view.replace(&[(found.start, found.end)], &replace);
+            }
             None if !already_applied(view.text(), &search, &replace) => {
                 return Err(fail("not found"))
             }

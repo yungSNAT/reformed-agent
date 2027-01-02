@@ -348,6 +348,44 @@ fn hunks_follow_upstreams_matching_rules() {
 }
 
 #[test]
+fn a_loose_match_never_writes_over_a_secret_shown_as_a_mask() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("app.yml");
+    let original = "service:\n  name: billing\n  region: eu-west-1\n  api_key: fake-value-0123456789-abcdef\n  timeout: 30\n  retries: 2\n";
+    std::fs::write(&file, original).unwrap();
+
+    let shown = "  name: billing\n  region: eu-west-1\n  api_key: ***\n  timeout: 30";
+    let replaced = run(json!({
+        "path": file.to_str().unwrap(),
+        "old_string": shown,
+        "new_string": shown.replace("30", "60"),
+    }));
+    let patched = v4a(&[
+        &header("Update", &file),
+        "   name: billing",
+        "   region: eu-west-1",
+        "   api_key: ***",
+        "-  timeout: 30",
+        "+  timeout: 60",
+    ]);
+    for refused in [replaced, patched] {
+        let error = refused.unwrap_err().to_string();
+        assert!(error.contains("stands for a hidden secret"), "{error}");
+        assert_eq!(read(&file), original);
+    }
+
+    // Asterisks that the file itself holds do not stop a loose match.
+    std::fs::write(&file, "start\n***\nThe counter was 7.\nend\n").unwrap();
+    run(json!({
+        "path": file.to_str().unwrap(),
+        "old_string": "start\n***\nThe counter was 8.\nend",
+        "new_string": "done",
+    }))
+    .unwrap();
+    assert_eq!(read(&file), "done\n");
+}
+
+#[test]
 fn a_patch_that_does_not_parse_is_refused() {
     let err = run(json!({"patch": "*** Begin Patch\n*** Update File: x.txt\n*** End Patch"}))
         .expect_err("an update without hunks must not parse");
