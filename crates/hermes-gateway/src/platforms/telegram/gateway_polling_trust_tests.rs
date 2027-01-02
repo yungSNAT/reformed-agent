@@ -146,6 +146,43 @@ async fn a_turn_cut_off_by_a_restart_is_not_run_when_its_updates_come_again() {
 }
 
 #[tokio::test]
+async fn text_that_a_cut_off_photo_overtook_still_runs() {
+    let server = MockServer::start().await;
+    let home = tempfile::tempdir().expect("fixture home");
+    let record = crate::reply_recovery::PendingReply {
+        session_key: "telegram:42".into(),
+        platform: "telegram".into(),
+        chat_id: "42".into(),
+        thread_id: None,
+        message_id: Some("11".into()),
+        process: "4242-1".into(),
+        reply: None,
+        attempts: 0,
+    };
+    let records = crate::reply_recovery::records_dir(home.path());
+    crate::reply_recovery::write(&records, &record).expect("a record of the photo's turn");
+    let (adapter, gateway, captured) = setup_gateway_with_capture(&server.uri()).await;
+    gateway.enable_reply_recovery(home.path(), |_| false);
+
+    let photo: Update = serde_json::from_value(json!({"update_id":11, "message":{
+        "message_id":11, "chat":{"id":42, "type":"private"}, "from":{"id":42, "is_bot":false},
+        "photo":[{"file_id":"fixture", "file_unique_id":"fixture", "width":1, "height":1}]
+    }}))
+    .expect("photo fixture");
+    let delay = Duration::from_millis(5);
+    let mut batcher = TelegramTextBatcher::new(delay);
+    adapter
+        .dispatch_polled_batch(
+            &gateway,
+            vec![text_update(10, "what is this?"), photo],
+            delay,
+            &mut batcher,
+        )
+        .await;
+    assert_eq!(*captured.lock().expect("capture lock"), ["what is this?"]);
+}
+
+#[tokio::test]
 async fn unreadable_checkpoint_retries_before_an_empty_poll_can_overwrite_it() {
     let dir = tempfile::tempdir().expect("fixture directory");
     let path = dir.path().join("checkpoint.json");

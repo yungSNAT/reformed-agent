@@ -170,11 +170,14 @@ impl TelegramAdapter {
             return;
         };
         // Telegram sends the batch of a cut-off turn again. Joined texts go by the id of the
-        // last one, so text that waits here belongs to that turn. A button has no id of its own.
+        // last one, so text that waits here belongs to that turn. A photo or file overtakes
+        // waiting text, which then never ran. A button has no id of its own.
         if msg.callback_query_id.is_none()
             && gateway.was_cut_off(&telegram_gateway_message(msg.clone()))
         {
-            text_batcher.take_from_sender_of(&msg);
+            if telegram_should_batch_text(&msg) {
+                text_batcher.take_from_sender_of(&msg);
+            }
             return;
         }
         // Joined to earlier text, a command such as `/stop` would reach the agent as words.
