@@ -1139,10 +1139,12 @@ mod tests {
     async fn search_modes_report_every_file_and_say_when_a_page_is_cut() {
         let tmp = tempfile::tempdir().unwrap();
         for dir in ["a", "b"] {
-            std::fs::create_dir(tmp.path().join(dir)).unwrap();
+            tokio::fs::create_dir(tmp.path().join(dir)).await.unwrap();
             for file in 0..3 {
                 let path = tmp.path().join(dir).join(format!("f{file}.txt"));
-                std::fs::write(path, "needle here\n".repeat(30)).unwrap();
+                tokio::fs::write(path, "needle here\n".repeat(30))
+                    .await
+                    .unwrap();
             }
         }
         let search = async |mode, limit, offset| -> Value {
