@@ -337,10 +337,10 @@ async fn profile_create_starts_from_the_current_settings() {
             profile_args(action, name),
         )
     };
-    std::fs::write(
+    tokio::fs::write(
         &config_path,
         "model: custom:mock-model\npersonality: pirate\nmax_turns: 12\n",
-    )
+    ).await
     .expect("write config");
     let original = (
         Some("custom:mock-model".to_owned()),
@@ -354,20 +354,21 @@ async fn profile_create_starts_from_the_current_settings() {
     assert_eq!(settings(), original);
 
     // The saved values are the way back after the settings change.
-    std::fs::write(
+    tokio::fs::write(
         &config_path,
         "model: openai:gpt-4o\npersonality: brief\nmax_turns: 3\n",
-    )
+    ).await
     .expect("change config");
     run("use", "work").await.expect("switch back");
     assert_eq!(settings(), original);
 
-    std::fs::write(&config_path, "model: [\n").expect("break config");
+    tokio::fs::write(&config_path, "model: [\n").await.expect("break config");
     let err = run("create", "other")
         .await
         .expect_err("unreadable settings");
     assert!(err.to_string().contains("config.yaml"), "{err}");
-    assert!(!tmp.path().join("profiles").join("other.yaml").exists());
+    let other = tmp.path().join("profiles").join("other.yaml");
+    assert!(!tokio::fs::try_exists(other).await.expect("look for profile"));
 }
 
 #[test]
