@@ -270,7 +270,10 @@ fn resolve_skill_dir(name: &str, roots: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
+/// The skill under `root` whose folder is called `name`, else the one whose
+/// frontmatter gives that name, as `skills_list` shows it.
 fn find_skill_dir_by_name(root: &Path, name: &str) -> Option<PathBuf> {
+    let mut by_listed_name = None;
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -288,12 +291,16 @@ fn find_skill_dir_by_name(root: &Path, name: &str) -> Option<PathBuf> {
             if path.file_name() != Some(OsStr::new("SKILL.md")) {
                 continue;
             }
-            if dir.file_name().and_then(|n| n.to_str()) == Some(name) {
+            let folder = dir.file_name().and_then(OsStr::to_str).unwrap_or_default();
+            if folder == name {
                 return Some(dir);
+            }
+            if by_listed_name.is_none() && hermes_skills::read_skill_name(&path, folder) == name {
+                by_listed_name = Some(dir.clone());
             }
         }
     }
-    None
+    by_listed_name
 }
 
 fn validate_within_skill_dir(path: &Path, root: &Path) -> Result<(), String> {
@@ -734,6 +741,38 @@ mod tests {
             payload["content"],
             Value::String("API docs here".to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn skill_view_reads_files_of_a_skill_by_its_listed_name() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        for (folder, name) in [
+            ("creative/creative-ideation", "ideation"),
+            ("vllm", "serve"),
+        ] {
+            let dir = root.join(folder);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\n---\n# Skill"),
+            )
+            .unwrap();
+            fs::write(dir.join("extra.md"), format!("text of {name}")).unwrap();
+        }
+        let handler =
+            SkillViewHandler::with_skill_roots(Arc::new(MockSkillProvider), vec![root.clone()]);
+        let view = |name: &str| handler.execute(json!({"name": name, "file_path": "extra.md"}));
+        assert!(view("ideation").await.unwrap().contains("text of ideation"));
+        assert!(view("serve").await.unwrap().contains("text of serve"));
+        assert!(view("other").await.unwrap().contains("not found"));
+
+        // A folder of that name comes first, as in the skill store.
+        let folder = root.join("tools/serve");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("SKILL.md"), "# Skill").unwrap();
+        fs::write(folder.join("extra.md"), "text of the folder").unwrap();
+        assert!(view("serve").await.unwrap().contains("text of the folder"));
     }
 
     #[tokio::test]
