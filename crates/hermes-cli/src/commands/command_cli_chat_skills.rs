@@ -696,6 +696,46 @@ fn recorded_skill_dir(
     )))
 }
 
+/// The folder, below `skills_dir`, of the installed skill that `skills list` shows as `name`.
+///
+/// # Errors
+///
+/// Returns an error when more than one skill has that name.
+fn named_skill_folder(skills_dir: &Path, name: &str) -> Result<Option<String>, AgentError> {
+    let mut folders: Vec<String> = collect_local_skill_summaries(skills_dir)
+        .into_iter()
+        .filter(|summary| summary.name == name)
+        .map(|summary| summary.relative_dir)
+        .collect();
+    if folders.len() > 1 {
+        return Err(AgentError::Config(format!(
+            "More than one skill is named '{name}', so nothing was deleted. Name its folder: {}",
+            folders.join(", ")
+        )));
+    }
+    Ok(folders.pop())
+}
+
+/// The folders that `skills check` reports: each installed skill, and each top-level folder that
+/// holds none.
+fn skill_folders_to_check(skills_dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    collect_local_skill_files(skills_dir, &mut files);
+    let mut folders: Vec<PathBuf> = files
+        .iter()
+        .filter_map(|skill_md| skill_md.parent().map(Path::to_path_buf))
+        .collect();
+    for entry in std::fs::read_dir(skills_dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let hidden = entry.file_name().to_string_lossy().starts_with('.');
+        if path.is_dir() && !hidden && !folders.iter().any(|folder| folder.starts_with(&path)) {
+            folders.push(path);
+        }
+    }
+    folders.sort();
+    folders
+}
+
 /// Removes the folder of each record named `name`, or `<skills_dir>/<name>` when there is none, and
 /// returns what to tell the user. A record that cannot be read or updated does not stop the removal.
 /// Asks before it deletes anything, unless `yes` already answers that.
@@ -709,7 +749,13 @@ fn uninstall_skill(skills_dir: &Path, name: &str, yes: bool) -> Result<String, A
         .map(|entry| recorded_skill_dir(skills_dir, entry))
         .collect::<Result<Vec<_>, _>>()?;
     if targets.is_empty() {
-        targets.push(skill_dir_to_remove(skills_dir, name)?);
+        let mut target = skill_dir_to_remove(skills_dir, name)?;
+        if target.symlink_metadata().is_err() {
+            if let Some(folder) = named_skill_folder(skills_dir, name)? {
+                target = skill_dir_to_remove(skills_dir, &folder)?;
+            }
+        }
+        targets.push(target);
     }
     let mut present = Vec::new();
     let mut deletes = Vec::new();
@@ -1099,16 +1145,9 @@ pub async fn handle_cli_skills(
                 println!("Checking all installed skills...");
                 let mut ok = 0u32;
                 let mut issues = 0u32;
-                for entry in read_dir_entries(&skills_dir).await.unwrap_or_default() {
-                    let path = entry.path();
-                    if !path.is_dir() {
-                        continue;
-                    }
-                    let dir_name = path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .to_string();
+                for path in skill_folders_to_check(&skills_dir) {
+                    let dir_name =
+                        path_to_forward_slashes(path.strip_prefix(&skills_dir).unwrap_or(&path));
                     let skill_md = path.join("SKILL.md");
                     if !skill_md.exists() {
                         println!("  ✗ {} — missing SKILL.md", dir_name);
@@ -1128,7 +1167,13 @@ pub async fn handle_cli_skills(
                 }
                 println!("\n{} healthy, {} with issues.", ok, issues);
             } else {
-                let skill_path = skills_dir.join(&skill_name);
+                let mut skill_path = skills_dir.join(&skill_name);
+                if !tokio::fs::try_exists(&skill_path).await.unwrap_or(false) {
+                    let found = find_local_skill_markdown(&skills_dir, &skill_name);
+                    if let Some(folder) = found.as_deref().and_then(Path::parent) {
+                        skill_path = folder.to_path_buf();
+                    }
+                }
                 let skill_md = skill_path.join("SKILL.md");
                 if !skill_path.exists() {
                     println!("Skill '{}' not found.", skill_name);

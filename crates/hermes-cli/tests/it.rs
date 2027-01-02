@@ -23,6 +23,8 @@ mod cli_auth_platforms;
 mod cli_auth_verify;
 #[path = "cli_bench.rs"]
 mod cli_bench;
+#[path = "cli_category_skills.rs"]
+mod cli_category_skills;
 #[path = "cli_config_show.rs"]
 mod cli_config_show;
 #[path = "cli_credential_store.rs"]

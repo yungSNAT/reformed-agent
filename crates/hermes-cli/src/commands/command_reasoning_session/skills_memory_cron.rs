@@ -366,8 +366,12 @@ struct LocalSkillSummary {
 }
 
 fn collect_local_skill_summaries(skills_dir: &Path) -> Vec<LocalSkillSummary> {
-    let mut summaries = Vec::new();
-    collect_local_skill_summaries_rec(skills_dir, skills_dir, &mut summaries);
+    let mut files = Vec::new();
+    collect_local_skill_files(skills_dir, &mut files);
+    let mut summaries: Vec<_> = files
+        .iter()
+        .filter_map(|skill_md| read_local_skill_summary(skills_dir, skill_md))
+        .collect();
     let revoked = hermes_skills::RevokedInstalls::read(&[skills_dir]);
     for summary in &mut summaries {
         let folder = skills_dir.join(&summary.relative_dir);
@@ -383,12 +387,11 @@ fn collect_local_skill_summaries(skills_dir: &Path) -> Vec<LocalSkillSummary> {
     summaries
 }
 
-fn collect_local_skill_summaries_rec(root: &Path, dir: &Path, out: &mut Vec<LocalSkillSummary>) {
+/// Adds the `SKILL.md` of each skill in `dir`, or in a category folder below it, to `out`.
+fn collect_local_skill_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let skill_md = dir.join("SKILL.md");
     if skill_md.exists() {
-        if let Some(summary) = read_local_skill_summary(root, &skill_md) {
-            out.push(summary);
-        }
+        out.push(skill_md);
         return;
     }
 
@@ -410,7 +413,7 @@ fn collect_local_skill_summaries_rec(root: &Path, dir: &Path, out: &mut Vec<Loca
         if name.to_string_lossy().starts_with('.') {
             continue;
         }
-        collect_local_skill_summaries_rec(root, &path, out);
+        collect_local_skill_files(&path, out);
     }
 }
 
