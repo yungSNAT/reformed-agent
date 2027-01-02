@@ -107,16 +107,22 @@ async fn a_turn_cut_off_by_a_restart_is_not_run_when_its_updates_come_again() {
         () = tokio::time::sleep(Duration::from_secs(10)) => panic!("the turn must start"),
     }
     // The record as another process would have left it.
-    let files = std::fs::read_dir(&records).expect("records").flatten();
-    let path = files
-        .map(|entry| entry.path())
-        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .expect("a record of the turn");
+    let mut files = tokio::fs::read_dir(&records).await.expect("records");
+    let path = loop {
+        let file = files.next_entry().await.expect("records");
+        let path = file.expect("a record of the turn").path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            break path;
+        }
+    };
     let mut record: crate::reply_recovery::PendingReply =
-        serde_json::from_slice(&std::fs::read(&path).expect("record")).expect("record JSON");
+        serde_json::from_slice(&tokio::fs::read(&path).await.expect("record"))
+            .expect("record JSON");
     assert_eq!(record.message_id.as_deref(), Some("11"));
     record.process = "4242-1".into();
-    std::fs::write(&path, serde_json::to_vec(&record).expect("JSON")).expect("write record");
+    tokio::fs::write(&path, serde_json::to_vec(&record).expect("JSON"))
+        .await
+        .expect("write record");
 
     let (adapter, gateway, captured) = setup_gateway_with_capture(&server.uri()).await;
     gateway.enable_reply_recovery(home.path(), |_| false);
