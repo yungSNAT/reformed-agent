@@ -688,6 +688,95 @@ function flushBuffer(buffer: string, styles: AnsiCode[], stylePool: StylePool, o
  * the caller can record it in screen.softWrap without re-walking the
  * line via stringWidth(). Caller computes the debug cell-count as end-x.
  */
+function isSimplePrintableAscii(line: string): boolean {
+  for (let i = 0; i < line.length; i++) {
+    const code = line.charCodeAt(i)
+
+    if (code < 0x20 || code >= 0x7f) {
+      return false
+    }
+  }
+
+  return true
+}
+
+function expandRowDamage(screen: Screen, startX: number, endX: number, y: number): void {
+  const d = screen.damage
+
+  if (!d) {
+    screen.damage = { x: startX, y, width: endX - startX, height: 1 }
+
+    return
+  }
+
+  const right = d.x + d.width
+  const bottom = d.y + d.height
+
+  if (startX < d.x) {
+    d.width += d.x - startX
+    d.x = startX
+  }
+
+  if (endX > right) {
+    d.width = endX - d.x
+  }
+
+  if (y < d.y) {
+    d.height += d.y - y
+    d.y = y
+  } else if (y >= bottom) {
+    d.height = y - d.y + 1
+  }
+}
+
+function canWriteAsciiLine(line: string, x: number, y: number): boolean {
+  return line.length > 0 && Number.isInteger(x) && Number.isInteger(y) && isSimplePrintableAscii(line)
+}
+
+function writeAsciiCellFallback(screen: Screen, char: string, offsetX: number, y: number, styleId: number): void {
+  setCellAt(screen, offsetX, y, {
+    char,
+    styleId,
+    width: CellWidth.Narrow,
+    hyperlink: undefined
+  })
+}
+
+function writeAsciiLineToScreen(screen: Screen, line: string, x: number, y: number, stylePool: StylePool): number {
+  const endOffset = x + line.length
+  const startX = Math.max(0, x)
+  const endX = Math.min(endOffset, screen.width)
+
+  if (y < 0 || y >= screen.height || startX >= endX) {
+    return endOffset
+  }
+
+  const cells = screen.cells
+  const written = screen.written
+  const charPool = screen.charPool
+  const emptyStyleId = stylePool.none
+  const packedStyle = emptyStyleId << 17
+  const rowBase = y * screen.width
+
+  for (let offsetX = startX; offsetX < endX; offsetX++) {
+    const idx = rowBase + offsetX
+    const ci = idx << 1
+    const ch = line[offsetX - x]!
+
+    if ((cells[ci + 1]! & 3) === CellWidth.Narrow) {
+      cells[ci] = charPool.intern(ch)
+      cells[ci + 1] = packedStyle
+      written[idx] = 1
+    } else {
+      writeAsciiCellFallback(screen, ch, offsetX, y, emptyStyleId)
+    }
+  }
+
+  expandRowDamage(screen, startX, endX, y)
+
+  return endOffset
+}
+
 function writeLineToScreen(
   screen: Screen,
   line: string,
@@ -697,6 +786,10 @@ function writeLineToScreen(
   stylePool: StylePool,
   charCache: Map<string, ClusteredChar[]>
 ): number {
+  if (canWriteAsciiLine(line, x, y)) {
+    return writeAsciiLineToScreen(screen, line, x, y, stylePool)
+  }
+
   let characters = charCache.get(line)
 
   if (!characters) {

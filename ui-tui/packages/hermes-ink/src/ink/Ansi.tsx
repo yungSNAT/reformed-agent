@@ -7,7 +7,12 @@ import { c as _c } from 'react/compiler-runtime'
 import Link from './components/Link.js'
 import Text from './components/Text.js'
 import type { Color } from './styles.js'
-import { type NamedColor, Parser, type Color as TermioColor, type TextStyle } from './termio.js'
+import { type NamedColor, type Color as TermioColor, type TextStyle } from './termio.js'
+import { C0 } from './termio/ansi.js'
+import { parseOSC } from './termio/osc.js'
+import { applySGR } from './termio/sgr.js'
+import { createTokenizer } from './termio/tokenize.js'
+import { defaultStyle as termioDefaultStyle } from './termio/types.js'
 type Props = {
   children?: ReactNode
   /** When true, force all text to be rendered with dim styling */
@@ -174,50 +179,94 @@ export const Ansi = React.memo(function Ansi(t0: Props) {
   return t3
 })
 
-/**
- * Parse an ANSI string into spans using the termio parser.
- */
-function parseToSpans(input: string): Span[] {
-  const parser = new Parser()
-  const actions = parser.feed(input)
-  const spans: Span[] = []
-  let currentHyperlink: string | undefined
+type AnsiParseState = {
+  style: TextStyle
+  hyperlink: string | undefined
+}
 
-  for (const action of actions) {
-    if (action.type === 'link') {
-      if (action.action.type === 'start') {
-        currentHyperlink = action.action.url
-      } else {
-        currentHyperlink = undefined
-      }
+function applySgrSequence(seq: string, state: AnsiParseState): void {
+  const params = seq.slice(2, -1)
+  const firstParam = params.charCodeAt(0)
+
+  if (params.length === 0 || (firstParam !== 63 && firstParam !== 62 && firstParam !== 61)) {
+    state.style = applySGR(params, state.style)
+  }
+}
+
+function applyOscSequence(seq: string, state: AnsiParseState): void {
+  let content = seq.slice(2)
+
+  if (content.endsWith('\x07')) {
+    content = content.slice(0, -1)
+  } else if (content.endsWith('\x1b\\')) {
+    content = content.slice(0, -2)
+  }
+
+  const action = parseOSC(content)
+
+  if (action?.type === 'link') {
+    state.hyperlink = action.action.type === 'start' ? action.action.url : undefined
+  }
+}
+
+function applySequenceState(seq: string, state: AnsiParseState): void {
+  if (seq.length < 3 || seq.charCodeAt(0) !== C0.ESC) {
+    return
+  }
+
+  const second = seq.charCodeAt(1)
+
+  if (second === 0x5b && seq.charCodeAt(seq.length - 1) === 0x6d) {
+    applySgrSequence(seq, state)
+
+    return
+  }
+
+  if (second === 0x5d) {
+    applyOscSequence(seq, state)
+  }
+}
+
+function appendSpanText(spans: Span[], text: string, state: AnsiParseState): void {
+  const props = textStyleToSpanProps(state.style)
+
+  if (state.hyperlink) {
+    props.hyperlink = state.hyperlink
+  }
+
+  const lastSpan = spans[spans.length - 1]
+
+  if (lastSpan && propsEqual(lastSpan.props, props)) {
+    lastSpan.text += text
+  } else {
+    spans.push({
+      text,
+      props
+    })
+  }
+}
+
+/**
+ * Parse an ANSI string into spans using the termio tokenizer and SGR/OSC parsers.
+ */
+export function parseToSpans(input: string): Span[] {
+  const tokens = createTokenizer().feed(input)
+  const spans: Span[] = []
+  const state: AnsiParseState = { style: termioDefaultStyle(), hyperlink: undefined }
+
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!
+
+    if (token.type === 'sequence') {
+      applySequenceState(token.value, state)
 
       continue
     }
 
-    if (action.type === 'text') {
-      const text = action.graphemes.map(g => g.value).join('')
+    const text = token.value.includes('\x07') ? token.value.replaceAll('\x07', '') : token.value
 
-      if (!text) {
-        continue
-      }
-
-      const props = textStyleToSpanProps(action.style)
-
-      if (currentHyperlink) {
-        props.hyperlink = currentHyperlink
-      }
-
-      // Try to merge with previous span if props match
-      const lastSpan = spans[spans.length - 1]
-
-      if (lastSpan && propsEqual(lastSpan.props, props)) {
-        lastSpan.text += text
-      } else {
-        spans.push({
-          text,
-          props
-        })
-      }
+    if (text) {
+      appendSpanText(spans, text, state)
     }
   }
 

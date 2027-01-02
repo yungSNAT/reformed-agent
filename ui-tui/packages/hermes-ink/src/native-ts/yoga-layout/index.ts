@@ -412,6 +412,33 @@ export class Node {
   _fbAvailCross = NaN
   _fbCrossMode: MeasureMode = 0
   _fbGen = -1
+  _fbCrossSize = NaN
+  _fbCrossArg = NaN
+  _fbCrossArgMode: MeasureMode = 0
+  _fbMainArg = NaN
+  _fbFromMeasure = false
+  _fbIsMainRow = false
+  _subPctW = false
+  _subPctH = false
+  _layoutGen = -1
+  _rScale = NaN
+  _rAbsL = NaN
+  _rAbsT = NaN
+  _rInL = NaN
+  _rInT = NaN
+  _rInW = NaN
+  _rInH = NaN
+  _rOutL = NaN
+  _rOutT = NaN
+  _rOutW = NaN
+  _rOutH = NaN
+  _mfGen = -1
+  _mfInW = NaN
+  _mfInH = NaN
+  _mfWM: MeasureMode = 0
+  _mfHM: MeasureMode = 0
+  _mfOutW = NaN
+  _mfOutH = NaN
   _cIn: Float64Array | null = null
   _cOut: Float64Array | null = null
   _cGen = -1
@@ -490,6 +517,12 @@ export class Node {
     this._cN = 0
     this._cWr = 0
     this._fbBasis = NaN
+    this._fbFromMeasure = false
+    this._subPctW = false
+    this._subPctH = false
+    this._layoutGen = -1
+    this._mfGen = -1
+    this._rAbsL = NaN
   }
   markDirty(): void {
     this.isDirty_ = true
@@ -507,10 +540,14 @@ export class Node {
   markLayoutSeen(): void {}
   setMeasureFunc(fn: MeasureFunction | null): void {
     this.measureFunc = fn
+    this._mfGen = -1
+    this._rAbsL = NaN
     this.markDirty()
   }
   unsetMeasureFunc(): void {
     this.measureFunc = null
+    this._mfGen = -1
+    this._rAbsL = NaN
     this.markDirty()
   }
   getComputedLeft(): number {
@@ -845,7 +882,7 @@ export class Node {
   }
 }
 const DEFAULT_CONFIG = createConfig()
-const CACHE_SLOTS = 4
+const CACHE_SLOTS = 8
 
 function cacheWrite(
   node: Node,
@@ -1013,6 +1050,7 @@ function layoutNode(
     node._lFW = forceWidth
     node._lFH = forceHeight
     node._hasL = true
+    node._layoutGen = _generation
     node.isDirty_ = false
 
     if (wasDirty) {
@@ -1083,16 +1121,15 @@ function layoutNode(
 
     const innerH = hMode === MeasureMode.Undefined ? NaN : Math.max(0, height - paddingBorderHeight)
 
-    _yogaMeasureCalls++
-    const measured = node.measureFunc(innerW, wMode, innerH, hMode)
+    measureLeafCached(node, innerW, wMode, innerH, hMode, wasDirty)
     node.layout.width =
       wMode === MeasureMode.Exactly
         ? width
-        : boundAxis(style, true, (measured.width ?? 0) + paddingBorderWidth, ownerWidth, ownerHeight)
+        : boundAxis(style, true, node._mfOutW + paddingBorderWidth, ownerWidth, ownerHeight)
     node.layout.height =
       hMode === MeasureMode.Exactly
         ? height
-        : boundAxis(style, false, (measured.height ?? 0) + paddingBorderHeight, ownerWidth, ownerHeight)
+        : boundAxis(style, false, node._mfOutH + paddingBorderHeight, ownerWidth, ownerHeight)
     commitCacheOutputs(node, performLayout)
     cacheWrite(
       node,
@@ -1149,14 +1186,18 @@ function layoutNode(
   const gapMain = resolveGap(style, isMainRow ? Gutter.Column : Gutter.Row, innerMainSize)
   const flowChildren: Node[] = []
   const absChildren: Node[] = []
-  collectLayoutChildren(node, flowChildren, absChildren)
+  collectLayoutChildren(node, flowChildren, absChildren, performLayout)
   const ownerW = isDefined(width) ? width : NaN
   const ownerH = isDefined(height) ? height : NaN
   const isWrap = style.flexWrap !== Wrap.NoWrap
   const gapCross = resolveGap(style, isMainRow ? Gutter.Row : Gutter.Column, innerCrossSize)
 
+  node._subPctW = false
+  node._subPctH = false
+
   for (const c of flowChildren) {
     c._flexBasis = computeFlexBasis(c, mainAxis, innerMainSize, innerCrossSize, crossMode, ownerW, ownerH)
+    updateSubtreePctFlags(node, c, isMainRow)
   }
 
   const lines: Node[][] = []
@@ -1253,6 +1294,17 @@ function layoutNode(
       } else if (!isWrap && isDefined(innerCrossSize)) {
         childCrossSize = Math.max(0, innerCrossSize - cMarginCross)
         childCrossMode = MeasureMode.AtMost
+      }
+
+      if (
+        !performLayout &&
+        !isBaseline &&
+        canReuseFlexBasisMeasure(c, isMainRow, childCrossSize, childCrossMode, ownerW, ownerH)
+      ) {
+        c._crossSize = c._fbCrossSize
+        lineCross = Math.max(lineCross, c._crossSize + cMarginCross)
+
+        continue
       }
 
       const cw = isMainRow ? c._mainSize : childCrossSize
@@ -1771,6 +1823,263 @@ function alignAbsolute(
   }
 }
 
+function isLeafMeasureFresh(node: Node, wasDirty: boolean, wMode: MeasureMode, hMode: MeasureMode): boolean {
+  return (
+    (!wasDirty || node._mfGen === _generation) && node._mfGen !== -1 && node._mfWM === wMode && node._mfHM === hMode
+  )
+}
+
+function canReuseLeafMeasure(
+  node: Node,
+  innerW: number,
+  wMode: MeasureMode,
+  innerH: number,
+  hMode: MeasureMode,
+  wasDirty: boolean
+): boolean {
+  return (
+    isLeafMeasureFresh(node, wasDirty, wMode, hMode) && sameFloat(node._mfInW, innerW) && sameFloat(node._mfInH, innerH)
+  )
+}
+
+function measureLeafCached(
+  node: Node,
+  innerW: number,
+  wMode: MeasureMode,
+  innerH: number,
+  hMode: MeasureMode,
+  wasDirty: boolean
+): void {
+  if (canReuseLeafMeasure(node, innerW, wMode, innerH, hMode, wasDirty)) {
+    _yogaCacheHits++
+
+    return
+  }
+
+  _yogaMeasureCalls++
+  const measured = node.measureFunc!(innerW, wMode, innerH, hMode)
+  node._mfGen = _generation
+  node._mfInW = innerW
+  node._mfInH = innerH
+  node._mfWM = wMode
+  node._mfHM = hMode
+  node._mfOutW = measured.width ?? 0
+  node._mfOutH = measured.height ?? 0
+}
+
+function hasPercentEdge(edges: Value[]): boolean {
+  for (let i = 0; i < edges.length; i++) {
+    if (edges[i]!.unit === Unit.Percent) {
+      return true
+    }
+  }
+
+  return false
+}
+
+function hasPercentAxisDims(size: Value, minSize: Value, maxSize: Value): boolean {
+  return size.unit === Unit.Percent || minSize.unit === Unit.Percent || maxSize.unit === Unit.Percent
+}
+
+function hasPercentWidthEdges(c: Node): boolean {
+  const s = c.style
+
+  return (
+    (c._hasPadding && hasPercentEdge(s.padding)) ||
+    (c._hasMargin && hasPercentEdge(s.margin)) ||
+    (c._hasPosition && hasPercentEdge(s.position))
+  )
+}
+
+function childDependsOnOwnerWidthPct(c: Node, isParentRow: boolean): boolean {
+  const s = c.style
+
+  return (
+    c._subPctW ||
+    hasPercentAxisDims(s.width, s.minWidth, s.maxWidth) ||
+    (isParentRow && s.flexBasis.unit === Unit.Percent) ||
+    hasPercentWidthEdges(c)
+  )
+}
+
+function childDependsOnOwnerHeightPct(c: Node, isParentRow: boolean): boolean {
+  const s = c.style
+
+  return (
+    c._subPctH ||
+    hasPercentAxisDims(s.height, s.minHeight, s.maxHeight) ||
+    (!isParentRow && s.flexBasis.unit === Unit.Percent) ||
+    (c._hasPosition && hasPercentEdge(s.position))
+  )
+}
+
+function updateSubtreePctFlags(node: Node, child: Node, isMainRow: boolean): void {
+  if (!node._subPctW && childDependsOnOwnerWidthPct(child, isMainRow)) {
+    node._subPctW = true
+  }
+
+  if (!node._subPctH && childDependsOnOwnerHeightPct(child, isMainRow)) {
+    node._subPctH = true
+  }
+}
+
+function flexBasisCacheMatchesOwner(
+  c: Node,
+  childCrossSize: number,
+  childCrossMode: MeasureMode,
+  ownerW: number,
+  ownerH: number
+): boolean {
+  return (
+    childCrossMode === c._fbCrossArgMode &&
+    sameFloat(c._mainSize, c._flexBasis) &&
+    sameFloat(childCrossSize, c._fbCrossArg) &&
+    sameFloat(ownerW, c._fbOwnerW) &&
+    sameFloat(ownerH, c._fbOwnerH)
+  )
+}
+
+function hasSubtreePct(c: Node, isMainRow: boolean): boolean {
+  return isMainRow ? c._subPctW : c._subPctH
+}
+
+function canReuseFlexBasisMeasure(
+  c: Node,
+  isMainRow: boolean,
+  childCrossSize: number,
+  childCrossMode: MeasureMode,
+  ownerW: number,
+  ownerH: number
+): boolean {
+  if (
+    !c._fbFromMeasure ||
+    c._fbGen !== _generation ||
+    c._fbIsMainRow !== isMainRow ||
+    c.style.flexWrap !== Wrap.NoWrap
+  ) {
+    return false
+  }
+
+  if (!flexBasisCacheMatchesOwner(c, childCrossSize, childCrossMode, ownerW, ownerH)) {
+    return false
+  }
+
+  return sameFloat(c._mainSize, c._fbMainArg) || !hasSubtreePct(c, isMainRow)
+}
+
+function storeFlexBasisBounds(
+  child: Node,
+  ownerWidth: number,
+  ownerHeight: number,
+  availableMain: number,
+  availableCross: number
+): void {
+  child._fbOwnerW = ownerWidth
+  child._fbOwnerH = ownerHeight
+  child._fbAvailMain = availableMain
+  child._fbAvailCross = availableCross
+}
+
+function storeFlexBasisResult(
+  child: Node,
+  basis: number,
+  fromMeasure: boolean,
+  isMainRow: boolean,
+  crossMode: MeasureMode
+): number {
+  child._fbBasis = basis
+  child._fbFromMeasure = fromMeasure
+  child._fbIsMainRow = isMainRow
+  child._fbCrossMode = crossMode
+  child._fbGen = _generation
+
+  return basis
+}
+
+function resolveCrossConstraintMode(
+  child: Node,
+  crossConstraint: number,
+  availableCross: number,
+  crossMode: MeasureMode
+): MeasureMode {
+  if (isDefined(crossConstraint)) {
+    return MeasureMode.Exactly
+  }
+
+  if (!isDefined(availableCross)) {
+    return MeasureMode.Undefined
+  }
+
+  return crossMode === MeasureMode.Exactly && isStretchAlign(child) ? MeasureMode.Exactly : MeasureMode.AtMost
+}
+
+function measureFlexBasisRow(
+  child: Node,
+  mainConstraint: number,
+  crossConstraint: number,
+  crossMode: MeasureMode,
+  ownerWidth: number,
+  ownerHeight: number
+): number {
+  const mainMode = isDefined(mainConstraint) ? MeasureMode.AtMost : MeasureMode.Undefined
+  layoutNode(child, mainConstraint, crossConstraint, mainMode, crossMode, ownerWidth, ownerHeight, false)
+  child._fbCrossSize = child.layout.height
+
+  return child.layout.width
+}
+
+function measureFlexBasisCol(
+  child: Node,
+  crossConstraint: number,
+  crossMode: MeasureMode,
+  ownerWidth: number,
+  ownerHeight: number
+): number {
+  layoutNode(child, crossConstraint, NaN, crossMode, MeasureMode.Undefined, ownerWidth, ownerHeight, false)
+  child._fbCrossSize = child.layout.width
+
+  return child.layout.height
+}
+
+function measureFlexBasis(child: Node, isMainRow: boolean, crossMode: MeasureMode): number {
+  const cs = child.style
+  const ownerWidth = child._fbOwnerW
+  const ownerHeight = child._fbOwnerH
+  const availableMain = child._fbAvailMain
+  const availableCross = child._fbAvailCross
+  const resolvedCross = isMainRow ? resolveValue(cs.height, ownerHeight) : resolveValue(cs.width, ownerWidth)
+  const crossConstraintMode = resolveCrossConstraintMode(child, resolvedCross, availableCross, crossMode)
+  const crossConstraint = isDefined(resolvedCross) ? resolvedCross : availableCross
+
+  const mainConstraint = isMainRow && isDefined(availableMain) && hasMeasureFuncInSubtree(child) ? availableMain : NaN
+
+  const b = isMainRow
+    ? measureFlexBasisRow(child, mainConstraint, crossConstraint, crossConstraintMode, ownerWidth, ownerHeight)
+    : measureFlexBasisCol(child, crossConstraint, crossConstraintMode, ownerWidth, ownerHeight)
+
+  child._fbCrossArg = crossConstraint
+  child._fbCrossArgMode = crossConstraintMode
+  child._fbMainArg = mainConstraint
+
+  return storeFlexBasisResult(child, b, true, isMainRow, crossMode)
+}
+
+function matchesFlexBasisCache(
+  child: Node,
+  isMainRow: boolean,
+  crossMode: MeasureMode,
+  ownerWidth: number,
+  ownerHeight: number
+): boolean {
+  return (
+    (child._fbGen === _generation || !child.isDirty_) &&
+    child._fbIsMainRow === isMainRow &&
+    child._fbCrossMode === crossMode &&
+    sameFloat(child._fbOwnerW, ownerWidth) &&
+    sameFloat(child._fbOwnerH, ownerHeight)
+  )
+}
+
 function computeFlexBasis(
   child: Node,
   mainAxis: FlexDirection,
@@ -1780,13 +2089,10 @@ function computeFlexBasis(
   ownerWidth: number,
   ownerHeight: number
 ): number {
-  const sameGen = child._fbGen === _generation
+  const isMainRow = isRow(mainAxis)
 
   if (
-    (sameGen || !child.isDirty_) &&
-    child._fbCrossMode === crossMode &&
-    sameFloat(child._fbOwnerW, ownerWidth) &&
-    sameFloat(child._fbOwnerH, ownerHeight) &&
+    matchesFlexBasisCache(child, isMainRow, crossMode, ownerWidth, ownerHeight) &&
     sameFloat(child._fbAvailMain, availableMain) &&
     sameFloat(child._fbAvailCross, availableCross)
   ) {
@@ -1794,74 +2100,21 @@ function computeFlexBasis(
   }
 
   const cs = child.style
-  const isMainRow = isRow(mainAxis)
   const basis = resolveValue(cs.flexBasis, availableMain)
 
-  if (isDefined(basis)) {
-    const b = Math.max(0, basis)
-    child._fbBasis = b
-    child._fbOwnerW = ownerWidth
-    child._fbOwnerH = ownerHeight
-    child._fbAvailMain = availableMain
-    child._fbAvailCross = availableCross
-    child._fbCrossMode = crossMode
-    child._fbGen = _generation
+  const fixed = isDefined(basis)
+    ? basis
+    : isMainRow
+      ? resolveValue(cs.width, ownerWidth)
+      : resolveValue(cs.height, ownerHeight)
 
-    return b
+  storeFlexBasisBounds(child, ownerWidth, ownerHeight, availableMain, availableCross)
+
+  if (isDefined(fixed)) {
+    return storeFlexBasisResult(child, Math.max(0, fixed), false, isMainRow, crossMode)
   }
 
-  const mainStyleDim = isMainRow ? cs.width : cs.height
-  const mainOwner = isMainRow ? ownerWidth : ownerHeight
-  const resolved = resolveValue(mainStyleDim, mainOwner)
-
-  if (isDefined(resolved)) {
-    const b = Math.max(0, resolved)
-    child._fbBasis = b
-    child._fbOwnerW = ownerWidth
-    child._fbOwnerH = ownerHeight
-    child._fbAvailMain = availableMain
-    child._fbAvailCross = availableCross
-    child._fbCrossMode = crossMode
-    child._fbGen = _generation
-
-    return b
-  }
-
-  const crossStyleDim = isMainRow ? cs.height : cs.width
-  const crossOwner = isMainRow ? ownerHeight : ownerWidth
-  let crossConstraint = resolveValue(crossStyleDim, crossOwner)
-
-  let crossConstraintMode: MeasureMode = isDefined(crossConstraint) ? MeasureMode.Exactly : MeasureMode.Undefined
-
-  if (!isDefined(crossConstraint) && isDefined(availableCross)) {
-    crossConstraint = availableCross
-    crossConstraintMode =
-      crossMode === MeasureMode.Exactly && isStretchAlign(child) ? MeasureMode.Exactly : MeasureMode.AtMost
-  }
-
-  let mainConstraint = NaN
-  let mainConstraintMode: MeasureMode = MeasureMode.Undefined
-
-  if (isMainRow && isDefined(availableMain) && hasMeasureFuncInSubtree(child)) {
-    mainConstraint = availableMain
-    mainConstraintMode = MeasureMode.AtMost
-  }
-
-  const mw = isMainRow ? mainConstraint : crossConstraint
-  const mh = isMainRow ? crossConstraint : mainConstraint
-  const mwMode = isMainRow ? mainConstraintMode : crossConstraintMode
-  const mhMode = isMainRow ? crossConstraintMode : mainConstraintMode
-  layoutNode(child, mw, mh, mwMode, mhMode, ownerWidth, ownerHeight, false)
-  const b = isMainRow ? child.layout.width : child.layout.height
-  child._fbBasis = b
-  child._fbOwnerW = ownerWidth
-  child._fbOwnerH = ownerHeight
-  child._fbAvailMain = availableMain
-  child._fbAvailCross = availableCross
-  child._fbCrossMode = crossMode
-  child._fbGen = _generation
-
-  return b
+  return measureFlexBasis(child, isMainRow, crossMode)
 }
 
 function hasMeasureFuncInSubtree(node: Node): boolean {
@@ -2143,11 +2396,12 @@ function zeroLayoutRecursive(node: Node): void {
     c.isDirty_ = true
     c._hasL = false
     c._hasM = false
+    c._rAbsL = NaN
     zeroLayoutRecursive(c)
   }
 }
 
-function collectLayoutChildren(node: Node, flow: Node[], abs: Node[]): void {
+function collectLayoutChildren(node: Node, flow: Node[], abs: Node[], performLayout: boolean): void {
   for (const c of node.children) {
     const disp = c.style.display
 
@@ -2156,13 +2410,20 @@ function collectLayoutChildren(node: Node, flow: Node[], abs: Node[]): void {
       c.layout.top = 0
       c.layout.width = 0
       c.layout.height = 0
+      c._layoutGen = _generation
       zeroLayoutRecursive(c)
     } else if (disp === Display.Contents) {
       c.layout.left = 0
       c.layout.top = 0
       c.layout.width = 0
       c.layout.height = 0
-      collectLayoutChildren(c, flow, abs)
+
+      if (performLayout) {
+        c.isDirty_ = false
+        c._layoutGen = _generation
+      }
+
+      collectLayoutChildren(c, flow, abs, performLayout)
     } else if (c.style.positionType === PositionType.Absolute) {
       abs.push(c)
     } else {
@@ -2171,8 +2432,50 @@ function collectLayoutChildren(node: Node, flow: Node[], abs: Node[]): void {
   }
 }
 
+function matchesRoundedInput(node: Node, l: Layout): boolean {
+  return node._rInL === l.left && node._rInT === l.top && node._rInW === l.width && node._rInH === l.height
+}
+
+function tryReuseRoundedLayout(node: Node, scale: number, absLeft: number, absTop: number): boolean {
+  const l = node.layout
+
+  if (
+    node._layoutGen === _generation ||
+    node._rScale !== scale ||
+    node._rAbsL !== absLeft ||
+    node._rAbsT !== absTop ||
+    !matchesRoundedInput(node, l)
+  ) {
+    return false
+  }
+
+  l.left = node._rOutL
+  l.top = node._rOutT
+  l.width = node._rOutW
+  l.height = node._rOutH
+
+  return true
+}
+
+function roundNodeLayoutBox(node: Node, scale: number, absNodeLeft: number, absNodeTop: number): void {
+  const l = node.layout
+  const isText = node.measureFunc !== null
+  const nodeWidth = l.width
+  const nodeHeight = l.height
+  const absRight = absNodeLeft + nodeWidth
+  const absBottom = absNodeTop + nodeHeight
+  const hasFracW = !isWholeNumber(nodeWidth * scale)
+  const hasFracH = !isWholeNumber(nodeHeight * scale)
+  l.left = roundValue(l.left, scale, false, isText)
+  l.top = roundValue(l.top, scale, false, isText)
+  l.width =
+    roundValue(absRight, scale, isText && hasFracW, isText && !hasFracW) - roundValue(absNodeLeft, scale, false, isText)
+  l.height =
+    roundValue(absBottom, scale, isText && hasFracH, isText && !hasFracH) - roundValue(absNodeTop, scale, false, isText)
+}
+
 function roundLayout(node: Node, scale: number, absLeft: number, absTop: number): void {
-  if (scale === 0) {
+  if (scale === 0 || tryReuseRoundedLayout(node, scale, absLeft, absTop)) {
     return
   }
 
@@ -2183,17 +2486,18 @@ function roundLayout(node: Node, scale: number, absLeft: number, absTop: number)
   const nodeHeight = l.height
   const absNodeLeft = absLeft + nodeLeft
   const absNodeTop = absTop + nodeTop
-  const isText = node.measureFunc !== null
-  l.left = roundValue(nodeLeft, scale, false, isText)
-  l.top = roundValue(nodeTop, scale, false, isText)
-  const absRight = absNodeLeft + nodeWidth
-  const absBottom = absNodeTop + nodeHeight
-  const hasFracW = !isWholeNumber(nodeWidth * scale)
-  const hasFracH = !isWholeNumber(nodeHeight * scale)
-  l.width =
-    roundValue(absRight, scale, isText && hasFracW, isText && !hasFracW) - roundValue(absNodeLeft, scale, false, isText)
-  l.height =
-    roundValue(absBottom, scale, isText && hasFracH, isText && !hasFracH) - roundValue(absNodeTop, scale, false, isText)
+  roundNodeLayoutBox(node, scale, absNodeLeft, absNodeTop)
+  node._rScale = scale
+  node._rAbsL = absLeft
+  node._rAbsT = absTop
+  node._rInL = nodeLeft
+  node._rInT = nodeTop
+  node._rInW = nodeWidth
+  node._rInH = nodeHeight
+  node._rOutL = l.left
+  node._rOutT = l.top
+  node._rOutW = l.width
+  node._rOutH = l.height
 
   for (const c of node.children) {
     roundLayout(c, scale, absNodeLeft, absNodeTop)

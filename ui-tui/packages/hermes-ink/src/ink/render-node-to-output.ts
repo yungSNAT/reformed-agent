@@ -490,7 +490,9 @@ function renderNodeToOutput(
       // cells, the blit above only restored this node's own rect — the
       // absolute descendants' cells are lost. Re-blit them from prevScreen
       // so the overlays survive.
-      blitEscapingAbsoluteDescendants(node, output, prevScreen, fx, fy, fw, fh)
+      if (node.absoluteDescendants > 0) {
+        blitEscapingAbsoluteDescendants(node, output, prevScreen, fx, fy, fw, fh)
+      }
 
       return
     }
@@ -1420,6 +1422,23 @@ function siblingSharesY(node: DOMElement, yogaNode: LayoutNode): boolean {
 // Example: PromptInputFooter's slash menu uses position='absolute' bottom='100%'
 // to float above the prompt; a spinner tick in the ScrollBox above re-renders
 // and overwrites those cells. Without this, the menu vanishes on the next frame.
+function rectEscapesBounds(cached: Rectangle, px: number, py: number, pr: number, pb: number): boolean {
+  const cx = Math.floor(cached.x)
+  const cy = Math.floor(cached.y)
+
+  return cx < px || cy < py || cx + Math.floor(cached.width) > pr || cy + Math.floor(cached.height) > pb
+}
+
+function blitFlooredRect(output: Output, prevScreen: Screen, cached: Rectangle): void {
+  output.blit(
+    prevScreen,
+    Math.floor(cached.x),
+    Math.floor(cached.y),
+    Math.floor(cached.width),
+    Math.floor(cached.height)
+  )
+}
+
 function blitEscapingAbsoluteDescendants(
   node: DOMElement,
   output: Output,
@@ -1444,21 +1463,19 @@ function blitEscapingAbsoluteDescendants(
 
       if (cached) {
         absoluteRectsCur.push(cached)
-        const cx = Math.floor(cached.x)
-        const cy = Math.floor(cached.y)
-        const cw = Math.floor(cached.width)
-        const ch = Math.floor(cached.height)
 
         // Only blit rects that extend outside the parent's layout bounds —
         // cells within the parent rect are already covered by the parent blit.
-        if (cx < px || cy < py || cx + cw > pr || cy + ch > pb) {
-          output.blit(prevScreen, cx, cy, cw, ch)
+        if (rectEscapesBounds(cached, px, py, pr, pb)) {
+          blitFlooredRect(output, prevScreen, cached)
         }
       }
     }
 
-    // Recurse — absolute descendants can be nested arbitrarily deep
-    blitEscapingAbsoluteDescendants(elem, output, prevScreen, px, py, pw, ph)
+    // Recurse only into subtrees that contain absolute descendants
+    if (elem.absoluteDescendants > 0) {
+      blitEscapingAbsoluteDescendants(elem, output, prevScreen, px, py, pw, ph)
+    }
   }
 }
 
