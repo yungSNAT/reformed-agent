@@ -2,6 +2,7 @@
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
 use super::*;
+use hermes_core::{Message, MessageRole};
 
 const RETRY_MESSAGE: &str = "The model provider could not finish the response. Try again.";
 
@@ -244,7 +245,6 @@ fn failed_direct_run_rolls_back_trailing_unsaved_user_message() {
     ) {
         return;
     }
-    use hermes_core::{Message, MessageRole};
     let mut app = crate::tui::tests::build_test_app(&hermes_config::hermes_home());
     app.messages.extend([
         Message::user("saved prompt"),
@@ -305,6 +305,77 @@ fn failed_direct_run_preserves_assistant_tail_and_empty_history() {
     app.messages.clear();
     fail_direct_run(&mut app, &mut state, "Empty history error");
     assert!(app.messages.is_empty());
+}
+
+fn run_command(app: &mut App, command: &str) -> Result<(), hermes_core::AgentError> {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(app.handle_command(command))
+}
+
+/// The conversation `/retry` sends, without system notes. No provider is set up, so the retry fails.
+fn sent_by_retry(app: &mut App) -> Vec<String> {
+    assert!(run_command(app, "/retry").is_err());
+    let shown = app
+        .messages
+        .iter()
+        .filter(|message| message.role != MessageRole::System);
+    shown
+        .filter_map(|message| message.content.clone())
+        .collect()
+}
+
+fn answer(app: &mut App, prompt: &str) {
+    app.messages.push(Message::user(prompt));
+    app.messages
+        .push(Message::assistant(format!("{prompt} answer")));
+}
+
+fn fail(app: &mut App, prompt: &str) {
+    app.messages.push(Message::user(prompt));
+    fail_direct_run(app, &mut TuiState::default(), "Local session error");
+}
+
+#[test]
+fn retry_sends_the_prompt_of_the_turn_that_failed_last() {
+    if !crate::isolated_test_profile::enter(
+        "tui::rendering::modals_events::modal_runtime::tests::retry_sends_the_prompt_of_the_turn_that_failed_last",
+    ) {
+        return;
+    }
+    let mut app = crate::tui::tests::build_test_app(&hermes_config::hermes_home());
+    let (events, _received) = tokio::sync::mpsc::unbounded_channel::<Event>();
+    app.set_stream_handle(Some(events.into()));
+
+    answer(&mut app, "one");
+    fail(&mut app, "two");
+    fail(&mut app, "three");
+    run_command(&mut app, "/experiment use bullet points").unwrap();
+    assert_eq!(sent_by_retry(&mut app), ["one", "one answer", "three"]);
+
+    // A turn that is answered later is the one to retry, also once `/compress` drops old messages.
+    app.messages.truncate(2);
+    for prompt in ["four", "five", "six", "seven"] {
+        answer(&mut app, prompt);
+    }
+    fail(&mut app, "stale");
+    answer(&mut app, "eight");
+    run_command(&mut app, "/compress").unwrap();
+    let typed = app
+        .ui_messages
+        .iter()
+        .rev()
+        .find(|line| line.message.role == MessageRole::User);
+    assert_eq!(typed.unwrap().insert_at, app.messages.len());
+    assert_eq!(sent_by_retry(&mut app).last().unwrap(), "eight");
+
+    app.messages.push(Message::assistant("eight answer"));
+    fail(&mut app, "nine");
+    run_command(&mut app, "/compress").unwrap();
+    assert_eq!(sent_by_retry(&mut app).last().unwrap(), "nine");
+
+    app.messages.clear();
+    fail(&mut app, "only");
+    assert_eq!(sent_by_retry(&mut app), ["only"]);
 }
 
 fn send_stream_break(app: &mut App, state: &mut TuiState) {
