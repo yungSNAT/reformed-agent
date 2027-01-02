@@ -101,7 +101,7 @@ impl FileSkillStore {
         attestation: Option<&SkillProvenanceAttestation>,
     ) -> Result<Option<Skill>, SkillError> {
         let policy = self.resolve_admission_policy()?;
-        let candidates = self.candidate_dirs(name).await?;
+        let (candidates, _) = self.skill_dirs(name).await?;
         let root = self.canonical_root().await?;
         let revoked = RevokedInstalls::read(&[&self.skills_dir]);
         let mut refused = None;
@@ -344,11 +344,11 @@ impl SkillStore for FileSkillStore {
 
         // Ensure root exists.
         if !self.skills_dir.exists() {
-            return Ok(metas);
+            return Ok(Vec::new());
         }
 
         self.collect_metas(&self.skills_dir, &mut metas).await?;
-        Ok(metas)
+        Ok(metas.into_iter().map(|(_, meta)| meta).collect())
     }
 
     #[instrument(skip(self), fields(name = %name))]
@@ -372,7 +372,13 @@ impl FileSkillStore {
         let root = self.canonical_root().await?;
         let _mutation_lock = crate::proposals::acquire_skill_mutation_lock(&root, &safe_name)
             .map_err(|e| SkillError::Io(e.to_string()))?;
-        let candidates = self.candidate_dirs(name).await?;
+        let (candidates, by_listed_name) = self.skill_dirs(name).await?;
+        if by_listed_name && candidates.len() > 1 {
+            return Err(SkillError::GuardViolation(format!(
+                "{} skills are listed as '{name}', so none was deleted. Give the folder name instead",
+                candidates.len()
+            )));
+        }
 
         for dir in candidates {
             let path = dir.join("SKILL.md");
@@ -396,6 +402,28 @@ impl FileSkillStore {
 
         // Idempotent: deleting a non-existent skill is fine.
         Ok(())
+    }
+
+    /// The directories that hold the skill `name`: where its name puts it,
+    /// else wherever [`SkillStore::list`] finds a skill of that name. A skill
+    /// may lie deeper than one category, or in a folder with another name. The
+    /// flag is true when the listing gave the directories.
+    async fn skill_dirs(&self, name: &str) -> Result<(Vec<PathBuf>, bool), SkillError> {
+        let by_folder = self.candidate_dirs(name).await;
+        for dir in by_folder.iter().flatten() {
+            if fs::try_exists(dir.join("SKILL.md")).await.unwrap_or(false) {
+                return by_folder.map(|dirs| (dirs, false));
+            }
+        }
+        let mut listed = Vec::new();
+        if let Err(e) = self.collect_metas(&self.skills_dir, &mut listed).await {
+            tracing::warn!("Could not search every skill folder for '{name}': {e}");
+        }
+        listed.retain(|(_, meta)| meta.name == name);
+        if listed.is_empty() {
+            return by_folder.map(|dirs| (dirs, false));
+        }
+        Ok((listed.into_iter().map(|(dir, _)| dir).collect(), true))
     }
 
     /// Build a list of candidate directories where a skill named `name`
@@ -441,12 +469,12 @@ impl FileSkillStore {
         Ok(dirs)
     }
 
-    /// Recursively collect [`SkillMeta`] from all `SKILL.md` files under
-    /// `dir`. The `relative` prefix is used to reconstruct categories.
+    /// Recursively collect the folder and [`SkillMeta`] of all `SKILL.md`
+    /// files under `dir`. The `relative` prefix is used to reconstruct categories.
     async fn collect_metas(
         &self,
         dir: &Path,
-        metas: &mut Vec<SkillMeta>,
+        metas: &mut Vec<(PathBuf, SkillMeta)>,
     ) -> Result<(), SkillError> {
         if !dir.exists() {
             return Ok(());
@@ -529,11 +557,12 @@ impl FileSkillStore {
                                 })
                             });
 
-                            metas.push(SkillMeta {
+                            let meta = SkillMeta {
                                 name: fm.name,
                                 category,
                                 description: fm.description,
-                            });
+                            };
+                            metas.push((path, meta));
                         }
                         Err(e) => {
                             tracing::warn!("Skipping {}: {}", skill_file.display(), e);
@@ -833,6 +862,67 @@ mod tests {
             assert!(store.load(name).await.unwrap().is_none());
         }
         assert!(store.load("croft").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn every_listed_skill_loads_by_its_listed_name() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        for (folder, name) in [
+            ("mlops/research/dspy", "dspy"),
+            ("creative/creative-ideation", "ideation"),
+            ("my-skill", "My Skill"),
+            ("devops/croft", "croft"),
+        ] {
+            write_skill(&dir.path().join(folder), name).await;
+        }
+
+        let metas = store.list().await.unwrap();
+        assert_eq!(metas.len(), 4);
+        for meta in metas {
+            let loaded = store.load(&meta.name).await.unwrap();
+            assert_eq!(loaded.map(|skill| skill.name), Some(meta.name));
+        }
+        assert!(store.load("creative-ideation").await.unwrap().is_some());
+
+        // A name no skill has is refused or missing, as before.
+        assert!(store.load("My Other Skill").await.is_err());
+        assert!(store.load("other").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_removes_a_skill_found_by_its_listed_name() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        let nested = dir.path().join("mlops/research/dspy");
+        let renamed = dir.path().join("creative/creative-ideation");
+        write_skill(&nested, "dspy").await;
+        write_skill(&renamed, "ideation").await;
+
+        store.delete("dspy").await.unwrap();
+        assert!(!tokio::fs::try_exists(&nested).await.unwrap_or(false));
+        assert!(tokio::fs::try_exists(&renamed).await.unwrap_or(false));
+        store.delete("ideation").await.unwrap();
+        assert!(!tokio::fs::try_exists(&renamed).await.unwrap_or(false));
+
+        // Two skills share a listed name: neither is the one to delete.
+        let twins = [dir.path().join("one"), dir.path().join("two")];
+        for twin in &twins {
+            write_skill(twin, "twin").await;
+        }
+        let refused = store.delete("twin").await.unwrap_err().to_string();
+        assert!(
+            refused.contains("2 skills are listed as 'twin'"),
+            "{refused}"
+        );
+        for twin in &twins {
+            assert!(tokio::fs::try_exists(twin).await.unwrap());
+        }
+        store.delete("one").await.unwrap();
+        assert!(
+            !tokio::fs::try_exists(&twins[0]).await.unwrap_or(false)
+                && tokio::fs::try_exists(&twins[1]).await.unwrap_or(false)
+        );
     }
 
     #[cfg(windows)]
