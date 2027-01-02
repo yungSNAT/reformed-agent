@@ -132,7 +132,7 @@ delegation:
 
 Values of 1 or more round down to whole turns. Invalid values, including positive fractions below 1, floating-point zero (`0.0`) and non-finite numbers, log a warning and fall back to the uncapped default.
 
-There is no cost cap by default. If you set `agent.max_session_cost_usd`, the child also respects the parent's remaining budget when known. Missing usage counts as zero, so a budget cannot stop spending the provider does not report. The timeout and parent interrupts are cooperative.
+There is no cost cap by default. If you set `agent.max_session_cost_usd`, the child also respects the parent's remaining budget when known. What a child spends counts towards the parent's cap, even if the child fails or times out. The parent stops once the cap is reached. Missing usage counts as zero, so a budget cannot stop spending the provider does not report. The timeout and parent interrupts are cooperative.
 
 Setting `max_iterations` to `null`, the integer `0`, a finite negative number or `"unlimited"` also leaves child turns uncapped. Outside isolated sessions, `HERMES_MAX_TURNS_UNLIMITED=1` removes both parent and child turn caps.
 

@@ -40,6 +40,8 @@ pub struct AgentLoop {
     /// guard counts it against `max_cost_usd`.
     session_spent_usd: std::sync::atomic::AtomicU64,
     session_budget_root: Option<std::path::PathBuf>,
+    /// Where a sub-agent adds what it spends; `None` for any other agent.
+    pub(crate) spend_share: Option<crate::sub_agent_orchestrator::spend::SpendShare>,
     /// Per-turn resource meter snapshot recorded on each completed run (C2C-1).
     last_turn_meter: Arc<Mutex<Option<crate::resource_meter::TurnResourceMeter>>>,
     /// Cached formatted skill index invalidated whenever `skills_index_desc_limit` or skills change.
