@@ -158,7 +158,7 @@ fn reasoning_off_reaches_only_the_models_that_take_it() {
     // These would be sent the `reasoning` object as it is, or have no switch in this client.
     for provider in [
         "openai", "openai-codex", "anthropic", "bedrock", "gemini", "vertex", "qwen", "copilot",
-        "xai", "nvidia", "together", "coreweave", "bf16", "trustedrouter", "custom", "ollama-local", "moa",
+        "xai", "nvidia", "together", "coreweave", "bf16", "nodecode", "trustedrouter", "custom", "ollama-local", "moa",
     ] {
         assert!(!can_turn_reasoning_off(provider, "m", Some(ANY)), "{provider}");
     }
@@ -447,7 +447,7 @@ fn reka_sends_a_top_level_effort_only_for_hermes_levels() {
 #[test]
 fn coreweave_and_together_pass_reasoning_through_unchanged() {
     let extra = serde_json::json!({"reasoning_effort": "high"});
-    for profile in ["coreweave", "together", "bf16", "bf16.ai", "bf16-ai", "trustedrouter"] {
+    for profile in ["coreweave", "together", "bf16", "bf16.ai", "bf16-ai", "nodecode", "trustedrouter"] {
         let sent = direct_provider_body(profile, "m", Some(&extra));
         assert_eq!(sent["reasoning_effort"], "high", "{profile}");
     }

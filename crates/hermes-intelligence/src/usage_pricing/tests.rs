@@ -471,6 +471,15 @@ fn test_pinned_gemini_2_5_pro_and_deepseek_v4_pro() {
 }
 
 #[test]
+fn nodecode_cyber_is_priced_at_its_higher_cached_rate() {
+    let entry = get_pricing_entry("nodecode-cyber-v1", Some("nodecode"), None)
+        .expect("nodecode-cyber-v1 should exist");
+    assert_eq!(entry.input_cost_per_million, Some(0.33));
+    assert_eq!(entry.output_cost_per_million, Some(1.32));
+    assert_eq!(entry.cache_read_cost_per_million, Some(0.036));
+}
+
+#[test]
 fn test_has_known_pricing_and_per_request_fee() {
     assert!(has_known_pricing("gpt-4o", Some("openai"), None));
     assert!(has_known_pricing(

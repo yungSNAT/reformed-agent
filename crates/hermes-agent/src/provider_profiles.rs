@@ -158,6 +158,7 @@ pub const COREWEAVE_BASE_URL: &str = "https://api.inference.wandb.ai/v1";
 pub const TOGETHER_BASE_URL: &str = "https://api.together.ai/v1";
 pub const REKA_BASE_URL: &str = "https://api.reka.ai/v1";
 pub const BF16_BASE_URL: &str = "https://api.bf16.ai/v1";
+pub const NODECODE_BASE_URL: &str = "https://api.nodecode.ai/v1";
 pub const TRUSTEDROUTER_BASE_URL: &str = "https://api.trustedrouter.com/v1";
 /// The User-Agent the upstream Together provider plugin sends.
 pub const TOGETHER_USER_AGENT: &str = "HermesAgent (hermes-together-provider)";
@@ -228,6 +229,7 @@ pub fn canonical_provider_profile_id(provider: &str) -> Option<&'static str> {
         "together" | "together-ai" | "togetherai" => Some("together"),
         "reka" | "reka-ai" => Some("reka"),
         "bf16" | "bf16.ai" | "bf16-ai" => Some("bf16"),
+        "nodecode" | "nodecode.ai" | "nodecode-ai" => Some("nodecode"),
         "custom"
         | "ollama"
         | "ollama-local"
@@ -286,7 +288,15 @@ pub fn omit_temperature(profile: &str) -> bool {
 pub fn supports_vision(profile: &str) -> bool {
     matches!(
         canonical_provider_profile_id(profile),
-        Some("anthropic" | "nous" | "openrouter" | "trustedrouter" | "qwen-oauth" | "xiaomi")
+        Some(
+            "anthropic"
+                | "nodecode"
+                | "nous"
+                | "openrouter"
+                | "trustedrouter"
+                | "qwen-oauth"
+                | "xiaomi"
+        )
     )
 }
 
@@ -319,6 +329,7 @@ pub fn profile_auth_type(profile: &str) -> Option<&'static str> {
         | "together"
         | "reka"
         | "bf16"
+        | "nodecode"
         | "custom" => Some("api_key"),
         _ => None,
     }
@@ -346,6 +357,7 @@ pub fn profile_base_url(profile: &str) -> Option<&'static str> {
         "together" => Some(TOGETHER_BASE_URL),
         "reka" => Some(REKA_BASE_URL),
         "bf16" => Some(BF16_BASE_URL),
+        "nodecode" => Some(NODECODE_BASE_URL),
         _ => None,
     }
 }
@@ -503,6 +515,7 @@ pub fn provider_base_url_from_env(provider: &str) -> Option<String> {
             "together" => "TOGETHER_BASE_URL",
             "reka" => "REKA_BASE_URL",
             "bf16" => "BF16_BASE_URL",
+            "nodecode" => "NODECODE_BASE_URL",
             "trustedrouter" => "TRUSTEDROUTER_BASE_URL",
             "tencent-tokenhub" => "TOKENHUB_BASE_URL",
             "deepseek" => "DEEPSEEK_BASE_URL",
@@ -557,6 +570,7 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
         "together" | "together-ai" | "togetherai" => Some(TOGETHER_BASE_URL),
         "reka" | "reka-ai" => Some(REKA_BASE_URL),
         "bf16" | "bf16.ai" | "bf16-ai" => Some(BF16_BASE_URL),
+        "nodecode" | "nodecode.ai" | "nodecode-ai" => Some(NODECODE_BASE_URL),
         "trustedrouter" | "trusted-router" | "trustedrouter.com" => Some(TRUSTEDROUTER_BASE_URL),
         "tencent-tokenhub" | "tencent" | "tokenhub" | "tencent-cloud" | "tencentmaas" => {
             Some(TENCENT_TOKENHUB_BASE_URL)
@@ -1531,6 +1545,9 @@ mod tests {
             ("bf16", BF16_BASE_URL),
             ("bf16.ai", BF16_BASE_URL),
             ("bf16-ai", BF16_BASE_URL),
+            ("nodecode", NODECODE_BASE_URL),
+            ("nodecode.ai", NODECODE_BASE_URL),
+            ("nodecode-ai", NODECODE_BASE_URL),
             ("trustedrouter", TRUSTEDROUTER_BASE_URL),
             ("trusted-router", TRUSTEDROUTER_BASE_URL),
             ("trustedrouter.com", TRUSTEDROUTER_BASE_URL),
@@ -1547,11 +1564,13 @@ mod tests {
         assert!(profile_base_url("mimo").unwrap().contains("xiaomimimo.com"));
         assert!(supports_vision("xiaomi"));
         assert!(supports_vision("trustedrouter"));
+        assert!(supports_vision("nodecode"));
         assert!(!supports_vision_tool_messages("xiaomi"));
         // Upstream's Reka profile sends images in tool results as text.
         assert!(!supports_vision_tool_messages("reka-ai"));
         assert!(supports_vision_tool_messages("together"));
         assert!(supports_vision_tool_messages("bf16"));
+        assert!(supports_vision_tool_messages("nodecode"));
         assert!(!supports_vision("kimi"));
         assert!(is_kimi_code_base_url(KIMI_CODE_BASE_URL));
         assert_eq!(

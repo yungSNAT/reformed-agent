@@ -194,6 +194,7 @@ pub(super) const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
             "bf16/auto:reasoning",
         ],
     ),
+    ("nodecode", &["nodecode-cyber-v1"]),
     ("cohere", &["command-a", "command-r7b"]),
     (
         "perplexity",

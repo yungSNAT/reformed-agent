@@ -20,6 +20,7 @@ You need at least one way to connect to an LLM. Use `reformed setup` to choose a
 | **Anthropic** | `reformed setup` (Claude Max + extra usage credits via OAuth; also supports Anthropic API key or manual setup-token — see note below) |
 | **OpenRouter** | `OPENROUTER_API_KEY` in `~/.reformed-agent/.env` |
 | **TrustedRouter** | `TRUSTEDROUTER_API_KEY` in `~/.reformed-agent/.env` (provider: `trustedrouter`; aliases: `trusted-router`, `trustedrouter.com`) |
+| **Nodecode** | `NODECODE_API_KEY` in `~/.reformed-agent/.env` (provider: `nodecode`; aliases: `nodecode.ai`, `nodecode-ai`) |
 | **AI Gateway** | `AI_GATEWAY_API_KEY` in `~/.reformed-agent/.env` (provider: `ai-gateway`) |
 | **z.ai / GLM** | `GLM_API_KEY` in `~/.reformed-agent/.env` (provider: `zai`) |
 | **Kimi / Moonshot** | `KIMI_API_KEY` in `~/.reformed-agent/.env` (provider: `kimi-coding`) |
@@ -408,6 +409,25 @@ model:
 `trustedrouter/auto` picks a model for each request. To choose one yourself, use its vendor and name, such as `anthropic/claude-sonnet-5.6`. `/model` lists the text models that support tools, read live from TrustedRouter once your key is set, and falls back to a short built-in list.
 
 The base URL can be overridden with `TRUSTEDROUTER_BASE_URL` (default: `https://api.trustedrouter.com/v1`). Requests carry the app name `Reformed Agent` in an `X-Title` header for app attribution.
+
+### Nodecode
+
+An uncensored model for coding and authorized security testing via [Nodecode](https://nodecode.ai/docs/cyber): OpenAI-compatible API, 1M context, tool calling, image input and API key authentication (`--provider nodecode`, aliases `nodecode.ai`, `nodecode-ai`).
+
+```bash
+# Nodecode
+reformed chat --provider nodecode --model nodecode-cyber-v1
+# Requires: NODECODE_API_KEY in ~/.reformed-agent/.env
+```
+
+Or set it permanently in `config.yaml`:
+```yaml
+model:
+  provider: "nodecode"
+  default: "nodecode-cyber-v1"
+```
+
+The base URL can be overridden with `NODECODE_BASE_URL` (default: `https://api.nodecode.ai/v1`).
 
 ### GMI Cloud
 

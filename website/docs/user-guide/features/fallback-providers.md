@@ -54,6 +54,7 @@ At the start of a session, an entry counts only if its provider has what this ta
 | AI Gateway | `ai-gateway` | `AI_GATEWAY_API_KEY` |
 | OpenRouter | `openrouter` | `OPENROUTER_API_KEY` |
 | TrustedRouter | `trustedrouter` (aliases `trusted-router`, `trustedrouter.com`) | `TRUSTEDROUTER_API_KEY` (optional: `TRUSTEDROUTER_BASE_URL`) |
+| Nodecode | `nodecode` (aliases `nodecode.ai`, `nodecode-ai`) | `NODECODE_API_KEY` (optional: `NODECODE_BASE_URL`) |
 | Nous Portal | `nous` | `reformed setup` (OAuth) |
 | OpenAI Codex | `openai-codex` | `reformed setup` (ChatGPT OAuth) |
 | GitHub Copilot | `copilot` | `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN` |

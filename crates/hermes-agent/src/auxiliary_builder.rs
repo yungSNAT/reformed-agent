@@ -63,6 +63,7 @@ mod default_base_urls {
     pub const TOGETHER: &str = crate::provider_profiles::TOGETHER_BASE_URL;
     pub const REKA: &str = crate::provider_profiles::REKA_BASE_URL;
     pub const BF16: &str = crate::provider_profiles::BF16_BASE_URL;
+    pub const NODECODE: &str = crate::provider_profiles::NODECODE_BASE_URL;
     pub const TRUSTEDROUTER: &str = crate::provider_profiles::TRUSTEDROUTER_BASE_URL;
     pub const TENCENT_TOKENHUB: &str = "https://tokenhub.tencentmaas.com/v1";
 }
@@ -556,6 +557,7 @@ fn provider_api_key_from_env(label: &str) -> Option<String> {
         "together" => &["TOGETHER_API_KEY"],
         "reka" => &["REKA_API_KEY"],
         "bf16" => &["BF16_API_KEY"],
+        "nodecode" => &["NODECODE_API_KEY"],
         "arcee" => &["ARCEEAI_API_KEY", "ARCEE_API_KEY"],
         "ollama-cloud" => &["OLLAMA_API_KEY"],
         _ => &[],
@@ -595,6 +597,7 @@ fn default_base_url(label: &str) -> Option<&'static str> {
         "together" => Some(default_base_urls::TOGETHER),
         "reka" => Some(default_base_urls::REKA),
         "bf16" => Some(default_base_urls::BF16),
+        "nodecode" => Some(default_base_urls::NODECODE),
         "trustedrouter" => Some(default_base_urls::TRUSTEDROUTER),
         _ => None,
     }
@@ -796,6 +799,9 @@ mod tests {
             ("bf16", "bf16", "https://api.bf16.ai/v1"),
             ("bf16.ai", "bf16", "https://api.bf16.ai/v1"),
             ("bf16-ai", "bf16", "https://api.bf16.ai/v1"),
+            ("nodecode", "nodecode", "https://api.nodecode.ai/v1"),
+            ("nodecode.ai", "nodecode", "https://api.nodecode.ai/v1"),
+            ("nodecode-ai", "nodecode", "https://api.nodecode.ai/v1"),
             (
                 "trustedrouter",
                 "trustedrouter",
@@ -822,6 +828,7 @@ mod tests {
             ("together", "TOGETHER_API_KEY"),
             ("reka", "REKA_API_KEY"),
             ("bf16", "BF16_API_KEY"),
+            ("nodecode", "NODECODE_API_KEY"),
             ("trustedrouter", "TRUSTEDROUTER_API_KEY"),
         ];
         let read = {
@@ -989,6 +996,8 @@ mod tests {
         "REKA_API_KEY",
         "BF16_API_KEY",
         "BF16_BASE_URL",
+        "NODECODE_API_KEY",
+        "NODECODE_BASE_URL",
         "TRUSTEDROUTER_API_KEY",
         "TRUSTEDROUTER_BASE_URL",
         "DEEPSEEK_API_KEY",

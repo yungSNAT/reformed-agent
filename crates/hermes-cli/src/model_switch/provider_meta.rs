@@ -181,6 +181,12 @@ pub(super) const DIRECT_CATALOGS: &[DirectCatalogMeta] = &[
         api_key_envs: &["TRUSTEDROUTER_API_KEY"],
     },
     DirectCatalogMeta {
+        slug: "nodecode",
+        base_url_env: Some("NODECODE_BASE_URL"),
+        default_base_url: hermes_agent::provider_profiles::NODECODE_BASE_URL,
+        api_key_envs: &["NODECODE_API_KEY"],
+    },
+    DirectCatalogMeta {
         slug: "xiaomi",
         base_url_env: Some("XIAOMI_BASE_URL"),
         default_base_url: "https://api.xiaomimimo.com/v1",

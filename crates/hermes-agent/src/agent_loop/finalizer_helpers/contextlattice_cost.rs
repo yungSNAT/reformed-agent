@@ -409,6 +409,7 @@ mod non_anthropic_cache_pricing_tests {
             "deepseek:deepseek-chat",
             "deepseek:deepseek-reasoner",
             "deepseek:deepseek-v4-pro",
+            "nodecode:nodecode-cyber-v1",
         ] {
             let entry = listed_pricing(model, None).expect(model);
             let input = entry.input_cost_per_million.unwrap();
@@ -419,6 +420,25 @@ mod non_anthropic_cache_pricing_tests {
                 / 1_000_000.0;
             let cost = estimate_usage_cost_usd(&usage, model, &AgentConfig::default());
             assert!(cost.unwrap() >= list - 1e-12, "{model}: {cost:?} < {list}");
+        }
+    }
+
+    #[test]
+    fn nodecode_usage_reaches_the_spend_guards() {
+        let usage = UsageStats {
+            prompt_tokens: 100_000,
+            completion_tokens: 1_000,
+            cache_read_tokens: 90_000,
+            ..UsageStats::default()
+        };
+        let config = AgentConfig {
+            provider: Some("nodecode".into()),
+            ..AgentConfig::default()
+        };
+        // 10,000 at $0.33, 90,000 cached at $0.036 and 1,000 output at $1.32 per million.
+        for model in ["nodecode-cyber-v1", "nodecode:nodecode-cyber-v1"] {
+            let cost = estimate_usage_cost_usd(&usage, model, &config);
+            assert!((cost.unwrap() - 0.00786).abs() < 1e-9, "{model}: {cost:?}");
         }
     }
 

@@ -85,6 +85,7 @@ const ALLOWED_PROVIDERS: &[&str] = &[
     "copilot",
     "gemini",
     "github",
+    "nodecode",
     "ollama",
     "openai",
     "openai-codex",

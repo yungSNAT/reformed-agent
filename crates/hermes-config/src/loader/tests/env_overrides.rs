@@ -365,6 +365,8 @@ fn apply_env_overrides_bridges_catalogue_plugin_provider_env_vars() {
         ("BF16_BASE_URL", "  https://bf16.example/v1  "),
         ("TRUSTEDROUTER_API_KEY", "trustedrouter-token"),
         ("TRUSTEDROUTER_BASE_URL", "https://trustedrouter.example/v1"),
+        ("NODECODE_API_KEY", "nodecode-token"),
+        ("NODECODE_BASE_URL", "https://nodecode.example/v1"),
     ];
     unsafe {
         for (name, value) in vars {
@@ -410,6 +412,14 @@ fn apply_env_overrides_bridges_catalogue_plugin_provider_env_vars() {
     assert_eq!(
         provider("trustedrouter").base_url.as_deref(),
         Some("https://trustedrouter.example/v1")
+    );
+    assert_eq!(
+        provider("nodecode").api_key.as_deref(),
+        Some("nodecode-token")
+    );
+    assert_eq!(
+        provider("nodecode").base_url.as_deref(),
+        Some("https://nodecode.example/v1")
     );
 }
 

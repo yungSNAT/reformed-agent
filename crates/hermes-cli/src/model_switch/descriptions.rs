@@ -45,6 +45,7 @@ coreweave||CoreWeave Inference (OpenAI-compatible serverless inference)\n\
 together||Together AI (Chat models on Together AI)\n\
 reka||Reka (OpenAI-compatible API for open-weight models)\n\
 bf16||bf16.ai (Uncensored open-weight models, 1M context)\n\
+nodecode||Nodecode (Uncensored coding and security model, 1M context)\n\
 gmi||GMI Cloud (Multi-model direct API)\n\
 kilocode||Kilo Code (Kilo Gateway API)\n\
 opencode-zen||OpenCode Zen (Curated models, pay-as-you-go)\n\

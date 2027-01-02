@@ -105,6 +105,40 @@ fn trustedrouter_catalog_credentials_use_its_key_and_address() {
 }
 
 #[test]
+fn nodecode_catalog_reads_its_key_and_lists_only_agent_models() {
+    let _guard = test_env_lock::lock();
+    let _env = test_env_lock::EnvGuard::capture(&["NODECODE_API_KEY", "NODECODE_BASE_URL"]);
+    std::env::remove_var("NODECODE_BASE_URL");
+    std::env::set_var("NODECODE_API_KEY", " nc-token ");
+    assert_eq!(
+        openai_compatible_catalog_credentials("nodecode"),
+        Some((
+            "https://api.nodecode.ai/v1".to_string(),
+            "nc-token".to_string()
+        ))
+    );
+    std::env::set_var("NODECODE_BASE_URL", "https://1.0.0.1/v1");
+    assert_eq!(
+        openai_compatible_catalog_credentials("nodecode"),
+        Some(("https://1.0.0.1/v1".to_string(), "nc-token".to_string()))
+    );
+
+    let payload = json!({
+        "data": [
+            {"id": "nodecode-cyber-v1", "kind": "chat", "context_length": 1_048_576},
+            {"id": "fixture-smallest", "kind": "chat", "context_length": 64_000},
+            {"id": "nodecode-decide-v1", "kind": "chat", "context_length": 32_768},
+            {"id": "nodecode-image-v1", "kind": "image", "context_length": null},
+            {"id": "fixture-large-image", "kind": "image", "context_length": 1_048_576}
+        ]
+    });
+    assert_eq!(
+        catalog_model_ids("nodecode", &payload),
+        ["nodecode-cyber-v1", "fixture-smallest"]
+    );
+}
+
+#[test]
 fn trustedrouter_catalog_lists_tool_models_with_the_bundled_ones_first() {
     assert_eq!(
         openai_compatible_models_url("trustedrouter", "https://api.trustedrouter.com/v1"),

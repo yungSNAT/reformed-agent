@@ -7,6 +7,9 @@ use serde_json::Value;
 
 use super::provider_curated_models;
 
+/// The smallest context window an agent turn is offered.
+const MINIMUM_AGENT_CONTEXT: u64 = 64_000;
+
 /// Providers ported from upstream catalogue plugins. Their listings send no
 /// query, keep model ids exactly as listed, and Together's carries its
 /// plugin's User-Agent.
@@ -22,6 +25,7 @@ fn keep_catalog_row(provider: &str, row: &Value) -> bool {
         },
         "reka" => reka_agent_capable(row),
         "trustedrouter" => !declares_no_tool_support(row),
+        "nodecode" => nodecode_agent_model(row),
         _ => true,
     }
 }
@@ -43,11 +47,12 @@ fn record_reka_reasoning(rows: &[Value]) {
 /// The model ids a `/models` payload (`{"data": [...]}` or a bare array) offers
 /// `provider`'s picker, without repeats. Together keeps only chat models (a row
 /// without a `type` counts as chat), Reka only models that can run an agent turn,
-/// with its preferred models first, and TrustedRouter leaves out models that
-/// declare no tool support and also puts its bundled models first. The catalogue
-/// plugin providers keep ids exactly as listed; other providers' ids are trimmed
-/// and de-duplicated ignoring case. A Reka listing also records each model's
-/// declared reasoning levels for its requests.
+/// with its preferred models first, TrustedRouter leaves out models that declare
+/// no tool support and also puts its bundled models first, and Nodecode keeps only
+/// chat models with room for an agent turn. The catalogue plugin providers keep
+/// ids exactly as listed; other providers' ids are trimmed and de-duplicated
+/// ignoring case. A Reka listing also records each model's declared reasoning
+/// levels for its requests.
 pub(super) fn catalog_model_ids(provider: &str, payload: &Value) -> Vec<String> {
     let rows = match payload {
         Value::Array(rows) => rows.as_slice(),
@@ -97,12 +102,21 @@ fn declares_no_tool_support(row: &Value) -> bool {
         .is_some_and(|parameters| !parameters.iter().any(|name| name == "tools"))
 }
 
+/// Nodecode lists its image model and a small classifier next to its agent model;
+/// neither can run an agent turn.
+fn nodecode_agent_model(row: &Value) -> bool {
+    row.get("kind").and_then(Value::as_str) == Some("chat")
+        && row
+            .get("context_length")
+            .and_then(Value::as_u64)
+            .is_some_and(|context| context >= MINIMUM_AGENT_CONTEXT)
+}
+
 /// Upstream Reka plugin's `agent_capable`: an exact, well-formed id, not marked
 /// unready, text output when outputs are listed, a whole-number context of at
 /// least 64,000 tokens and declared tool support. A field the row leaves out
 /// counts as undeclared, never as support.
 fn reka_agent_capable(row: &Value) -> bool {
-    const MINIMUM_CONTEXT: u64 = 64_000;
     let strings = |field: &str| -> Vec<&str> {
         row.get(field)
             .and_then(Value::as_array)
@@ -122,6 +136,6 @@ fn reka_agent_capable(row: &Value) -> bool {
         && row
             .get("context_length")
             .and_then(Value::as_u64)
-            .is_some_and(|context| context >= MINIMUM_CONTEXT)
+            .is_some_and(|context| context >= MINIMUM_AGENT_CONTEXT)
         && strings("supported_features").contains(&"tools")
 }

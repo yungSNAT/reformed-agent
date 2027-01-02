@@ -47,6 +47,7 @@ pub const KNOWN_PROVIDERS: &[&str] = &[
     "huggingface",
     "kilocode",
     "gmi",
+    "nodecode",
     "nvidia",
     "ollama-cloud",
     "ollama-local",
@@ -127,6 +128,7 @@ pub const PROVIDER_ALIASES: &[(&str, &[&str])] = &[
     ("together", &["together-ai", "togetherai"]),
     ("reka", &["reka-ai"]),
     ("bf16", &["bf16.ai", "bf16-ai"]),
+    ("nodecode", &["nodecode.ai", "nodecode-ai"]),
     ("minimax", &["mini-max"]),
     (
         "minimax-oauth",
@@ -407,6 +409,7 @@ pub fn provider_api_key_env_vars(configured: &str, canonical: &str) -> &'static 
         "together" => &["TOGETHER_API_KEY"],
         "reka" => &["REKA_API_KEY"],
         "bf16" => &["BF16_API_KEY"],
+        "nodecode" => &["NODECODE_API_KEY"],
         "deepseek" => &["DEEPSEEK_API_KEY"],
         "huggingface" => &["HF_TOKEN"],
         "gmi" => &["GMI_API_KEY"],
@@ -479,6 +482,9 @@ mod tests {
             ("bf16", "bf16", "BF16_API_KEY"),
             ("bf16.ai", "bf16", "BF16_API_KEY"),
             ("bf16-ai", "bf16", "BF16_API_KEY"),
+            ("nodecode", "nodecode", "NODECODE_API_KEY"),
+            ("nodecode.ai", "nodecode", "NODECODE_API_KEY"),
+            ("nodecode-ai", "nodecode", "NODECODE_API_KEY"),
             ("trustedrouter", "trustedrouter", "TRUSTEDROUTER_API_KEY"),
             ("trusted-router", "trustedrouter", "TRUSTEDROUTER_API_KEY"),
             (
@@ -502,6 +508,7 @@ mod tests {
             "reka",
             "bf16.ai",
             "trustedrouter",
+            "nodecode.ai",
         ] {
             let capability = provider_capability_for(provider).expect("capability");
             assert!(!capability.models_dev_merged, "{provider}");

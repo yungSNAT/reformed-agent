@@ -156,6 +156,7 @@ static DEFAULT_CONTEXT_LENGTHS: &[(&str, u64)] = &[
     ("zai-org/glm-5.3-uncensored", 1_048_576),
     ("moonshotai/kimi-k3.1-pro-uncensored", 1_048_576),
     ("bf16/auto", 1_048_576),
+    ("nodecode-cyber-v1", 1_048_576),
 ];
 
 // ---------------------------------------------------------------------------
@@ -447,6 +448,18 @@ pub fn known_models() -> Vec<ModelInfo> {
             supports_reasoning: true,
             input_cost_per_million: None,
             output_cost_per_million: None,
+        },
+        ModelInfo {
+            name: "nodecode-cyber-v1".into(),
+            provider: "nodecode".into(),
+            context_window: 1_048_576,
+            max_output_tokens: Some(131_072),
+            supports_vision: true,
+            supports_tools: true,
+            supports_streaming: true,
+            supports_reasoning: true,
+            input_cost_per_million: Some(0.33),
+            output_cost_per_million: Some(1.32),
         },
     ];
     models.extend(
@@ -741,6 +754,7 @@ pub fn infer_provider_from_url(base_url: &str) -> Option<&'static str> {
         ("api.together.ai", "together"),
         ("api.reka.ai", "reka"),
         ("api.bf16.ai", "bf16"),
+        ("api.nodecode.ai", "nodecode"),
     ];
 
     for (pattern, provider) in mappings {
@@ -1118,6 +1132,20 @@ mod tests {
     }
 
     #[test]
+    fn nodecode_cyber_reports_its_own_limits_and_prices() {
+        for lookup in ["nodecode-cyber-v1", "nodecode:nodecode-cyber-v1"] {
+            let info = get_model_info(lookup).expect(lookup);
+            assert_eq!(info.provider, "nodecode", "{lookup}");
+            assert_eq!(get_model_context_length(lookup), 1_048_576, "{lookup}");
+            assert_eq!(max_output_tokens(lookup), Some(131_072), "{lookup}");
+            assert!(supports_vision(lookup), "{lookup}");
+            assert!(info.supports_tools && info.supports_streaming && info.supports_reasoning);
+            assert_eq!(info.input_cost_per_million, Some(0.33), "{lookup}");
+            assert_eq!(info.output_cost_per_million, Some(1.32), "{lookup}");
+        }
+    }
+
+    #[test]
     fn metadata_falls_back_for_unlisted_models() {
         assert!(supports_tools("gpt-4o-mini"));
         assert_eq!(max_output_tokens("openai/gpt-4o-mini"), Some(16_384));
@@ -1230,6 +1258,7 @@ mod tests {
             ("https://api.together.ai/v1", "together"),
             ("https://api.reka.ai/v1", "reka"),
             ("https://api.bf16.ai/v1", "bf16"),
+            ("https://api.nodecode.ai/v1", "nodecode"),
             ("https://api.trustedrouter.com/v1", "trustedrouter"),
         ] {
             assert_eq!(infer_provider_from_url(url), Some(provider), "{url}");

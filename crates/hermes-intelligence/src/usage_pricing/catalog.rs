@@ -25,6 +25,7 @@ type SnapshotRateRow = (
 ///   <https://aistudio.google.com/docs/pricing>
 ///   <https://aistudio.google.com/docs/deprecations>
 /// - DeepSeek: <https://api-docs.deepseek.com/quick_start/pricing>
+/// - Nodecode (30 December 2026): <https://nodecode.ai/docs/pricing>
 const OFFICIAL_PRICING_ROWS: &[SnapshotRateRow] = &[
     // OpenAI
     ("openai", "gpt-6-luna", 0.10, 0.50, Some(0.01), Some(0.125)),
@@ -130,6 +131,16 @@ const OFFICIAL_PRICING_ROWS: &[SnapshotRateRow] = &[
         0.30,
         1.20,
         Some(0.006),
+        None,
+    ),
+    // Cached input costs 0.036 in requests over 262,144 input tokens and 0.009 in the rest. The
+    // higher rate is listed, so spend limits never see too little.
+    (
+        "nodecode",
+        "nodecode-cyber-v1",
+        0.33,
+        1.32,
+        Some(0.036),
         None,
     ),
 ];

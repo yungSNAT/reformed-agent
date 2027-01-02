@@ -421,6 +421,7 @@ fn apply_terminal_env_overrides(config: &mut TerminalConfig) {
 ///   ANTHROPIC_API_KEY          -> llm_providers["anthropic"].api_key
 ///   OPENROUTER_API_KEY         -> llm_providers["openrouter"].api_key
 ///   TRUSTEDROUTER_API_KEY      -> llm_providers["trustedrouter"].api_key
+///   NODECODE_API_KEY           -> llm_providers["nodecode"].api_key
 ///   DASHSCOPE_API_KEY          -> llm_providers["qwen"].api_key
 ///   MOONSHOT_API_KEY           -> llm_providers["kimi"].api_key
 ///   MINIMAX_API_KEY            -> llm_providers["minimax"].api_key
@@ -552,6 +553,7 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
         ("TOGETHER_API_KEY", "together"),
         ("REKA_API_KEY", "reka"),
         ("BF16_API_KEY", "bf16"),
+        ("NODECODE_API_KEY", "nodecode"),
         ("COPILOT_GITHUB_TOKEN", "copilot"),
         ("GITHUB_COPILOT_TOKEN", "copilot"),
         ("OLLAMA_LOCAL_API_KEY", "ollama-local"),
@@ -594,6 +596,7 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
         ("TOGETHER_BASE_URL", "together"),
         ("REKA_BASE_URL", "reka"),
         ("BF16_BASE_URL", "bf16"),
+        ("NODECODE_BASE_URL", "nodecode"),
         ("TRUSTEDROUTER_BASE_URL", "trustedrouter"),
         ("OLLAMA_BASE_URL", "ollama-local"),
         ("LLAMA_CPP_BASE_URL", "llama-cpp"),

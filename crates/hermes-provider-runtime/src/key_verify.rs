@@ -311,6 +311,7 @@ fn resolve_probe_model(runtime_provider: &str, requested: Option<&str>) -> Strin
         "anthropic" => "claude-haiku-4-5-20251001".to_string(),
         "gemini" => "gemini-2.5-flash".to_string(),
         "openrouter" | "trustedrouter" => "openai/gpt-6-luna".to_string(),
+        "nodecode" => "nodecode-cyber-v1".to_string(),
         _ => hermes_core::model_capabilities::DEFAULT_OPENAI_MODEL.to_string(),
     }
 }
