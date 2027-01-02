@@ -151,3 +151,174 @@ fn a_promisor_remote_keeps_its_snapshot_under_the_measured_guard() {
         .any(|(key, value)| key == "GIT_NO_LAZY_FETCH" && value == Some("1".as_ref())));
     assert!(!command.get_args().any(|arg| arg == "--no-lazy-fetch"));
 }
+
+fn write_cross_platform_git_stub(
+    dir: &Path,
+    name: &str,
+    unix_body: &str,
+    win_body: &str,
+) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let _ = unix_body;
+        let path = dir.join(format!("{name}.cmd"));
+        std::fs::write(&path, win_body).unwrap();
+        path
+    }
+    #[cfg(unix)]
+    {
+        let _ = win_body;
+        let path = dir.join(name);
+        write_script(&path, unix_body);
+        path
+    }
+}
+
+fn count_log_lines(log: &Path) -> usize {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .count()
+}
+
+#[test]
+fn probe_lazy_fetch_guard_caches_flag_per_stub_path() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let log_a = dir_a.path().join("calls.log");
+    let stub_a = write_cross_platform_git_stub(
+        dir_a.path(),
+        "git-flag-a",
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\n[ \"$1\" = --no-lazy-fetch ] && echo 'git version 2.47.0' && exit 0\nexit 1\n",
+            log_a.display()
+        ),
+        "@echo off\r\n>>\"%~dp0calls.log\" echo %*\r\nif \"%~1\"==\"--no-lazy-fetch\" (\r\n  echo git version 2.47.0\r\n  exit /b 0\r\n)\r\nexit /b 1\r\n",
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            probe_lazy_fetch_guard(stub_a.as_os_str()),
+            Some(LazyFetchGuard::Flag)
+        );
+    }
+    assert_eq!(count_log_lines(&log_a), 1);
+
+    // A distinct stub path probes independently rather than colliding with stub_a.
+    let dir_b = tempfile::tempdir().unwrap();
+    let log_b = dir_b.path().join("calls.log");
+    let stub_b = write_cross_platform_git_stub(
+        dir_b.path(),
+        "git-flag-b",
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\n[ \"$1\" = --no-lazy-fetch ] && echo 'git version 2.47.0' && exit 0\nexit 1\n",
+            log_b.display()
+        ),
+        "@echo off\r\n>>\"%~dp0calls.log\" echo %*\r\nif \"%~1\"==\"--no-lazy-fetch\" (\r\n  echo git version 2.47.0\r\n  exit /b 0\r\n)\r\nexit /b 1\r\n",
+    );
+    assert_eq!(
+        probe_lazy_fetch_guard(stub_b.as_os_str()),
+        Some(LazyFetchGuard::Flag)
+    );
+    assert_eq!(count_log_lines(&log_b), 1);
+}
+
+#[test]
+fn probe_lazy_fetch_guard_retries_failed_probes_and_caches_once_succeeded() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("calls.log");
+    let ready = dir.path().join("ready.flag");
+    let stub = write_cross_platform_git_stub(
+        dir.path(),
+        "git-retry",
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\n[ -f '{}' ] || exit 1\necho 'git version 2.47.0'\nexit 0\n",
+            log.display(),
+            ready.display()
+        ),
+        "@echo off\r\n>>\"%~dp0calls.log\" echo %*\r\nif not exist \"%~dp0ready.flag\" exit /b 1\r\necho git version 2.47.0\r\nexit /b 0\r\n",
+    );
+
+    assert_eq!(probe_lazy_fetch_guard(stub.as_os_str()), None);
+    let after_first_fail = count_log_lines(&log);
+    assert_eq!(after_first_fail, 2);
+
+    assert_eq!(probe_lazy_fetch_guard(stub.as_os_str()), None);
+    let after_second_fail = count_log_lines(&log);
+    assert_eq!(after_second_fail, 4);
+
+    std::fs::write(&ready, "ok").unwrap();
+    assert_eq!(
+        probe_lazy_fetch_guard(stub.as_os_str()),
+        Some(LazyFetchGuard::Flag)
+    );
+    let after_success = count_log_lines(&log);
+    assert_eq!(after_success, 5);
+
+    assert_eq!(
+        probe_lazy_fetch_guard(stub.as_os_str()),
+        Some(LazyFetchGuard::Flag)
+    );
+    assert_eq!(count_log_lines(&log), after_success);
+}
+
+#[test]
+fn probe_lazy_fetch_guard_rejects_old_version_and_caches_no_promisor_remote() {
+    let old_dir = tempfile::tempdir().unwrap();
+    let old_stub = write_cross_platform_git_stub(
+        old_dir.path(),
+        "git-too-old",
+        "#!/bin/sh\n[ \"$1\" = --no-lazy-fetch ] && exit 1\necho 'git version 2.39.0'\n",
+        "@echo off\r\nif \"%~1\"==\"--no-lazy-fetch\" exit /b 1\r\necho git version 2.39.0\r\n",
+    );
+    assert_eq!(probe_lazy_fetch_guard(old_stub.as_os_str()), None);
+
+    let no_env_dir = tempfile::tempdir().unwrap();
+    let no_env_log = no_env_dir.path().join("calls.log");
+    let no_env_stub = write_cross_platform_git_stub(
+        no_env_dir.path(),
+        "git-no-env",
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\nif [ \"$1\" = version ]; then echo 'git version 2.44.0'; exit 0; fi\nexit 1\n",
+            no_env_log.display()
+        ),
+        "@echo off\r\n>>\"%~dp0calls.log\" echo %*\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.44.0\r\n  exit /b 0\r\n)\r\nexit /b 1\r\n",
+    );
+    assert_eq!(
+        probe_lazy_fetch_guard(no_env_stub.as_os_str()),
+        Some(LazyFetchGuard::NoPromisorRemote)
+    );
+    let calls_after_probe = count_log_lines(&no_env_log);
+    assert_eq!(
+        probe_lazy_fetch_guard(no_env_stub.as_os_str()),
+        Some(LazyFetchGuard::NoPromisorRemote)
+    );
+    assert_eq!(count_log_lines(&no_env_log), calls_after_probe);
+}
+
+#[test]
+fn probe_lazy_fetch_guard_caches_no_lazy_fetch_env_fallback_cross_platform() {
+    if lazy_fetch_guard() != Some(LazyFetchGuard::Flag) {
+        return;
+    }
+    let env_dir = tempfile::tempdir().unwrap();
+    let env_log = env_dir.path().join("calls.log");
+    let env_stub = write_cross_platform_git_stub(
+        env_dir.path(),
+        "git-env-only",
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\n[ \"$1\" = --no-lazy-fetch ] && exit 129\nexec git \"$@\"\n",
+            env_log.display()
+        ),
+        "@echo off\r\n>>\"%~dp0calls.log\" echo %*\r\nif \"%~1\"==\"--no-lazy-fetch\" exit /b 129\r\ngit %*\r\nexit /b %ERRORLEVEL%\r\n",
+    );
+    assert_eq!(
+        probe_lazy_fetch_guard(env_stub.as_os_str()),
+        Some(LazyFetchGuard::NoLazyFetchEnv)
+    );
+    let calls_after_env = count_log_lines(&env_log);
+    assert_eq!(
+        probe_lazy_fetch_guard(env_stub.as_os_str()),
+        Some(LazyFetchGuard::NoLazyFetchEnv)
+    );
+    assert_eq!(count_log_lines(&env_log), calls_after_env);
+}

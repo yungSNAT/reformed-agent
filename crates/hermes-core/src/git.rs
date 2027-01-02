@@ -9,9 +9,11 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::subprocess::CommandNoWindowExt;
+use crate::sync::MutexExt;
 
 /// Minimal parent environment allowlist forwarded to checkpoint subprocesses.
 const ALLOWED_SUBPROCESS_ENV_KEYS: &[&str] = &[
@@ -85,9 +87,26 @@ pub fn lazy_fetch_guard() -> Option<LazyFetchGuard> {
     probe_lazy_fetch_guard(std::ffi::OsStr::new("git"))
 }
 
+/// Cached `Some(guard)` results per git program path; failed probes (`None`)
+/// are omitted so transient failures can retry and distinct stub paths stay
+/// isolated.
+static LAZY_FETCH_GUARD_CACHE: LazyLock<Mutex<BTreeMap<OsString, LazyFetchGuard>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
 /// [`lazy_fetch_guard`] for the git program `git`. Each probe has the
 /// snapshot's time limit, so a git that never answers gives no guard.
 fn probe_lazy_fetch_guard(git: &std::ffi::OsStr) -> Option<LazyFetchGuard> {
+    if let Some(&guard) = LAZY_FETCH_GUARD_CACHE.lock_or_recover().get(git) {
+        return Some(guard);
+    }
+    let guard = measure_lazy_fetch_guard(git)?;
+    LAZY_FETCH_GUARD_CACHE
+        .lock_or_recover()
+        .insert(git.to_owned(), guard);
+    Some(guard)
+}
+
+fn measure_lazy_fetch_guard(git: &std::ffi::OsStr) -> Option<LazyFetchGuard> {
     // `git version` reads no repository.
     let version = |option: Option<&str>| {
         output_within_timeout(
@@ -103,20 +122,12 @@ fn probe_lazy_fetch_guard(git: &std::ffi::OsStr) -> Option<LazyFetchGuard> {
     if version(Some("--no-lazy-fetch")).is_some() {
         return Some(LazyFetchGuard::Flag);
     }
-    let printed = String::from_utf8_lossy(&version(None)?.stdout).into_owned();
+    let output = version(None)?;
+    let printed = String::from_utf8_lossy(&output.stdout);
     if !is_git_2_39_1_or_later(&printed) {
         return None;
     }
-    // Measured once per process for each git and version it reports.
-    static PROBED: std::sync::Mutex<BTreeMap<(std::ffi::OsString, String), bool>> =
-        std::sync::Mutex::new(BTreeMap::new());
-    let honoured = *PROBED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .entry((git.to_owned(), printed))
-        .or_insert_with(|| {
-            honours_no_lazy_fetch_env(git, &std::env::temp_dir(), GIT_SNAPSHOT_TIMEOUT)
-        });
+    let honoured = honours_no_lazy_fetch_env(git, &std::env::temp_dir(), GIT_SNAPSHOT_TIMEOUT);
     Some(if honoured {
         LazyFetchGuard::NoLazyFetchEnv
     } else {

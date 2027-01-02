@@ -7,14 +7,11 @@
 //! capture headers at the HTTP boundary while CLI and gateway surfaces can render
 //! the last-known state without depending on `hermes-agent`.
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 static LAST_NOUS_CREDITS: OnceLock<Mutex<Option<NousCreditsState>>> = OnceLock::new();
 static YIELDED_FLASH_NOTICES: OnceLock<Mutex<YieldedFlashNotices>> = OnceLock::new();
-static USD_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?\d+\.\d{2}$").unwrap());
 
 #[derive(Debug, Default)]
 struct YieldedFlashNotices {
@@ -304,414 +301,187 @@ pub fn render_nous_credits_lines(state: &NousCreditsState) -> Vec<String> {
     lines
 }
 
+/// Parsed scalar slot: `None` = header absent, `Some(None)` = present but
+/// invalid, `Some(Some(v))` = present and valid.
+type ParsedSlot<T> = Option<Option<T>>;
+
+#[derive(Default)]
+struct NousHeaderSlots {
+    version: ParsedSlot<i64>,
+    remaining_micros: ParsedSlot<i64>,
+    subscription_micros: ParsedSlot<i64>,
+    rollover_micros: ParsedSlot<i64>,
+    purchased_micros: ParsedSlot<i64>,
+    denominator_kind: ParsedSlot<&'static str>,
+    paid_access: ParsedSlot<bool>,
+    remaining_usd: Option<String>,
+    subscription_usd: Option<String>,
+    purchased_usd: Option<String>,
+    limit_micros: ParsedSlot<i64>,
+    limit_usd: Option<String>,
+    tool_pool_micros: ParsedSlot<i64>,
+    tool_pool_gated_off: ParsedSlot<bool>,
+    disabled_reason: Option<String>,
+    as_of_ms: ParsedSlot<i64>,
+}
+
+impl NousHeaderSlots {
+    fn insert_nous_field(&mut self, rest: &str, value: &str) {
+        if let Some(credits_key) = strip_ascii_prefix(rest, "credits-") {
+            self.insert_credits_field(credits_key, value);
+        } else if let Some(pool_key) = strip_ascii_prefix(rest, "tool-pool-") {
+            if pool_key.eq_ignore_ascii_case("micros") {
+                self.tool_pool_micros = Some(parse_nonnegative_i64(value));
+            } else if pool_key.eq_ignore_ascii_case("gated-off") {
+                self.tool_pool_gated_off = Some(parse_bool_string(value));
+            }
+        }
+    }
+
+    fn insert_credits_field(&mut self, suffix: &str, value: &str) {
+        const MAX_LEN: usize = 25;
+        if suffix.len() > MAX_LEN {
+            return;
+        }
+        let mut lower = [0u8; MAX_LEN];
+        for (dst, &src) in lower.iter_mut().zip(suffix.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        match &lower[..suffix.len()] {
+            b"version" => self.version = Some(parse_i64(value)),
+            b"remaining-micros" => self.remaining_micros = Some(parse_nonnegative_i64(value)),
+            b"subscription-micros" => self.subscription_micros = Some(parse_i64(value)),
+            b"rollover-micros" => self.rollover_micros = Some(parse_nonnegative_i64(value)),
+            b"purchased-micros" => self.purchased_micros = Some(parse_nonnegative_i64(value)),
+            b"denominator-kind" => self.denominator_kind = Some(parse_denominator_kind(value)),
+            b"paid-access" => self.paid_access = Some(parse_bool_string(value)),
+            b"remaining-usd" => self.remaining_usd = Some(value.to_string()),
+            b"subscription-usd" => self.subscription_usd = Some(value.to_string()),
+            b"purchased-usd" => self.purchased_usd = Some(value.to_string()),
+            b"subscription-limit-micros" => self.limit_micros = Some(parse_nonnegative_i64(value)),
+            b"subscription-limit-usd" => self.limit_usd = Some(value.to_string()),
+            b"disabled-reason" => {
+                self.disabled_reason = (!value.is_empty()).then(|| value.to_string());
+            }
+            b"as-of-ms" => self.as_of_ms = Some(parse_nonnegative_i64(value)),
+            _ => {}
+        }
+    }
+
+    fn into_state(self) -> Option<NousCreditsState> {
+        let version = self.version.flatten()?;
+        if version != 1 {
+            tracing::warn!(version, "unsupported Nous credits header schema version");
+            return None;
+        }
+        let (subscription_limit_micros, subscription_limit_usd) =
+            parse_subscription_limit(self.limit_micros, self.limit_usd)?;
+        Some(NousCreditsState {
+            version,
+            remaining_micros: self.remaining_micros.flatten()?,
+            remaining_usd: optional_usd(self.remaining_usd)?,
+            subscription_micros: self.subscription_micros.flatten()?,
+            subscription_usd: optional_usd(self.subscription_usd)?,
+            subscription_limit_micros,
+            subscription_limit_usd,
+            rollover_micros: self.rollover_micros.flatten()?,
+            purchased_micros: self.purchased_micros.flatten()?,
+            purchased_usd: optional_usd(self.purchased_usd)?,
+            tool_pool_micros: optional_slot(self.tool_pool_micros)?.unwrap_or(0),
+            tool_pool_gated_off: optional_slot(self.tool_pool_gated_off)?.unwrap_or(false),
+            denominator_kind: self.denominator_kind.flatten()?.to_string(),
+            paid_access: self.paid_access.flatten()?,
+            disabled_reason: self.disabled_reason,
+            as_of_ms: optional_slot(self.as_of_ms)?,
+            captured_at_ms: jiff::Timestamp::now().as_millisecond(),
+        })
+    }
+}
+
 pub fn parse_nous_credits_headers<I, K, V>(headers: I) -> Option<NousCreditsState>
 where
     I: IntoIterator<Item = (K, V)>,
     K: AsRef<str>,
     V: AsRef<str>,
 {
-    let map = headers
-        .into_iter()
-        .map(|(key, value)| {
-            (
-                key.as_ref().trim().to_ascii_lowercase(),
-                value.as_ref().trim().to_string(),
-            )
-        })
-        .collect::<HashMap<_, _>>();
-
-    let version = parse_i64(required(&map, "x-nous-credits-version")?)?;
-    if version != 1 {
-        tracing::warn!(version, "unsupported Nous credits header schema version");
-        return None;
+    let mut slots = NousHeaderSlots::default();
+    for (key, value) in headers {
+        if let Some(rest) = strip_ascii_prefix(key.as_ref().trim(), "x-nous-") {
+            slots.insert_nous_field(rest, value.as_ref().trim());
+        }
     }
-
-    let remaining_micros =
-        parse_nonnegative_i64(required(&map, "x-nous-credits-remaining-micros")?)?;
-    let subscription_micros = parse_i64(required(&map, "x-nous-credits-subscription-micros")?)?;
-    let rollover_micros = parse_nonnegative_i64(required(&map, "x-nous-credits-rollover-micros")?)?;
-    let purchased_micros =
-        parse_nonnegative_i64(required(&map, "x-nous-credits-purchased-micros")?)?;
-    let denominator_kind = required(&map, "x-nous-credits-denominator-kind")?.to_string();
-    if !matches!(denominator_kind.as_str(), "subscription_cap" | "none") {
-        return None;
-    }
-    let paid_access = parse_bool_string(required(&map, "x-nous-credits-paid-access")?)?;
-
-    let remaining_usd = optional_usd(&map, "x-nous-credits-remaining-usd")?.unwrap_or_default();
-    let subscription_usd =
-        optional_usd(&map, "x-nous-credits-subscription-usd")?.unwrap_or_default();
-    let purchased_usd = optional_usd(&map, "x-nous-credits-purchased-usd")?.unwrap_or_default();
-
-    let limit_micros_raw = map.get("x-nous-credits-subscription-limit-micros");
-    let limit_usd_raw = map.get("x-nous-credits-subscription-limit-usd");
-    let (subscription_limit_micros, subscription_limit_usd) =
-        match (limit_micros_raw, limit_usd_raw) {
-            (Some(micros), Some(usd)) => {
-                let parsed = parse_nonnegative_i64(micros)?;
-                if !valid_usd(usd) {
-                    return None;
-                }
-                (Some(parsed), Some(usd.clone()))
-            }
-            _ => (None, None),
-        };
-
-    let tool_pool_micros = match map.get("x-nous-tool-pool-micros") {
-        Some(value) => parse_nonnegative_i64(value)?,
-        None => 0,
-    };
-    let tool_pool_gated_off = match map.get("x-nous-tool-pool-gated-off") {
-        Some(value) => parse_bool_string(value)?,
-        None => false,
-    };
-    let disabled_reason = map
-        .get("x-nous-credits-disabled-reason")
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    let as_of_ms = match map.get("x-nous-credits-as-of-ms") {
-        Some(value) => Some(parse_nonnegative_i64(value)?),
-        None => None,
-    };
-
-    Some(NousCreditsState {
-        version,
-        remaining_micros,
-        remaining_usd,
-        subscription_micros,
-        subscription_usd,
-        subscription_limit_micros,
-        subscription_limit_usd,
-        rollover_micros,
-        purchased_micros,
-        purchased_usd,
-        tool_pool_micros,
-        tool_pool_gated_off,
-        denominator_kind,
-        paid_access,
-        disabled_reason,
-        as_of_ms,
-        captured_at_ms: jiff::Timestamp::now().as_millisecond(),
-    })
+    slots.into_state()
 }
 
-fn required<'a>(map: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
-    map.get(key).map(String::as_str).filter(|v| !v.is_empty())
+fn optional_slot<T>(slot: ParsedSlot<T>) -> Option<Option<T>> {
+    match slot {
+        None => Some(None),
+        Some(parsed) => parsed.map(Some),
+    }
+}
+
+fn strip_ascii_prefix<'a>(text: &'a str, ascii_prefix: &str) -> Option<&'a str> {
+    let prefix_bytes = ascii_prefix.as_bytes();
+    let head = text.as_bytes().get(..prefix_bytes.len())?;
+    head.eq_ignore_ascii_case(prefix_bytes)
+        .then(|| &text[prefix_bytes.len()..])
 }
 
 fn parse_i64(raw: &str) -> Option<i64> {
-    if raw.contains('.') {
-        return None;
-    }
     raw.parse::<i64>().ok()
 }
 
 fn parse_nonnegative_i64(raw: &str) -> Option<i64> {
-    let value = parse_i64(raw)?;
-    (value >= 0).then_some(value)
+    parse_i64(raw).filter(|&value| value >= 0)
+}
+
+fn parse_denominator_kind(raw: &str) -> Option<&'static str> {
+    match raw {
+        "subscription_cap" => Some("subscription_cap"),
+        "none" => Some("none"),
+        _ => None,
+    }
 }
 
 fn parse_bool_string(raw: &str) -> Option<bool> {
-    match raw.trim() {
+    match raw {
         "true" => Some(true),
         "false" => Some(false),
         _ => None,
     }
 }
 
-fn optional_usd(map: &HashMap<String, String>, key: &str) -> Option<Option<String>> {
-    let Some(value) = map
-        .get(key)
-        .map(|value| value.trim())
-        .filter(|v| !v.is_empty())
-    else {
-        return Some(None);
+fn parse_subscription_limit(
+    limit_micros: ParsedSlot<i64>,
+    limit_usd: Option<String>,
+) -> Option<(Option<i64>, Option<String>)> {
+    match (limit_micros, limit_usd) {
+        (Some(Some(parsed)), Some(usd)) => valid_usd(&usd).then_some((Some(parsed), Some(usd))),
+        (Some(None), Some(_)) => None,
+        _ => Some((None, None)),
+    }
+}
+
+fn optional_usd(slot: Option<String>) -> Option<String> {
+    let Some(value) = slot.filter(|v| !v.is_empty()) else {
+        return Some(String::new());
     };
-    valid_usd(value).then_some(Some(value.to_string()))
+    valid_usd(&value).then_some(value)
 }
 
 fn valid_usd(value: &str) -> bool {
-    USD_RE.is_match(value)
+    let bytes = value.as_bytes();
+    let bytes = bytes.strip_prefix(b"-").unwrap_or(bytes);
+    if bytes.len() < 4 {
+        return false;
+    }
+    let dot = bytes.len() - 3;
+    bytes[dot] == b'.'
+        && bytes[dot + 1].is_ascii_digit()
+        && bytes[dot + 2].is_ascii_digit()
+        && bytes[..dot].iter().all(u8::is_ascii_digit)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    static TEST_CREDITS_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-
-    fn valid_headers() -> Vec<(&'static str, &'static str)> {
-        vec![
-            ("x-nous-credits-version", "1"),
-            ("x-nous-credits-remaining-micros", "12000000"),
-            ("x-nous-credits-remaining-usd", "12.00"),
-            ("x-nous-credits-subscription-micros", "5000000"),
-            ("x-nous-credits-subscription-usd", "5.00"),
-            ("x-nous-credits-subscription-limit-micros", "10000000"),
-            ("x-nous-credits-subscription-limit-usd", "10.00"),
-            ("x-nous-credits-rollover-micros", "1000000"),
-            ("x-nous-credits-purchased-micros", "6000000"),
-            ("x-nous-credits-purchased-usd", "6.00"),
-            ("x-nous-credits-denominator-kind", "subscription_cap"),
-            ("x-nous-credits-paid-access", "true"),
-            ("x-nous-credits-as-of-ms", "1710000000000"),
-            ("x-nous-tool-pool-micros", "250000"),
-            ("x-nous-tool-pool-gated-off", "false"),
-        ]
-    }
-
-    #[test]
-    fn parse_valid_nous_credits_headers() {
-        let state = parse_nous_credits_headers(valid_headers()).expect("credits state");
-        assert_eq!(state.remaining_micros, 12_000_000);
-        assert_eq!(state.subscription_micros, 5_000_000);
-        assert_eq!(state.subscription_limit_micros, Some(10_000_000));
-        assert_eq!(state.used_fraction(), Some(0.5));
-        assert_eq!(state.tool_pool_micros, 250_000);
-        assert!(!state.tool_pool_gated_off);
-    }
-
-    #[test]
-    fn parse_rejects_bool_traps_and_bad_money() {
-        let mut headers = valid_headers();
-        headers.retain(|(key, _)| *key != "x-nous-credits-paid-access");
-        headers.push(("x-nous-credits-paid-access", "1"));
-        assert!(parse_nous_credits_headers(headers).is_none());
-
-        let mut headers = valid_headers();
-        headers.retain(|(key, _)| *key != "x-nous-credits-remaining-usd");
-        headers.push(("x-nous-credits-remaining-usd", "12"));
-        assert!(parse_nous_credits_headers(headers).is_none());
-    }
-
-    #[test]
-    fn parse_allows_subscription_debt_only() {
-        let mut headers = valid_headers();
-        headers.retain(|(key, _)| *key != "x-nous-credits-subscription-micros");
-        headers.push(("x-nous-credits-subscription-micros", "-1000000"));
-        assert!(parse_nous_credits_headers(headers).is_some());
-
-        let mut headers = valid_headers();
-        headers.retain(|(key, _)| *key != "x-nous-credits-remaining-micros");
-        headers.push(("x-nous-credits-remaining-micros", "-1"));
-        assert!(parse_nous_credits_headers(headers).is_none());
-    }
-
-    #[test]
-    fn half_subscription_limit_pair_is_ignored() {
-        let mut headers = valid_headers();
-        headers.retain(|(key, _)| *key != "x-nous-credits-subscription-limit-usd");
-        let state = parse_nous_credits_headers(headers).expect("credits state");
-        assert_eq!(state.subscription_limit_micros, None);
-        assert_eq!(state.used_fraction(), None);
-    }
-
-    #[test]
-    fn capture_and_render_last_state() {
-        let _guard = TEST_CREDITS_LOCK.lock().unwrap();
-        clear_last_nous_credits_state();
-        capture_nous_credits_from_pairs(valid_headers()).expect("captured");
-        let lines = render_last_nous_credits_lines();
-        assert!(lines.iter().any(|line| line == "Nous credits"));
-        assert!(lines.iter().any(|line| line.contains("50% remaining")));
-        assert_eq!(
-            last_nous_credits_notice_line().as_deref(),
-            Some("credits: 50% used - run /usage")
-        );
-        clear_last_nous_credits_state();
-    }
-
-    #[test]
-    fn notice_line_prefers_depleted_over_usage_band() {
-        let mut state = parse_nous_credits_headers(valid_headers()).expect("credits state");
-        state.subscription_micros = 500_000;
-        assert_eq!(
-            nous_credits_notice_line(&state).as_deref(),
-            Some("credits: 90% used - run /usage")
-        );
-        state.paid_access = false;
-        assert_eq!(
-            nous_credits_notice_line(&state).as_deref(),
-            Some("credits: depleted - run /usage")
-        );
-    }
-
-    #[test]
-    fn usage_notice_yields_until_band_changes() {
-        let _guard = TEST_CREDITS_LOCK.lock().unwrap();
-        clear_last_nous_credits_state();
-        capture_nous_credits_from_pairs(valid_headers()).expect("captured");
-        assert_eq!(
-            last_nous_credits_notice_line().as_deref(),
-            Some("credits: 50% used - run /usage")
-        );
-
-        assert!(yield_current_nous_credits_flash_notice());
-        assert_eq!(last_nous_credits_notice_line(), None);
-
-        capture_nous_credits_from_pairs(valid_headers()).expect("captured");
-        assert_eq!(last_nous_credits_notice_line(), None);
-
-        let mut headers = valid_headers();
-        headers.retain(|(key, _)| *key != "x-nous-credits-subscription-micros");
-        headers.push(("x-nous-credits-subscription-micros", "2000000"));
-        headers.retain(|(key, _)| *key != "x-nous-credits-subscription-usd");
-        headers.push(("x-nous-credits-subscription-usd", "2.00"));
-        capture_nous_credits_from_pairs(headers).expect("captured");
-        assert_eq!(
-            last_nous_credits_notice_line().as_deref(),
-            Some("credits: 75% used - run /usage")
-        );
-        clear_last_nous_credits_state();
-    }
-
-    #[test]
-    fn grant_spent_notice_yields_but_depleted_stays_sticky() {
-        let _guard = TEST_CREDITS_LOCK.lock().unwrap();
-        clear_last_nous_credits_state();
-        let mut headers = valid_headers();
-        headers.retain(|(key, _)| *key != "x-nous-credits-subscription-micros");
-        headers.push(("x-nous-credits-subscription-micros", "0"));
-        headers.retain(|(key, _)| *key != "x-nous-credits-subscription-usd");
-        headers.push(("x-nous-credits-subscription-usd", "0.00"));
-        headers.retain(|(key, _)| *key != "x-nous-credits-purchased-micros");
-        headers.push(("x-nous-credits-purchased-micros", "990000000"));
-        headers.retain(|(key, _)| *key != "x-nous-credits-purchased-usd");
-        headers.push(("x-nous-credits-purchased-usd", "990.00"));
-
-        capture_nous_credits_from_pairs(headers.clone()).expect("captured");
-        assert_eq!(
-            last_nous_credits_notice_line().as_deref(),
-            Some("credits: grant spent - 990.00 top-up left")
-        );
-        assert!(yield_current_nous_credits_flash_notice());
-        assert_eq!(last_nous_credits_notice_line(), None);
-        capture_nous_credits_from_pairs(headers.clone()).expect("captured");
-        assert_eq!(last_nous_credits_notice_line(), None);
-
-        headers.retain(|(key, _)| *key != "x-nous-credits-paid-access");
-        headers.push(("x-nous-credits-paid-access", "false"));
-        headers.push(("x-nous-credits-disabled-reason", "out_of_credits"));
-        capture_nous_credits_from_pairs(headers).expect("captured");
-        assert_eq!(
-            last_nous_credits_notice_line().as_deref(),
-            Some("credits: depleted - run /usage")
-        );
-        assert!(!yield_current_nous_credits_flash_notice());
-        assert_eq!(
-            last_nous_credits_notice_line().as_deref(),
-            Some("credits: depleted - run /usage")
-        );
-        clear_last_nous_credits_state();
-    }
-
-    #[test]
-    fn rejects_unsupported_or_invalid_header_fields() {
-        for (key, value) in [
-            ("x-nous-credits-version", "2"),
-            ("x-nous-credits-denominator-kind", "unrecognised"),
-            ("x-nous-credits-remaining-micros", "1.5"),
-            ("x-nous-credits-subscription-limit-usd", "invalid"),
-        ] {
-            let headers =
-                valid_headers()
-                    .into_iter()
-                    .map(|pair| if pair.0 == key { (key, value) } else { pair });
-            assert!(parse_nous_credits_headers(headers).is_none(), "{key}");
-        }
-    }
-
-    #[test]
-    fn renders_usage_with_optional_amounts_and_access_reason_missing() {
-        let headers = valid_headers().into_iter().filter(|(key, _)| {
-            !matches!(
-                *key,
-                "x-nous-credits-remaining-usd"
-                    | "x-nous-credits-subscription-usd"
-                    | "x-nous-credits-purchased-usd"
-                    | "x-nous-tool-pool-micros"
-                    | "x-nous-tool-pool-gated-off"
-                    | "x-nous-credits-as-of-ms"
-            )
-        });
-        let mut state = parse_nous_credits_headers(headers).expect("credits state");
-        assert_eq!(state.as_of_ms, None);
-        assert_eq!(state.tool_pool_micros, 0);
-        assert!(!state.tool_pool_gated_off);
-        assert!(!render_nous_credits_lines(&state)
-            .iter()
-            .any(|line| line.starts_with("Tool pool:")));
-        state.paid_access = false;
-        state.tool_pool_gated_off = true;
-        let lines = render_nous_credits_lines(&state);
-        for expected in [
-            "Subscription: 50% remaining (50% used)",
-            "Total usable: 12000000 micros",
-            "Tool pool: 0 micros (gated off)",
-            "Status: access depleted - paid access paused",
-        ] {
-            assert!(lines.iter().any(|line| line == expected), "{lines:?}");
-        }
-        assert!(!lines.iter().any(|line| line.starts_with("Top-up credits:")));
-
-        state.subscription_limit_micros = Some(0);
-        assert_eq!(state.used_fraction(), None);
-        assert!(!render_nous_credits_lines(&state)
-            .iter()
-            .any(|line| line.starts_with("Subscription:")));
-    }
-
-    #[test]
-    fn grant_spent_notice_can_render_a_purchase_in_micros() {
-        let mut state = parse_nous_credits_headers(valid_headers()).unwrap();
-        state.subscription_micros = 0;
-        state.purchased_usd.clear();
-        assert_eq!(
-            nous_credits_notice_line(&state).as_deref(),
-            Some("credits: grant spent - 6000000 micros top-up left")
-        );
-    }
-
-    #[test]
-    fn low_usage_and_empty_state_have_no_flash_notice() {
-        let _guard = TEST_CREDITS_LOCK.lock().unwrap();
-        clear_last_nous_credits_state();
-        assert!(render_last_nous_credits_lines().is_empty());
-        assert!(!yield_current_nous_credits_flash_notice());
-        let headers = valid_headers().into_iter().map(|(key, value)| {
-            if key == "x-nous-credits-subscription-micros" {
-                (key, "7500000")
-            } else {
-                (key, value)
-            }
-        });
-        capture_nous_credits_from_pairs(headers).expect("captured");
-        assert_eq!(last_nous_credits_notice_line(), None);
-        assert!(!yield_current_nous_credits_flash_notice());
-        clear_last_nous_credits_state();
-    }
-
-    #[test]
-    fn poisoned_flash_notice_state_falls_back_to_visible_notices() {
-        let _serial = TEST_CREDITS_LOCK.lock().unwrap();
-        clear_last_nous_credits_state();
-        let flash = YIELDED_FLASH_NOTICES
-            .get()
-            .expect("initialised flash notices");
-        let poison = std::panic::catch_unwind(|| {
-            let _guard = flash.lock().unwrap();
-            panic!("fixture panic while holding the flash notice lock");
-        });
-
-        let captured = capture_nous_credits_from_pairs(valid_headers());
-        let notice = last_nous_credits_notice_line();
-        let yielded = yield_current_nous_credits_flash_notice();
-        flash.clear_poison();
-        clear_last_nous_credits_state();
-
-        assert!(poison.is_err());
-        assert!(captured.is_some());
-        assert_eq!(notice.as_deref(), Some("credits: 50% used - run /usage"));
-        assert!(!yielded);
-    }
-}
+#[path = "credits_tests.rs"]
+mod tests;

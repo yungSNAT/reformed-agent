@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use regex::Regex;
@@ -34,12 +36,43 @@ pub trait ToolCallParser: Send + Sync {
 #[derive(Clone)]
 pub struct HermesToolCallParser;
 
-static CALL_ID_COUNTER: LazyLock<Mutex<u64>> = LazyLock::new(|| Mutex::new(0));
+static CALL_ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+static FUNC_CALLS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)<function_calls>(.*?)</function_calls>").unwrap());
+static INVOKE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?s)<invoke\s+name="([^"]+)">(.*?)</invoke>"#).unwrap());
+static PARAM_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"<parameter\s+name="([^"]+)">"#).unwrap());
+static TOOL_CALL_ATTR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?s)<tool_call\s+name=['"]([^'"]+)['"]\s*>(.*?)</tool_call>"#).unwrap()
+});
+static ARGUMENT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"<argument\s+name=['"]([^'"]+)['"]\s*>"#).unwrap());
+static ARGUMENTS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?s)<arguments>\s*(.*?)\s*</arguments>"#).unwrap());
+static TOOL_USE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?s)<tool_use>\s*(.*?)\s*</tool_use>"#).unwrap());
+static TOOL_USE_NAME_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?s)<name>\s*([^<]+?)\s*</name>"#).unwrap());
+static BARE_TOOL_CALL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)<tool_call>\s*(.*?)\s*</tool_call>").unwrap());
+static FENCED_TOOL_CALL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)```tool_call\s*\n(.*?)\n```").unwrap());
 
 fn next_call_id() -> String {
-    let mut guard = CALL_ID_COUNTER.lock_or_recover();
-    *guard += 1;
-    format!("call_{}", guard)
+    let id = CALL_ID_COUNTER
+        .fetch_add(1, Ordering::Relaxed)
+        .wrapping_add(1);
+    format!("call_{id}")
+}
+
+fn make_tool_call(name: String, arguments: String) -> ToolCall {
+    ToolCall {
+        id: next_call_id(),
+        function: FunctionCall { name, arguments },
+        extra_content: None,
+    }
 }
 
 fn tool_calls_from_json_value(value: &serde_json::Value) -> Vec<ToolCall> {
@@ -53,14 +86,7 @@ fn tool_calls_from_json_value(value: &serde_json::Value) -> Vec<ToolCall> {
             .cloned()
             .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
             .to_string();
-        Some(ToolCall {
-            id: next_call_id(),
-            function: FunctionCall {
-                name: name.to_string(),
-                arguments,
-            },
-            extra_content: None,
-        })
+        Some(make_tool_call(name.to_string(), arguments))
     }
 
     match value {
@@ -175,11 +201,7 @@ fn parse_loose_json_tool_calls(raw: &str) -> Vec<ToolCall> {
         let arguments = serde_json::from_str::<serde_json::Value>(args_slice)
             .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()))
             .to_string();
-        calls.push(ToolCall {
-            id: next_call_id(),
-            function: FunctionCall { name, arguments },
-            extra_content: None,
-        });
+        calls.push(make_tool_call(name, arguments));
         cursor = end_idx;
     }
     calls
@@ -221,137 +243,162 @@ fn argument_value(raw: &str) -> serde_json::Value {
     })
 }
 
+#[derive(Clone, Copy, Default)]
+struct TagPresence {
+    function_calls: bool,
+    tool_call: bool,
+    tool_use: bool,
+    fenced: bool,
+}
+
+impl TagPresence {
+    fn scan(content: &str) -> Self {
+        let fenced = content.contains("```tool_call");
+        if !content.as_bytes().contains(&b'<') {
+            return Self {
+                fenced,
+                ..Self::default()
+            };
+        }
+        Self {
+            function_calls: content.contains("<function_calls>"),
+            tool_call: content.contains("<tool_call"),
+            tool_use: content.contains("<tool_use>"),
+            fenced,
+        }
+    }
+
+    fn any(self) -> bool {
+        self.function_calls || self.tool_call || self.tool_use || self.fenced
+    }
+}
+
+fn parse_arguments_tag(block: &str) -> Option<serde_json::Value> {
+    let raw = ARGUMENTS_RE.captures(block)?.get(1)?.as_str().trim();
+    let parsed =
+        serde_json::from_str(raw).unwrap_or_else(|_| serde_json::Value::String(raw.to_string()));
+    if let serde_json::Value::Object(map) = parsed {
+        Some(serde_json::Value::Object(map))
+    } else {
+        let mut fallback = serde_json::Map::new();
+        fallback.insert("value".to_string(), parsed);
+        Some(serde_json::Value::Object(fallback))
+    }
+}
+
+fn parse_function_calls_xml(content: &str) -> Vec<ToolCall> {
+    let mut calls = Vec::new();
+    for fc_caps in FUNC_CALLS_RE.captures_iter(content) {
+        let block = fc_caps.get(1).unwrap().as_str();
+        for inv_caps in INVOKE_RE.captures_iter(block) {
+            let name = inv_caps.get(1).unwrap().as_str().to_string();
+            let args =
+                named_arguments(inv_caps.get(2).unwrap().as_str(), &PARAM_RE, "</parameter>");
+            calls.push(make_tool_call(
+                name,
+                serde_json::Value::Object(args).to_string(),
+            ));
+        }
+    }
+    calls
+}
+
+fn parse_named_tool_call_xml(content: &str) -> Vec<ToolCall> {
+    let mut calls = Vec::new();
+    for call_caps in TOOL_CALL_ATTR_RE.captures_iter(content) {
+        let name = call_caps.get(1).unwrap().as_str().to_string();
+        let args_block = call_caps.get(2).unwrap().as_str();
+        let arguments = parse_arguments_tag(args_block).unwrap_or_else(|| {
+            serde_json::Value::Object(named_arguments(args_block, &ARGUMENT_RE, "</argument>"))
+        });
+        calls.push(make_tool_call(name, arguments.to_string()));
+    }
+    calls
+}
+
+fn parse_tool_use_xml(content: &str) -> Vec<ToolCall> {
+    let mut calls = Vec::new();
+    for use_caps in TOOL_USE_RE.captures_iter(content) {
+        let block = use_caps.get(1).unwrap().as_str();
+        let Some(name_caps) = TOOL_USE_NAME_RE.captures(block) else {
+            continue;
+        };
+        let name = name_caps.get(1).unwrap().as_str().trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let arguments = parse_arguments_tag(block)
+            .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
+        calls.push(make_tool_call(name, arguments.to_string()));
+    }
+    calls
+}
+
+fn parse_bare_tool_call_xml(content: &str) -> Vec<ToolCall> {
+    let mut calls = Vec::new();
+    for call_caps in BARE_TOOL_CALL_RE.captures_iter(content) {
+        let payload = call_caps.get(1).unwrap().as_str().trim();
+        calls.extend(parse_loose_json_tool_calls(payload));
+    }
+    calls
+}
+
+fn parse_fenced_tool_calls(content: &str) -> Result<Vec<ToolCall>, AgentError> {
+    let mut calls = Vec::new();
+    for caps in FENCED_TOOL_CALL_RE.captures_iter(content) {
+        let raw = caps.get(1).unwrap().as_str().trim();
+        let parsed: serde_json::Value = serde_json::from_str(raw).map_err(|e| {
+            AgentError::InvalidToolCall(format!("Invalid JSON in tool_call block: {}", e))
+        })?;
+        let mut parsed_calls = tool_calls_from_json_value(&parsed);
+        if parsed_calls.is_empty() {
+            return Err(AgentError::InvalidToolCall(
+                "Missing 'name' field in tool_call block".to_string(),
+            ));
+        }
+        calls.append(&mut parsed_calls);
+    }
+    Ok(calls)
+}
+
+fn parse_with_tags(content: &str, tags: TagPresence) -> Result<Vec<ToolCall>, AgentError> {
+    if tags.function_calls {
+        let calls = parse_function_calls_xml(content);
+        if !calls.is_empty() {
+            return Ok(calls);
+        }
+    }
+    if tags.tool_call {
+        let calls = parse_named_tool_call_xml(content);
+        if !calls.is_empty() {
+            return Ok(calls);
+        }
+    }
+    if tags.tool_use {
+        let calls = parse_tool_use_xml(content);
+        if !calls.is_empty() {
+            return Ok(calls);
+        }
+    }
+    if tags.tool_call && content.contains("<tool_call>") {
+        let calls = parse_bare_tool_call_xml(content);
+        if !calls.is_empty() {
+            return Ok(calls);
+        }
+    }
+    if tags.fenced {
+        return parse_fenced_tool_calls(content);
+    }
+    Ok(Vec::new())
+}
+
 impl ToolCallParser for HermesToolCallParser {
     fn parse(&self, content: &str) -> Result<Vec<ToolCall>, AgentError> {
-        let mut calls = Vec::new();
-
-        let func_calls_re = Regex::new(r"(?s)<function_calls>(.*?)</function_calls>").unwrap();
-        let invoke_re = Regex::new(r#"(?s)<invoke\s+name="([^"]+)">(.*?)</invoke>"#).unwrap();
-        let param_re = Regex::new(r#"<parameter\s+name="([^"]+)">"#).unwrap();
-        let tool_call_re =
-            Regex::new(r#"(?s)<tool_call\s+name=['"]([^'"]+)['"]\s*>(.*?)</tool_call>"#).unwrap();
-        let argument_re = Regex::new(r#"<argument\s+name=['"]([^'"]+)['"]\s*>"#).unwrap();
-        let arguments_re = Regex::new(r#"(?s)<arguments>\s*(.*?)\s*</arguments>"#).unwrap();
-        let tool_use_re = Regex::new(r#"(?s)<tool_use>\s*(.*?)\s*</tool_use>"#).unwrap();
-        let tool_use_name_re = Regex::new(r#"(?s)<name>\s*([^<]+?)\s*</name>"#).unwrap();
-
-        for fc_caps in func_calls_re.captures_iter(content) {
-            let block = fc_caps.get(1).unwrap().as_str();
-            for inv_caps in invoke_re.captures_iter(block) {
-                let name = inv_caps.get(1).unwrap().as_str().to_string();
-                let params_block = inv_caps.get(2).unwrap().as_str();
-                let args = named_arguments(params_block, &param_re, "</parameter>");
-
-                calls.push(ToolCall {
-                    id: next_call_id(),
-                    function: FunctionCall {
-                        name,
-                        arguments: serde_json::Value::Object(args).to_string(),
-                    },
-                    extra_content: None,
-                });
-            }
+        let tags = TagPresence::scan(content);
+        if !tags.any() {
+            return Ok(Vec::new());
         }
-
-        if calls.is_empty() {
-            for call_caps in tool_call_re.captures_iter(content) {
-                let name = call_caps.get(1).unwrap().as_str().to_string();
-                let args_block = call_caps.get(2).unwrap().as_str();
-                if let Some(arguments_caps) = arguments_re.captures(args_block) {
-                    let raw_value = arguments_caps.get(1).unwrap().as_str().trim();
-                    let parsed_value = serde_json::from_str(raw_value)
-                        .unwrap_or_else(|_| serde_json::Value::String(raw_value.to_string()));
-                    let arguments = if let serde_json::Value::Object(map) = parsed_value {
-                        serde_json::Value::Object(map)
-                    } else {
-                        let mut fallback = serde_json::Map::new();
-                        fallback.insert("value".to_string(), parsed_value);
-                        serde_json::Value::Object(fallback)
-                    };
-                    calls.push(ToolCall {
-                        id: next_call_id(),
-                        function: FunctionCall {
-                            name,
-                            arguments: arguments.to_string(),
-                        },
-                        extra_content: None,
-                    });
-                    continue;
-                }
-                let args = named_arguments(args_block, &argument_re, "</argument>");
-                calls.push(ToolCall {
-                    id: next_call_id(),
-                    function: FunctionCall {
-                        name,
-                        arguments: serde_json::Value::Object(args).to_string(),
-                    },
-                    extra_content: None,
-                });
-            }
-        }
-
-        if calls.is_empty() {
-            for use_caps in tool_use_re.captures_iter(content) {
-                let block = use_caps.get(1).unwrap().as_str();
-                let Some(name_caps) = tool_use_name_re.captures(block) else {
-                    continue;
-                };
-                let name = name_caps.get(1).unwrap().as_str().trim().to_string();
-                if name.is_empty() {
-                    continue;
-                }
-                let arguments = if let Some(arguments_caps) = arguments_re.captures(block) {
-                    let raw = arguments_caps.get(1).unwrap().as_str().trim();
-                    let parsed_value = serde_json::from_str(raw)
-                        .unwrap_or_else(|_| serde_json::Value::String(raw.to_string()));
-                    if let serde_json::Value::Object(map) = parsed_value {
-                        serde_json::Value::Object(map)
-                    } else {
-                        let mut fallback = serde_json::Map::new();
-                        fallback.insert("value".to_string(), parsed_value);
-                        serde_json::Value::Object(fallback)
-                    }
-                } else {
-                    serde_json::Value::Object(serde_json::Map::new())
-                };
-                calls.push(ToolCall {
-                    id: next_call_id(),
-                    function: FunctionCall {
-                        name,
-                        arguments: arguments.to_string(),
-                    },
-                    extra_content: None,
-                });
-            }
-        }
-
-        if calls.is_empty() {
-            let bare_tool_call_re = Regex::new(r"(?s)<tool_call>\s*(.*?)\s*</tool_call>").unwrap();
-            for call_caps in bare_tool_call_re.captures_iter(content) {
-                let payload = call_caps.get(1).unwrap().as_str().trim();
-                calls.extend(parse_loose_json_tool_calls(payload));
-            }
-        }
-
-        // Also try ```tool_call blocks if no XML calls were found
-        if calls.is_empty() {
-            let tool_call_re = Regex::new(r"(?s)```tool_call\s*\n(.*?)\n```").unwrap();
-            for caps in tool_call_re.captures_iter(content) {
-                let raw = caps.get(1).unwrap().as_str().trim();
-                let parsed: serde_json::Value = serde_json::from_str(raw).map_err(|e| {
-                    AgentError::InvalidToolCall(format!("Invalid JSON in tool_call block: {}", e))
-                })?;
-                let mut parsed_calls = tool_calls_from_json_value(&parsed);
-                if parsed_calls.is_empty() {
-                    return Err(AgentError::InvalidToolCall(
-                        "Missing 'name' field in tool_call block".to_string(),
-                    ));
-                }
-                calls.append(&mut parsed_calls);
-            }
-        }
-
-        Ok(calls)
+        parse_with_tags(content, tags)
     }
 
     fn clone_box(&self) -> Box<dyn ToolCallParser> {
@@ -369,38 +416,32 @@ pub fn parse_tool_calls(content: &str) -> Result<Vec<ToolCall>, AgentError> {
     parser.parse(content)
 }
 
+fn strip_blocks<'a>(cur: Cow<'a, str>, needle: &str, regex: &Regex) -> Cow<'a, str> {
+    if !cur.contains(needle) {
+        return cur;
+    }
+    match regex.replace_all(&cur, "") {
+        Cow::Borrowed(_) => cur,
+        Cow::Owned(replaced) => Cow::Owned(replaced),
+    }
+}
+
 /// Separate plain text from tool calls in LLM output content.
 ///
 /// Returns a tuple of (plain_text, tool_calls).
 pub fn separate_text_and_calls(content: &str) -> (String, Vec<ToolCall>) {
-    let calls = parse_tool_calls(content).unwrap_or_default();
-    let mut result = content.to_string();
-
-    // Remove <function_calls>...</function_calls> blocks
-    let func_calls_re = Regex::new(r"(?s)<function_calls>.*?</function_calls>").unwrap();
-    result = func_calls_re.replace_all(&result, "").to_string();
-
-    // Remove ```tool_call ... ``` blocks
-    let tool_call_re = Regex::new(r"(?s)```tool_call\s*\n.*?\n```").unwrap();
-    result = tool_call_re.replace_all(&result, "").to_string();
-
-    // Remove <tool_call ...>...</tool_call> blocks
-    let alt_tool_call_re =
-        Regex::new(r#"(?s)<tool_call\s+name=['"][^'"]+['"]\s*>.*?</tool_call>"#).unwrap();
-    result = alt_tool_call_re.replace_all(&result, "").to_string();
-
-    // Remove <tool_use>...</tool_use> blocks
-    let tool_use_re = Regex::new(r"(?s)<tool_use>\s*.*?\s*</tool_use>").unwrap();
-    result = tool_use_re.replace_all(&result, "").to_string();
-
-    // Remove bare <tool_call>...</tool_call> blocks
-    let bare_tool_call_re = Regex::new(r"(?s)<tool_call>\s*.*?\s*</tool_call>").unwrap();
-    result = bare_tool_call_re.replace_all(&result, "").to_string();
-
-    // Trim excessive whitespace left behind
-    let result = result.trim().to_string();
-
-    (result, calls)
+    let tags = TagPresence::scan(content);
+    if !tags.any() {
+        return (content.trim().to_string(), Vec::new());
+    }
+    let calls = parse_with_tags(content, tags).unwrap_or_default();
+    let mut result = Cow::Borrowed(content);
+    result = strip_blocks(result, "<function_calls>", &FUNC_CALLS_RE);
+    result = strip_blocks(result, "```tool_call", &FENCED_TOOL_CALL_RE);
+    result = strip_blocks(result, "<tool_call", &TOOL_CALL_ATTR_RE);
+    result = strip_blocks(result, "<tool_use>", &TOOL_USE_RE);
+    result = strip_blocks(result, "<tool_call>", &BARE_TOOL_CALL_RE);
+    (result.trim().to_string(), calls)
 }
 
 // ---------------------------------------------------------------------------
@@ -463,443 +504,9 @@ pub fn format_tool_calls(calls: &[ToolCall]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "tool_call_parser_tests.rs"]
+mod tests;
 
-    #[test]
-    fn test_parse_hermes_xml_format() {
-        let content = r#"
-I'll look that up for you.
-
-<function_calls>
-<invoke name="search">
-<parameter name="query">rust async traits</parameter>
-</invoke>
-</function_calls>
-"#;
-        let calls = parse_tool_calls(content).unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].function.name, "search");
-        let args: serde_json::Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
-        assert_eq!(args["query"], "rust async traits");
-    }
-
-    #[test]
-    fn test_parse_tool_call_json_format() {
-        let content = r#"
-Let me run that.
-```tool_call
-{"name": "calculator", "arguments": {"expr": "2+2"}}
-```
-"#;
-        let calls = parse_tool_calls(content).unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].function.name, "calculator");
-        let args: serde_json::Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
-        assert_eq!(args["expr"], "2+2");
-    }
-
-    #[test]
-    fn test_invalid_json_in_tool_call_tags() {
-        let content = r#"
-```tool_call
-{bad json!!!}
-```
-"#;
-        let error = parse_tool_calls(content).unwrap_err();
-        assert!(
-            matches!(&error, AgentError::InvalidToolCall(message) if message.contains("Invalid JSON")),
-            "{error:?}"
-        );
-    }
-
-    #[test]
-    fn loose_json_tool_call_recovers_nested_arguments_with_escaped_delimiters() {
-        let content = r#"<tool_call>
-preface {"name": "catalog", "arguments": {"query":{"text":"a \"quoted} {name\""}}} trailing text
-</tool_call>"#;
-        let calls = parse_tool_calls(content).unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].function.name, "catalog");
-        let arguments: serde_json::Value =
-            serde_json::from_str(&calls[0].function.arguments).unwrap();
-        assert_eq!(
-            arguments,
-            serde_json::json!({"query":{"text":"a \"quoted} {name\""}})
-        );
-    }
-
-    #[test]
-    fn loose_json_tool_call_skips_incomplete_payloads() {
-        for content in [
-            r#"<tool_call>42</tool_call>"#,
-            r#"<tool_call>{"name":0, "arguments":{}}</tool_call>"#,
-            r#"<tool_call>{"name": "unfinished</tool_call>"#,
-            r#"<tool_call>{"name":"catalog","args":</tool_call>"#,
-            r#"<tool_call>{"name":"catalog","arguments":[</tool_call>"#,
-            r#"<tool_call>{"name":"catalog","arguments":{"items": [</tool_call>"#,
-        ] {
-            assert!(parse_tool_calls(content).unwrap().is_empty(), "{content}");
-        }
-    }
-
-    #[test]
-    fn tool_use_skips_nameless_calls_and_normalizes_scalar_arguments() {
-        let content = r#"
-<tool_use><description>ignored</description></tool_use>
-<tool_use><name> </name></tool_use>
-<tool_use><name>count</name><arguments>7</arguments></tool_use>
-<tool_use><name>status</name></tool_use>
-"#;
-        let calls = parse_tool_calls(content).unwrap();
-        let calls: Vec<_> = calls
-            .iter()
-            .map(|call| {
-                (
-                    call.function.name.as_str(),
-                    call.function.arguments.as_str(),
-                )
-            })
-            .collect();
-        assert_eq!(calls, [("count", r#"{"value":7}"#), ("status", "{}")]);
-    }
-
-    #[test]
-    fn fenced_tool_call_reports_a_missing_name() {
-        let fence = "```";
-        for payload in [
-            r#"{"arguments":{"n":1}}"#,
-            r#"{"name":"  ","arguments":{}}"#,
-        ] {
-            let content = format!("{fence}tool_call\n{payload}\n{fence}");
-            assert!(matches!(
-                parse_tool_calls(&content),
-                Err(AgentError::InvalidToolCall(message)) if message.contains("Missing 'name' field")
-            ));
-        }
-    }
-
-    #[test]
-    fn tool_call_attribute_preserves_scalar_arguments_through_a_round_trip() {
-        let content = r#"<tool_call name="measure"><arguments>7</arguments></tool_call>"#;
-        let calls = parse_tool_calls(content).unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].function.arguments, r#"{"value":7}"#);
-        let rendered = format_tool_calls(&calls);
-        let reparsed = parse_tool_calls(&rendered).unwrap();
-        assert_eq!(reparsed[0].function.name, "measure");
-        assert_eq!(reparsed[0].function.arguments, r#"{"value":7}"#);
-    }
-
-    #[test]
-    fn xml_formatter_keeps_the_call_when_arguments_are_not_an_object() {
-        let input = r#"<tool_call>{"name":"status","arguments":[1,2]}</tool_call>"#;
-        let calls = parse_tool_calls(input).unwrap();
-        assert_eq!(calls[0].function.arguments, "[1,2]");
-        let formatted = format_tool_calls(&calls);
-        assert!(!formatted.contains("<parameter"));
-        let reparsed = parse_tool_calls(&formatted).unwrap();
-        assert_eq!(reparsed.len(), 1);
-        assert_eq!(reparsed[0].function.name, "status");
-        assert_eq!(reparsed[0].function.arguments, "{}");
-    }
-
-    #[test]
-    fn loose_json_scanner_skips_escape_pairs_and_rejects_non_object_openings() {
-        let raw = r#""name": "sample\"name""#;
-        assert_eq!(
-            extract_json_string_value_from_key(raw, 0).as_deref(),
-            Some(r#"sample\"name"#)
-        );
-        assert_eq!(find_balanced_json_object_bounds("prefix{}", 0), None);
-        assert_eq!(
-            find_balanced_json_object_bounds("prefix{}", 6),
-            Some((6, 8))
-        );
-    }
-
-    #[test]
-    fn registered_parser_is_retrievable_by_its_distinct_name() {
-        let name = "hermes-test-registry-contract";
-        assert!(get_parser(name).is_none());
-        register_parser(name, Box::new(HermesToolCallParser));
-        let parser = get_parser(name).unwrap();
-        let calls = parser
-            .parse(r#"<tool_call>{"name":"catalog"}</tool_call>"#)
-            .unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].function.name, "catalog");
-    }
-
-    #[test]
-    fn test_separate_text_and_calls() {
-        let content = r#"
-Hello! Let me search for that.
-
-<function_calls>
-<invoke name="search">
-<parameter name="query">test</parameter>
-</invoke>
-</function_calls>
-"#;
-        let (text, calls) = separate_text_and_calls(content);
-        assert!(!calls.is_empty());
-        assert!(!text.contains("function_calls"));
-        assert!(text.contains("Hello"));
-    }
-
-    /// The arguments of the one call in `content`.
-    fn only_arguments(content: &str) -> serde_json::Value {
-        let calls = parse_tool_calls(content).unwrap();
-        assert_eq!(calls.len(), 1, "{content}");
-        serde_json::from_str(&calls[0].function.arguments).unwrap()
-    }
-
-    #[test]
-    fn an_argument_on_several_lines_is_kept_whole() {
-        for (raw, text) in [
-            (
-                "def total(rows):\n    return sum(rows)\n",
-                "def total(rows):\n    return sum(rows)\n",
-            ),
-            ("\n    a: 1\n    b: 2\n", "    a: 1\n    b: 2"),
-            (
-                "close </parameter>\nor </argument>\nlast",
-                "close </parameter>\nor </argument>\nlast",
-            ),
-        ] {
-            let expected = serde_json::json!({"path": "report.py", "content": text});
-            let invoke = format!(
-                "<function_calls>\n<invoke name=\"write_file\">\n\
-                 <parameter name=\"path\"> report.py </parameter>\n\
-                 <parameter name=\"content\">{raw}</parameter>\n\
-                 </invoke>\n</function_calls>"
-            );
-            assert_eq!(only_arguments(&invoke), expected);
-            let tool_call = format!(
-                "<tool_call name=\"write_file\">\n\
-                 <argument name=\"path\">\nreport.py\n</argument>\n\
-                 <argument name=\"content\">{raw}</argument>\n\
-                 </tool_call>"
-            );
-            assert_eq!(only_arguments(&tool_call), expected);
-
-            // A formatted call reads back the same.
-            let formatted = format_tool_calls(&parse_tool_calls(&invoke).unwrap());
-            assert_eq!(only_arguments(&formatted), expected);
-        }
-    }
-
-    #[test]
-    fn an_unclosed_argument_does_not_swallow_the_next() {
-        let content = "<function_calls><invoke name=\"search\">\
-             <parameter name=\"path\">src\n\
-             <parameter name=\"query\">rust</parameter>\
-             </invoke></function_calls>";
-        assert_eq!(
-            only_arguments(content),
-            serde_json::json!({"query": "rust"})
-        );
-    }
-
-    #[test]
-    fn test_no_tool_calls() {
-        let content = "Just a plain message.";
-        let calls = parse_tool_calls(content).unwrap();
-        assert!(calls.is_empty());
-    }
-
-    #[test]
-    fn test_parse_tool_call_xml_variant() {
-        let content = r#"
-<tool_call name="skill_view">
-<argument name="skill">contextlattice-master-router</argument>
-</tool_call>
-<tool_call name="terminal">
-<argument name="command">"pwd"</argument>
-</tool_call>
-"#;
-        let calls = parse_tool_calls(content).unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].function.name, "skill_view");
-        let args0: serde_json::Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
-        assert_eq!(args0["skill"], "contextlattice-master-router");
-        assert_eq!(calls[1].function.name, "terminal");
-        let args1: serde_json::Value = serde_json::from_str(&calls[1].function.arguments).unwrap();
-        assert_eq!(args1["command"], "pwd");
-    }
-
-    #[test]
-    fn test_parse_tool_call_xml_arguments_payload_variant() {
-        let content = r#"
-<tool_call name="contextlattice_context_pack">
-<arguments>{"query":"repo state","max_items":20}</arguments>
-</tool_call>
-"#;
-        let calls = parse_tool_calls(content).unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].function.name, "contextlattice_context_pack");
-        let args: serde_json::Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
-        assert_eq!(args["query"], "repo state");
-        assert_eq!(args["max_items"], 20);
-    }
-
-    #[test]
-    fn test_parse_tool_use_name_arguments_variant() {
-        let content = r#"
-<tool_use>
-<name>shell_exec</name>
-<arguments>{"cmd":"pwd","timeout_ms":10000}</arguments>
-</tool_use>
-"#;
-        let calls = parse_tool_calls(content).unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].function.name, "shell_exec");
-        let args: serde_json::Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
-        assert_eq!(args["cmd"], "pwd");
-        assert_eq!(args["timeout_ms"], 10000);
-    }
-
-    #[test]
-    fn test_parse_bare_tool_call_json_payload() {
-        let content = r#"
-Proceeding.
-<tool_call>
-{"name":"terminal","arguments":{"command":"pwd"}}
-</tool_call>
-"#;
-        let calls = parse_tool_calls(content).unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].function.name, "terminal");
-        let args: serde_json::Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
-        assert_eq!(args["command"], "pwd");
-    }
-
-    #[test]
-    fn test_parse_tool_call_code_fence_json_array_payload() {
-        let content = r#"
-```tool_call
-[{"name":"terminal","arguments":{"command":"pwd"}},{"name":"skill_view","arguments":{"skill":"solana"}}]
-```
-"#;
-        let calls = parse_tool_calls(content).unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].function.name, "terminal");
-        assert_eq!(calls[1].function.name, "skill_view");
-    }
-
-    #[test]
-    fn test_separate_text_and_calls_removes_tool_call_xml_variant() {
-        let content = r#"
-Proceeding with discovery now.
-<tool_call name="skill_view">
-<argument name="skill">contextlattice-local-runtime-check</argument>
-</tool_call>
-"#;
-        let (text, calls) = separate_text_and_calls(content);
-        assert_eq!(calls.len(), 1);
-        assert!(!text.contains("<tool_call"));
-        assert!(text.contains("Proceeding with discovery now."));
-    }
-
-    #[test]
-    fn test_separate_text_and_calls_removes_bare_tool_call_block() {
-        let content = r#"
-Ready.
-<tool_call>
-{"name":"terminal","arguments":{"command":"pwd"}}
-</tool_call>
-"#;
-        let (text, calls) = separate_text_and_calls(content);
-        assert_eq!(calls.len(), 1);
-        assert_eq!(text.trim(), "Ready.");
-    }
-
-    #[test]
-    fn test_separate_text_and_calls_removes_tool_use_block() {
-        let content = r#"
-Proceeding now.
-<tool_use>
-<name>contextlattice_search</name>
-<arguments>{"query":"connectivity probe","limit":5}</arguments>
-</tool_use>
-"#;
-        let (text, calls) = separate_text_and_calls(content);
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].function.name, "contextlattice_search");
-        assert_eq!(text.trim(), "Proceeding now.");
-        assert!(!text.contains("<tool_use>"));
-    }
-
-    #[test]
-    fn test_round_trip_format() {
-        let calls = vec![ToolCall {
-            id: "call_1".to_string(),
-            function: FunctionCall {
-                name: "read_file".to_string(),
-                arguments: r#"{"path":"/tmp/test.txt"}"#.to_string(),
-            },
-            extra_content: None,
-        }];
-        let formatted = format_tool_calls(&calls);
-        assert!(formatted.contains("<function_calls>"));
-        assert!(formatted.contains("<invoke name=\"read_file\">"));
-        assert!(formatted.contains("<parameter name=\"path\">"));
-    }
-
-    #[test]
-    fn test_multiple_tool_calls_xml() {
-        let content = r#"
-<function_calls>
-<invoke name="search">
-<parameter name="query">rust</parameter>
-</invoke>
-<invoke name="read_file">
-<parameter name="path">/tmp/a.txt</parameter>
-</invoke>
-</function_calls>
-"#;
-        let calls = parse_tool_calls(content).unwrap();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].function.name, "search");
-        assert_eq!(calls[1].function.name, "read_file");
-    }
-
-    #[test]
-    fn test_get_parser_registry() {
-        let parser = get_parser("hermes");
-        assert!(parser.is_some());
-
-        let parser = get_parser("nonexistent");
-        assert!(parser.is_none());
-    }
-
-    #[test]
-    fn test_parameter_json_value_parsing() {
-        let content = r#"
-<function_calls>
-<invoke name="configure">
-<parameter name="count">42</parameter>
-<parameter name="enabled">true</parameter>
-<parameter name="label">hello world</parameter>
-</invoke>
-</function_calls>
-"#;
-        let calls = parse_tool_calls(content).unwrap();
-        assert_eq!(calls.len(), 1);
-        let args: serde_json::Value = serde_json::from_str(&calls[0].function.arguments).unwrap();
-        // "42" is not valid JSON object value, so it should be a string
-        assert_eq!(args["count"], 42);
-        assert_eq!(args["enabled"], true);
-        assert_eq!(args["label"], "hello world");
-    }
-
-    #[test]
-    fn test_next_call_id_returns_unique_prefixed_ids() {
-        let first = next_call_id();
-        let second = next_call_id();
-        assert!(first.starts_with("call_"));
-        assert!(second.starts_with("call_"));
-        assert_ne!(first, second);
-    }
-}
+#[cfg(test)]
+#[path = "tool_call_parser_parity_tests.rs"]
+mod parity_tests;
