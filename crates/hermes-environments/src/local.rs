@@ -24,10 +24,12 @@ use hermes_core::{
     TerminalBackend,
 };
 
+mod capped_output;
 #[cfg(target_os = "macos")]
 mod macos_pty;
 pub mod piped;
 pub mod process_tree;
+use capped_output::CappedOutput;
 use process_tree::ProcessTree;
 
 const PROCESS_OUTPUT_WINDOW_CHARS: usize = 200_000;
@@ -341,38 +343,32 @@ impl LocalBackend {
         }
     }
 
-    fn append_bytes(output: &Arc<Mutex<Vec<u8>>>, bytes: &[u8], max_bytes: usize) {
+    fn append_bytes(output: &Mutex<CappedOutput>, bytes: &[u8]) {
         let mut guard = output.lock().unwrap_or_else(|e| e.into_inner());
-        let remaining = max_bytes.saturating_sub(guard.len());
-        if remaining > 0 {
-            guard.extend_from_slice(&bytes[..bytes.len().min(remaining)]);
-        }
+        guard.push(bytes);
     }
 
-    async fn read_stream_to_bytes<R>(
-        mut stream: R,
-        output: Arc<Mutex<Vec<u8>>>,
-        max_output_bytes: usize,
-    ) where
+    async fn read_stream_to_bytes<R>(mut stream: R, output: Arc<Mutex<CappedOutput>>)
+    where
         R: AsyncRead + Unpin,
     {
         let mut chunk = [0_u8; 4096];
         loop {
             match stream.read(&mut chunk).await {
                 Ok(0) => break,
-                Ok(read) => Self::append_bytes(&output, &chunk[..read], max_output_bytes),
+                Ok(read) => Self::append_bytes(&output, &chunk[..read]),
                 Err(err) => {
                     let note = format!("\n[stream read error: {err}]");
-                    Self::append_bytes(&output, note.as_bytes(), max_output_bytes);
+                    Self::append_bytes(&output, note.as_bytes());
                     break;
                 }
             }
         }
     }
 
-    fn decode_output(bytes: &Arc<Mutex<Vec<u8>>>) -> String {
-        let guard = bytes.lock().unwrap_or_else(|e| e.into_inner());
-        String::from_utf8_lossy(&guard).to_string()
+    fn decode_output(output: &Mutex<CappedOutput>) -> String {
+        let guard = output.lock().unwrap_or_else(|e| e.into_inner());
+        guard.text()
     }
 
     async fn finish_or_abort_reader(handle: Option<JoinHandle<()>>) {
@@ -455,9 +451,8 @@ impl LocalBackend {
 
     fn take_child_pipes(
         child: &mut tokio::process::Child,
-        stdout: &Arc<Mutex<Vec<u8>>>,
-        stderr: &Arc<Mutex<Vec<u8>>>,
-        max_bytes: usize,
+        stdout: &Arc<Mutex<CappedOutput>>,
+        stderr: &Arc<Mutex<CappedOutput>>,
     ) -> (
         Option<JoinHandle<()>>,
         Option<JoinHandle<()>>,
@@ -467,13 +462,13 @@ impl LocalBackend {
         let stdout_task = child.stdout.take().map(|stream| {
             let stdout = stdout.clone();
             tokio::spawn(async move {
-                Self::read_stream_to_bytes(stream, stdout, max_bytes).await;
+                Self::read_stream_to_bytes(stream, stdout).await;
             })
         });
         let stderr_task = child.stderr.take().map(|stream| {
             let stderr = stderr.clone();
             tokio::spawn(async move {
-                Self::read_stream_to_bytes(stream, stderr, max_bytes).await;
+                Self::read_stream_to_bytes(stream, stderr).await;
             })
         });
         (stdout_task, stderr_task, pipe_stdin)
@@ -497,9 +492,8 @@ impl LocalBackend {
         cmd: &mut TokioCommand,
         pty: bool,
         piped_stdin: bool,
-        stdout: &Arc<Mutex<Vec<u8>>>,
-        stderr: &Arc<Mutex<Vec<u8>>>,
-        max_bytes: usize,
+        stdout: &Arc<Mutex<CappedOutput>>,
+        stderr: &Arc<Mutex<CappedOutput>>,
         spawn_label: &str,
     ) -> Result<SpawnedChild, AgentError> {
         #[cfg(target_os = "macos")]
@@ -507,7 +501,7 @@ impl LocalBackend {
             let stdout_sink = stdout.clone();
             let (child, tree, stdout_task, pty_stdin) =
                 macos_pty::spawn(cmd, piped_stdin, move |chunk| {
-                    Self::append_bytes(&stdout_sink, chunk, max_bytes);
+                    Self::append_bytes(&stdout_sink, chunk);
                 })
                 .map_err(|e| AgentError::Io(format!("Failed to spawn {spawn_label}: {e}")))?;
             return Ok(SpawnedChild {
@@ -521,7 +515,7 @@ impl LocalBackend {
         let (mut child, tree) = process_tree::spawn(cmd)
             .map_err(|e| AgentError::Io(format!("Failed to spawn {spawn_label}: {e}")))?;
         let (stdout_task, stderr_task, pipe_stdin) =
-            Self::take_child_pipes(&mut child, stdout, stderr, max_bytes);
+            Self::take_child_pipes(&mut child, stdout, stderr);
         Ok(SpawnedChild {
             child,
             tree,
@@ -696,8 +690,8 @@ impl LocalBackend {
             tokio::time::error::Elapsed,
         >,
         mut child_guard: ForegroundChildGuard,
-        stdout: &Arc<Mutex<Vec<u8>>>,
-        stderr: &Arc<Mutex<Vec<u8>>>,
+        stdout: &Arc<Mutex<CappedOutput>>,
+        stderr: &Arc<Mutex<CappedOutput>>,
         readers: (Option<JoinHandle<()>>, Option<JoinHandle<()>>),
         timeout_msg: String,
     ) -> Result<CommandOutput, AgentError> {
@@ -732,15 +726,14 @@ impl LocalBackend {
         } else {
             ("command", "Command")
         };
-        let stdout = Arc::new(Mutex::new(Vec::new()));
-        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let stdout = Arc::new(Mutex::new(CappedOutput::new(self.max_output_size)));
+        let stderr = Arc::new(Mutex::new(CappedOutput::new(self.max_output_size)));
         let spawned = Self::spawn_foreground_child(
             &mut cmd,
             pty,
             stdin_payload.is_some(),
             &stdout,
             &stderr,
-            self.max_output_size,
             spawn_label,
         )?;
         let mut child_guard = ForegroundChildGuard::new(spawned.child, spawned.tree);

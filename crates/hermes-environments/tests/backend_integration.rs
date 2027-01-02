@@ -187,3 +187,27 @@ async fn local_output_truncation() {
     // Output should be truncated to max_output_size
     assert!(output.stdout.len() <= 50);
 }
+
+#[tokio::test]
+async fn local_output_over_the_limit_keeps_its_start_and_its_last_line() {
+    let backend = LocalBackend::new(120, 400);
+    let output = backend
+        .execute_command(
+            "i=0; while [ $i -lt 200 ]; do echo \"line $i ok\"; i=$((i+1)); done; \
+             echo 'RESULT: 3 tests broken'",
+            None,
+            None,
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let shown = output.stdout;
+    assert!(shown.starts_with("line 0 ok\nline 1 ok\n"), "{shown}");
+    assert!(shown.contains("passed the 400-byte limit"), "{shown}");
+    assert!(
+        shown.ends_with("line 199 ok\nRESULT: 3 tests broken\n"),
+        "{shown}"
+    );
+    assert!(shown.len() <= 400, "{shown}");
+}
