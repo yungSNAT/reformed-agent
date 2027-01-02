@@ -90,6 +90,49 @@ impl AgentLoop {
         }
     }
 
+    fn is_primary_provider(&self, provider: &str) -> bool {
+        use crate::provider_profiles::normalize_runtime_provider_name;
+        let (primary, _) = self.extract_provider_and_model(&self.config.model);
+        normalize_runtime_provider_name(&primary) == normalize_runtime_provider_name(provider)
+    }
+
+    /// Where a failover request goes. A fallback the user named on another provider uses that
+    /// provider; one the agent chose, or whose provider does not build, stays on the primary.
+    fn failover_runtime(&self, fallback: &str) -> AttemptRuntime {
+        let retry = &self.config.retry;
+        let named = (retry.fallback_models.iter())
+            .chain(&retry.fallback_model)
+            .any(|model| model.trim() == fallback);
+        let (provider, _) = self.extract_provider_and_model(fallback);
+        let (primary, _) = self.extract_provider_and_model(&self.config.model);
+        // Compared as written: kimi-coding and kimi-coding-cn have their own servers and keys.
+        if named && !provider.eq_ignore_ascii_case(&primary) {
+            let mut route = self.turn_route_reliability_guard(fallback.to_string());
+            // The pooled keys are the primary's, even for a provider of the same family.
+            route.credential_pool = None;
+            route.credential_pool_fallback = false;
+            // The primary's own protocol may not be this provider's.
+            route.api_mode = Some(
+                self.runtime_provider_config(&provider)
+                    .and_then(|config| config.api_mode.clone())
+                    .unwrap_or_default(),
+            );
+            let mut target = self.attempt_runtime(Some(&route), fallback);
+            if !target.primary_fallback {
+                // The configured extra settings are the primary's, and another server may refuse them.
+                let settings = target.extra_body.as_mut().and_then(Value::as_object_mut);
+                settings.into_iter().for_each(|body| {
+                    body.retain(|key, _| crate::provider::is_local_control_key(key));
+                });
+                return target;
+            }
+        }
+        AttemptRuntime {
+            provider_name: primary,
+            ..self.attempt_runtime(None, fallback)
+        }
+    }
+
     fn messages_for_api_call(&self, ctx: &ContextManager) -> Vec<Message> {
         let mut messages = ctx.get_messages().to_vec();
         if let Some(ephemeral) = self
@@ -702,6 +745,7 @@ impl AgentLoop {
         // At most one adoption and one OAuth refresh per call.
         let mut unauthorized_retry = OAuthUnauthorizedRetry::default();
         let mut attempt = 0u32;
+        let mut failed_over = false;
         loop {
             self.interrupt.check_interrupt()?;
             // Always try the requested model first. Some providers only reveal tool
@@ -736,6 +780,7 @@ impl AgentLoop {
                 let sent = target.provider.active_credential();
                 let result = self
                     .metered_completion(
+                        &target.provider_name,
                         &target.wire_model,
                         &api_messages,
                         tool_schemas,
@@ -865,6 +910,7 @@ impl AgentLoop {
                                         let fallback_with_tools = match built {
                                             Ok((provider, extra_body_for_call)) => {
                                                 self.metered_completion(
+                                                    &target.provider_name,
                                                     &fallback_model_name,
                                                     &api_messages,
                                                     tool_schemas,
@@ -907,6 +953,7 @@ impl AgentLoop {
                                 );
                                 let no_tools_result = self
                                     .metered_completion(
+                                        &target.provider_name,
                                         &target.wire_model,
                                         &api_messages,
                                         &[],
@@ -971,7 +1018,8 @@ impl AgentLoop {
                                     .unwrap_or(false);
                             let eager_failover = class == ErrorClass::RateLimit
                                 && !pool_may_recover
-                                && configured_failover;
+                                && configured_failover
+                                && !failed_over;
                             let include_automatic = !(out_of_time || unreachable);
                             let failover_chain = if (attempt >= effective_max_retries
                                 || eager_failover)
@@ -998,25 +1046,20 @@ impl AgentLoop {
                                             model,
                                             fallback
                                         );
-                                        let (fallback_provider_name, fallback_model_name) =
-                                            self.extract_provider_and_model(&fallback);
-                                        let fallback_wire_model_name =
-                                            Self::runtime_wire_model_for_provider(
-                                                fallback_provider_name.as_str(),
-                                                fallback_model_name,
-                                            );
+                                        let target = self.failover_runtime(&fallback);
                                         let fallback_result = self
                                             .metered_completion(
-                                                &fallback_wire_model_name,
+                                                &target.provider_name,
+                                                &target.wire_model,
                                                 &api_messages,
                                                 tool_schemas,
-                                                self.llm_provider.chat_completion(
+                                                target.provider.chat_completion(
                                                     &api_messages,
                                                     tool_schemas,
                                                     effective_max_tokens,
                                                     self.config.temperature,
-                                                    Some(&fallback_wire_model_name),
-                                                    default_extra_body.as_ref(),
+                                                    Some(&target.wire_model),
+                                                    target.extra_body.as_ref(),
                                                 ),
                                             )
                                             .await;
@@ -1037,13 +1080,18 @@ impl AgentLoop {
                                             }
                                         }
                                     }
-                                    return Err(AgentError::LlmApi(format!(
-                                        "{} | failover attempts failed: {}",
-                                        err_str,
-                                        failover_errors.join(" ; ")
-                                    )));
+                                    if attempt >= effective_max_retries {
+                                        return Err(AgentError::LlmApi(format!(
+                                            "{} | failover attempts failed: {}",
+                                            err_str,
+                                            failover_errors.join(" ; ")
+                                        )));
+                                    }
+                                    // The chosen model keeps its retries.
+                                    failed_over = true;
+                                } else {
+                                    return Err(AgentError::LlmApi(err_str));
                                 }
-                                return Err(AgentError::LlmApi(err_str));
                             }
                             let delay = jittered_backoff(
                                 attempt,
@@ -1148,14 +1196,16 @@ impl AgentLoop {
                 .unwrap_or_else(|| self.attempt_runtime(route, active_model));
             // The reply is labelled, and so priced, as the model actually streamed.
             let streamed_model = if target.primary_fallback {
-                self.config.model.as_str()
+                self.config.model.clone()
+            } else if self.is_primary_provider(&target.provider_name) {
+                active_model.to_string()
             } else {
-                active_model
+                format!("{}:{}", target.provider_name, target.wire_model)
             };
             let sent_at = tokio::time::Instant::now();
             let sent = target.provider.active_credential();
             let mut reservation =
-                self.begin_budget_request(streamed_model, &api_messages, tool_schemas)?;
+                self.begin_budget_request(&streamed_model, &api_messages, tool_schemas)?;
             let mut stream = target.provider.chat_completion_stream(
                 &api_messages,
                 tool_schemas,
@@ -1432,15 +1482,32 @@ impl AgentLoop {
                 });
             }
 
-            for tc in &mut tool_calls {
+            // A reply that was cut off keeps its unfinished arguments: the repair would close them
+            // and the call would run without the rest.
+            let stopped = can_cut_a_call(finish_reason.as_deref());
+            let cut = stopped || finish_reason.is_none();
+            let count = tool_calls.len();
+            for (n, tc) in tool_calls.iter_mut().enumerate() {
+                let raw = &tc.function.arguments;
+                // An earlier blank one is a call that takes none. So is the last when no reason was
+                // given and its tool takes none, as some servers never give one.
+                let blank = cut && n + 1 == count && raw.trim().is_empty();
+                let takes_none = |tool: &ToolSchema| {
+                    tool.name == tc.function.name
+                        && (tool.parameters.properties.as_ref()).is_none_or(|all| all.is_empty())
+                };
+                if (blank && (stopped || !tool_schemas.iter().any(takes_none)))
+                    || (cut && arguments_end_early(raw))
+                {
+                    continue;
+                }
                 let (normalized, _) = repair_tool_call_arguments(&tc.function.arguments);
                 tc.function.arguments = normalized;
             }
+            crate::provider::settle_tool_call_ids(&mut tool_calls);
 
-            let has_truncated_tool_args = tool_calls.iter().any(|tc| {
-                let trimmed = tc.function.arguments.trim();
-                !trimmed.is_empty() && serde_json::from_str::<Value>(trimmed).is_err()
-            });
+            let has_truncated_tool_args = (tool_calls.iter())
+                .any(|tc| serde_json::from_str::<Value>(&tc.function.arguments).is_err());
             if has_truncated_tool_args {
                 finish_reason = Some("length".to_string());
             }
@@ -1457,13 +1524,13 @@ impl AgentLoop {
             );
             let cost = last_usage
                 .as_ref()
-                .and_then(|usage| estimate_usage_cost_usd(usage, streamed_model, &self.config))
+                .and_then(|usage| estimate_usage_cost_usd(usage, &streamed_model, &self.config))
                 .unwrap_or(0.0);
             reservation.settle(cost)?;
             return Ok(StreamCollectOutcome::Complete(LlmResponse {
                 message,
                 usage: last_usage,
-                model: streamed_model.to_string(),
+                model: streamed_model.clone(),
                 finish_reason,
             }));
         }

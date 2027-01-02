@@ -141,6 +141,50 @@ async fn standalone_picker_wraps_scrolls_and_confirms_the_highlighted_row() {
 }
 
 #[tokio::test]
+async fn setup_filters_the_provider_and_model_before_saving_the_confirmed_choice() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let config = sandbox.path().join("hermes/config.yaml");
+    let catalogue = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{"id": "first-chat-fixture"}, {"id": "second-chat-fixture"}]
+        })))
+        .expect(1)
+        .mount(&catalogue)
+        .await;
+    let mut command = super::isolated_pty_command(sandbox.path(), &["setup"], true);
+    command.env("OLLAMA_BASE_URL", format!("{}/v1", catalogue.uri()));
+    let (mut child, mut terminal, flags) = start_command_in_pty(command);
+    read_until(&mut terminal, b"Quick setup").await;
+    terminal.write_all(b"\r").unwrap();
+    read_until(&mut terminal, b"Select provider").await;
+    terminal.write_all(b"ollama l").unwrap();
+    read_until(&mut terminal, b"Search: ollama l").await;
+    terminal.write_all(b"\r").unwrap();
+    read_until(&mut terminal, b"Select Ollama Local model").await;
+    terminal.write_all(b"second").unwrap();
+    read_until(&mut terminal, b"Search: second").await;
+    assert!(!tokio::fs::try_exists(&config).await.unwrap());
+    terminal.write_all(b"\r").unwrap();
+    read_until(&mut terminal, b"Setup complete").await;
+    assert!(timeout(Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+    assert_eq!(terminal_flags(&terminal), flags);
+    let saved = hermes_config::load_user_config_file(&config).unwrap();
+    assert_eq!(
+        saved.model.as_deref(),
+        Some("ollama-local:second-chat-fixture")
+    );
+}
+
+#[tokio::test]
 async fn embedded_picker_cancel_preserves_initial_selection_and_screen() {
     let home = tempfile::tempdir().unwrap();
     let command = picker_command(home.path(), "embedded");
@@ -159,6 +203,91 @@ async fn embedded_picker_cancel_preserves_initial_selection_and_screen() {
         .unwrap()
         .success());
     assert_eq!(terminal_flags(&terminal), initial_flags);
+}
+
+const EMBEDDED_MODEL_FIXTURE: &[u8] = b"model: {default: alpha, provider: second}
+tools: []
+llm_providers:
+  second:
+    base_url: http://127.0.0.1:1/v1
+    api_key: local-provider-fixture
+    discover_models: false
+    models: {alpha: {}, beta: {}}
+";
+
+async fn write_embedded_model_fixture(sandbox: &std::path::Path) -> std::path::PathBuf {
+    let home = sandbox.join("hermes");
+    let config = home.join("config.yaml");
+    tokio::fs::create_dir(&home).await.unwrap();
+    tokio::fs::write(&config, EMBEDDED_MODEL_FIXTURE)
+        .await
+        .unwrap();
+    config
+}
+
+async fn assert_saved_model(config: &std::path::Path, expected: &str) {
+    let saved: serde_yaml::Value =
+        serde_yaml::from_slice(&tokio::fs::read(config).await.unwrap()).unwrap();
+    assert_eq!(saved["model"]["provider"], "second");
+    assert_eq!(saved["model"]["default"], expected);
+}
+
+#[tokio::test]
+async fn embedded_model_search_saves_only_a_confirmed_match() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let config = write_embedded_model_fixture(sandbox.path()).await;
+    let (child, mut terminal, flags) =
+        super::start_in_pty(sandbox.path(), &["--ignore-rules"], false);
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+    let original = tokio::fs::read(&config).await.unwrap();
+
+    terminal
+        .write_all(b"\x1b[200~/ops model second\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, "❯ alpha".as_bytes()).await;
+    terminal.write_all(b"zzz").unwrap();
+    read_until(&mut terminal, b"No matches").await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    terminal.write_all(b"\r\x1b[A\x1b[B\x03").unwrap();
+    read_until(&mut terminal, b"Model switch cancelled.").await;
+    assert_eq!(tokio::fs::read(&config).await.unwrap(), original);
+
+    terminal
+        .write_all(b"\x1b[200~/model second\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, "❯ alpha".as_bytes()).await;
+    terminal.write_all(b"betx").unwrap();
+    read_until(&mut terminal, b"No matches").await;
+    terminal.write_all(b"\x7f").unwrap();
+    let frame = read_until(&mut terminal, "❯ beta".as_bytes()).await;
+    assert!(String::from_utf8_lossy(&frame).contains("Search: bet"));
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    terminal.write_all(b"\r").unwrap();
+    read_until(&mut terminal, b"Persisted default model").await;
+    assert_saved_model(&config, "beta").await;
+    super::interrupt_and_check_terminal(child, terminal, flags).await;
+}
+
+#[tokio::test]
+async fn embedded_model_search_filters_pasted_text() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let config = write_embedded_model_fixture(sandbox.path()).await;
+    let (child, mut terminal, flags) =
+        super::start_in_pty(sandbox.path(), &["--ignore-rules"], false);
+    read_until(&mut terminal, b"\x1b[?1049h").await;
+
+    terminal
+        .write_all(b"\x1b[200~/ops model second\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, "❯ alpha".as_bytes()).await;
+    terminal.write_all(b"\x1b[200~beta\n\x1b[201~").unwrap();
+    let frame = read_until(&mut terminal, "❯ beta".as_bytes()).await;
+    assert!(String::from_utf8_lossy(&frame).contains("Search: beta"));
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    terminal.write_all(b"\r").unwrap();
+    read_until(&mut terminal, b"Persisted default model").await;
+    assert_saved_model(&config, "beta").await;
+    super::interrupt_and_check_terminal(child, terminal, flags).await;
 }
 
 #[tokio::test]

@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+/// Virtual provider identifier for Mixture-of-Agents.
+pub const MOA_PROVIDER: &str = "moa";
+/// Default preset model identifier for Mixture-of-Agents.
+pub const MOA_DEFAULT_PRESET: &str = "default";
 /// Default Gemini model selected by the interactive setup wizard.
 pub const GEMINI_SETUP_DEFAULT_MODEL: &str = "gemini:gemini-4-neon";
 /// Default Vertex AI model selected by the interactive setup wizard.
 pub const VERTEX_SETUP_DEFAULT_MODEL: &str = "vertex:google/gemini-helium";
 
-const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
+pub(super) const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
     (
         "openrouter",
         &[
@@ -127,11 +131,7 @@ const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
     ),
     (
         "deepseek",
-        &[
-            "deepseek-flash",
-            "deepseek-v4-pro",
-            "deepseek-v4-flash",
-        ],
+        &["deepseek-flash", "deepseek-v4-pro", "deepseek-v4-flash"],
     ),
     ("xai", &["grok-build-0.1", "grok-4.3", "grok-3-mini"]),
     (
@@ -168,7 +168,12 @@ const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
     // Upstream Reka provider plugin's bundled agent models, in picker order.
     (
         "reka",
-        &["qwen3.8-27b", "glm5.3-flash", "deepseek41-flash", "qwen3.6-27b"],
+        &[
+            "qwen3.8-27b",
+            "glm5.3-flash",
+            "deepseek41-flash",
+            "qwen3.6-27b",
+        ],
     ),
     // Upstream's CoreWeave plugin bundles no models: the picker lists the
     // account's live catalogue only.
@@ -314,8 +319,24 @@ const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
     ("tencent-tokenhub", &["hy3-preview"]),
     ("upstage", &["solar-pro3"]),
     ("zai", &["glm-5.2", "glm-5.1", "glm-5.0", "glm-4.5-flash"]),
-    ("minimax", &["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M2.7"]),
-    ("minimax-cn", &["MiniMax-M4", "MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M2.7"]),
+    (
+        "minimax",
+        &[
+            "MiniMax-M4",
+            "MiniMax-M3",
+            "MiniMax-M3.1-Flash",
+            "MiniMax-M2.7",
+        ],
+    ),
+    (
+        "minimax-cn",
+        &[
+            "MiniMax-M4",
+            "MiniMax-M3",
+            "MiniMax-M3.1-Flash",
+            "MiniMax-M2.7",
+        ],
+    ),
     (
         "gemini",
         &[

@@ -1187,10 +1187,11 @@ fn build_agent_for_gateway_context(
         .or(config.home_dir.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if let Some(h) = home {
-        let _ = AgentLoop::hydrate_stored_system_prompt_from_hermes_home(
+    if let (Some(h), Some(conversation)) = (home, ctx.stored_session().1) {
+        let _ = AgentLoop::hydrate_chat_system_prompt(
             &mut agent_config,
             FsPath::new(h),
+            Some(conversation),
         );
     }
     let agent = AgentLoop::new(agent_config, agent_tools, provider).with_callbacks(
@@ -1210,18 +1211,21 @@ fn finish_gateway_run(
     agent: &AgentLoop,
     result: Result<hermes_core::AgentResult, AgentError>,
 ) -> Result<String, GatewayError> {
+    ctx.add_session_spent_usd(agent.run_cost_usd(&result));
     let result = result.map_err(|e| {
         hermes_telemetry::record_error();
         GatewayError::Platform(e.to_string())
     })?;
-    ctx.add_session_spent_usd(result.session_cost_usd);
     let (session_key, conversation) = ctx.stored_session();
     persist_gateway_result(
         ctx.home.as_deref().or(config.home_dir.as_deref()),
         session_key,
         conversation,
         &result,
-        &agent.config.model,
+        hermes_agent::session_persistence::PromptSettings {
+            model: &agent.config.model,
+            personality: agent.config.personality.as_deref(),
+        },
         &ctx.platform,
     );
     Ok(extract_last_assistant_reply(&result.messages))

@@ -1,0 +1,53 @@
+id: no-untyped-json-outside-boundary
+language: Rust
+severity: warning
+message: >-
+  Parse into a typed struct or #[serde(tag = "type")] discriminated enum at the
+  trust boundary.
+files:
+  - crates/*/src/**/*.rs
+  - desktop/src/**/*.rs
+ignores:
+  - "**/*wire*"
+  - "**/*protocol*"
+  - "**/*codec*"
+  - "**/*schema*"
+  - "**/*rpc*"
+  - "**/*mcp*"
+  - crates/hermes-mcp/**
+  - crates/hermes-acp/**
+  - crates/hermes-protocol-parity-tests/**
+rule:
+  kind: scoped_type_identifier
+  regex: ^(::)?serde_json::Value$
+  any:
+    - inside:
+        kind: parameters
+        stopBy:
+          any:
+            - kind: block
+            - kind: function_item
+            - kind: function_signature_item
+    - inside:
+        field: return_type
+        any:
+          - kind: function_item
+          - kind: function_signature_item
+    - all:
+        - not:
+            inside:
+              field: return_type
+              any:
+                - kind: function_item
+                - kind: function_signature_item
+        - inside:
+            stopBy:
+              any:
+                - kind: block
+                - kind: function_item
+                - kind: function_signature_item
+            inside:
+              field: return_type
+              any:
+                - kind: function_item
+                - kind: function_signature_item

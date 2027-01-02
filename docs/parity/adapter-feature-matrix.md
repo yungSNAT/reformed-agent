@@ -1,6 +1,6 @@
 # Adapter Feature Matrix
 
-Generated: `2026-12-06T20:53:50.489352+00:00`
+Generated: `2026-12-31T14:41:17.699276+00:00`
 
 | Category | Name | Feature Flag | Status |
 | --- | --- | --- | --- |
@@ -19,7 +19,10 @@ Generated: `2026-12-06T20:53:50.489352+00:00`
 | platform_adapter | `discord` | `discord` | rust-native |
 | platform_adapter | `email` | `email` | rust-native |
 | platform_adapter | `feishu` | `feishu` | rust-native |
+| platform_adapter | `google_chat` | `google-chat` | rust-native |
 | platform_adapter | `homeassistant` | `homeassistant` | rust-native |
+| platform_adapter | `irc` | `irc` | rust-native |
+| platform_adapter | `line` | `line` | rust-native |
 | platform_adapter | `matrix` | `matrix` | rust-native |
 | platform_adapter | `mattermost` | `mattermost` | rust-native |
 | platform_adapter | `ntfy` | `ntfy` | rust-native |
@@ -30,9 +33,11 @@ Generated: `2026-12-06T20:53:50.489352+00:00`
 | platform_adapter | `sms` | `sms` | rust-native |
 | platform_adapter | `telegram` | `telegram` | rust-native |
 | platform_adapter | `webhook` | `webhook` | rust-native |
+| platform_adapter | `webhook_replay` | `webhook` | rust-native |
 | platform_adapter | `wecom` | `wecom` | rust-native |
 | platform_adapter | `wecom_callback` | `wecom-callback` | rust-native |
 | platform_adapter | `weixin` | `weixin` | rust-native |
 | platform_adapter | `whatsapp` | `whatsapp` | rust-native |
+| platform_adapter | `whatsapp_cloud` | `whatsapp-cloud` | rust-native |
 
-- Platform adapters: `21`, memory plugins: `9`.
+- Platform adapters: `26`, memory plugins: `9`.

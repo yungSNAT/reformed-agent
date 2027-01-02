@@ -58,6 +58,8 @@ jobs:
       base_sha: ${{ steps.diff.outputs.base_sha }}
       head_sha: ${{ steps.diff.outputs.head_sha }}
       shards: ${{ steps.plan.outputs.shards || '[]' }}
+      assignment: ${{ steps.plan.outputs.assignment }}
+      packages: ${{ steps.plan.outputs.packages }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
       desktop: ${{ steps.diff.outputs.desktop }}
       empty: ${{ steps.diff.outputs.empty }}
@@ -151,8 +153,9 @@ jobs:
           blob=$(gh api "$workflow?ref=$GITHUB_WORKFLOW_SHA" --jq .sha) || exit 0
           [[ $blob =~ ^[0-9a-f]{40}$ ]] || exit 0
           if [[ $PARALLEL == true ]]; then
+            bash scripts/ci-mutants-draft.sh "$blob" "$installer_blob" "$merge_base" || exit 0
+            # A manual run has no draft stamp binding both bases.
             [[ $EVENT_BASE == "$BASE_SHA" ]] || exit 0
-            bash scripts/ci-mutants-draft.sh "$blob" "$installer_blob" || exit 0
             if grep -q '^url=' "$GITHUB_OUTPUT"; then exit 0; fi
           fi
           runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mutants.yml/runs?event=workflow_dispatch&status=success&per_page=100") || exit 0
@@ -215,9 +218,86 @@ jobs:
           echo "shards=${shards}" >> "$GITHUB_OUTPUT"
           echo "${count} mutants on changed lines, in ${n} shards." >> "$GITHUB_STEP_SUMMARY"
 
+          # Pass indices, a digest and known package names, never code from the diff.
+          if (( n < 2 )); then
+            echo "assignment=round-robin" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          jq -ceS 'map(del(.diff))' <<< "$list_json" > "$RUNNER_TEMP/inventory.json"
+          python3 - "$n" "$RUNNER_TEMP/inventory.json" >> "$GITHUB_OUTPUT" <<'PY'
+          import hashlib, json, pathlib, sys
+          from collections import Counter
+
+          # 103 shards from runs 52871152438 through 52923537835, in seconds.
+          # Desktop repeats use 343 cases in 52554607299, 52595392080 and 52620361528.
+          # First build + test and a baseline test allowance, then repeat cost.
+          # Use rounded medians. Fewer than 30 repeats means no moves for that crate.
+          costs = {
+              "hermes-agent": (200, 100), "hermes-tools": (150, 55),
+              "hermes-cli": (275, 95), "hermes-gateway": (195, 55),
+              "hermes-environments": (70, 0), "hermes-cron": (60, 0),
+              "hermes-desktop-gateway": (215, 35), "hermes-http": (115, 0),
+              "hermes-app-runtime": (60, 0),
+          }
+          n = int(sys.argv[1])
+          raw = pathlib.Path(sys.argv[2]).read_bytes()
+          cases = json.loads(raw)
+          buckets = [list(range(i, len(cases), n)) for i in range(n)]
+          names = {m["name"] for m in cases}
+          counts = Counter(m["package"] for m in cases)
+          if len(names) != len(cases) or counts.keys() - costs.keys():
+              print("assignment=round-robin")
+              sys.exit()
+
+          # A handful of repeats can cost almost nothing if they fail to compile.
+          # Use repeat timings only for crates averaging two cases per shard.
+          for package, count in counts.items():
+              if count < 2 * n:
+                  costs[package] = (costs[package][0], 0)
+
+          def estimate(bucket):
+              seen = set()
+              seconds = 0
+              for i in bucket:
+                  package = cases[i]["package"]
+                  first, repeat = costs[package]
+                  seconds += repeat if package in seen and repeat else first
+                  seen.add(package)
+              return seconds
+
+          loads = list(map(estimate, buckets))
+          original = max(loads)
+          # Keep every file's first case in place. Consider each repeat once.
+          first = [{cases[i]["file"]: i for i in reversed(bucket)} for bucket in buckets]
+          for src in sorted(range(n), key=loads.__getitem__, reverse=True):
+              for i in reversed(range(src, len(cases), n)):
+                  price = costs[cases[i]["package"]][1]
+                  file = cases[i]["file"]
+                  if not price or first[src][file] == i:
+                      continue
+                  for dst in sorted(range(n), key=loads.__getitem__):
+                      if loads[src] - loads[dst] <= 2 * price:
+                          break
+                      if len(buckets[dst]) >= 64 or first[dst].get(file, i) >= i:
+                          continue
+                      buckets[src].remove(i)
+                      buckets[dst].append(i)
+                      loads[src] -= price
+                      loads[dst] += price
+                      break
+          if max(loads) >= original:
+              print("assignment=round-robin")
+          else:
+              if sorted(i for b in buckets for i in b) != list(range(len(cases))):
+                  sys.exit("Mutation assignment is not a partition")
+              order = json.dumps(list(map(sorted, buckets)), separators=(",", ":"))
+              print(f"assignment={hashlib.sha256(raw).hexdigest()}:{order}")
+              print("packages=" + " ".join(sorted(counts)))
+          PY
+
   # At worst, 4.7 minutes per mutation plus an 8.5-minute baseline, 64 mutations
   # leave about 30 minutes for a timeout inside the 340-minute soft limit.
-  # Keep the same round-robin denominator across all batches.
+  # Keep the same plan across all batches.
   shard:
     needs: diff
     if: needs.diff.outputs.shards != '[]'
@@ -232,11 +312,14 @@ jobs:
       BASE_SHA: ${{ needs.diff.outputs.base_sha }}
       HEAD_SHA: ${{ needs.diff.outputs.head_sha }}
       SHARD: ${{ matrix.shard }}/${{ needs.diff.outputs.shard_count }}
+      ASSIGNMENT: ${{ needs.diff.outputs.assignment }}
+      MUTANT_PACKAGES: ${{ needs.diff.outputs.packages }}
       # Below the job limit, leaving time for setup, the summary and the upload.
       SOFT_LIMIT_MINUTES: 340
       # As in the other Rust jobs. Mutants are built to fail tests, so debug
       # info for the workspace crates is not worth building for each one.
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: 0
     steps:
       # The head commit, so the tree matches the new side of the diff.
       - name: Checkout
@@ -255,10 +338,6 @@ jobs:
             "+$(tr -d '[:space:]' < docs/parity/upstream-reference.txt):refs/remotes/upstream/parity-reference"
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: "false"
       - name: Install mold linker
         run: |
           # A manual replay or an older PR head can predate the installer.
@@ -272,6 +351,11 @@ jobs:
           sh "$RUNNER_TEMP/install-build-deps.sh" mold
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang" >> "$GITHUB_ENV"
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          save-if: "false"
       - name: Install cargo-mutants and cargo-nextest
         uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
@@ -290,28 +374,44 @@ jobs:
       # fails, because untested mutants cannot clear the change.
       - name: Mutate the changed lines
         run: |
-          set +e
-          # Include synthetic *_coverage_gen.rs test modules during mutation testing so
-          # lines covered only by those modules are not reported as missed mutants.
-          # Respect Cargo's rustflags precedence (CARGO_ENCODED_RUSTFLAGS > RUSTFLAGS >
-          # CARGO_TARGET_<TRIPLE>_RUSTFLAGS) so linker flags set by earlier steps or
-          # runner environment are preserved (the repo has no .cargo/config.toml).
-          if [ -n "${CARGO_ENCODED_RUSTFLAGS:-}" ]; then
-            export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS}"$'\x1f'"--cfg"$'\x1f'"coverage"
-          elif [ -n "${RUSTFLAGS:-}" ]; then
-            export RUSTFLAGS="${RUSTFLAGS} --cfg coverage"
-          elif [ -n "${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}" ]; then
-            export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS} --cfg coverage"
-          else
-            export RUSTFLAGS="--cfg coverage"
+          # Keep coverage tests on for workspace crates. Changing RUSTFLAGS would
+          # make Cargo rebuild the registry dependencies restored from the test job.
+          if [ -n "${RUSTC_WORKSPACE_WRAPPER:-}" ]; then
+            echo "Refusing to replace an existing workspace compiler wrapper" >&2
+            exit 1
           fi
+          wrapper=$(mktemp "$RUNNER_TEMP/mutation-rustc.XXXXXXXX")
+          # On Ubuntu, dash drops Cargo's CARGO_BIN_EXE_* variables for hyphenated binary names.
+          printf '%s\n' '#!/bin/bash' 'exec "$@" --cfg coverage' > "$wrapper"
+          chmod 700 "$wrapper"
+          export RUSTC_WORKSPACE_WRAPPER="$wrapper"
           # rust-cache turns incremental builds off for the cache it saves, and
           # this job saves none. Every mutant rebuilds one package in the same
           # target directory, which is the case incremental builds are for.
           export CARGO_INCREMENTAL=1
+          selection=(--shard "$SHARD" --sharding round-robin)
+          if [[ $ASSIGNMENT != round-robin ]]; then
+            inventory="$RUNNER_TEMP/inventory.json"
+            expected="$RUNNER_TEMP/expected.json"
+            # Skip parsing unrelated crates. Require the same ordered inventory as the full scan.
+            read -ra names <<< "${MUTANT_PACKAGES:?Missing discovery packages}"
+            packages=("${names[@]/#/--package=}")
+            cargo mutants --in-diff "$RUNNER_TEMP/pr.diff" --list --json "${packages[@]}" |
+              jq -ceS 'map(del(.diff))' > "$inventory"
+            [[ $(sha256sum < "$inventory" | cut -c1-64) == "${ASSIGNMENT%%:*}" ]] || {
+              echo 'Mutation inventory changed after planning' >&2
+              exit 1
+            }
+            jq -ceS --argjson buckets "${ASSIGNMENT#*:}" --argjson shard "${SHARD%/*}" \
+              '[.[$buckets[$shard][]]] | select(length > 0 and length <= 64)' "$inventory" > "$expected"
+            pattern=$(python3 -c 'import json, re, sys
+          print(r"\A(?:" + "|".join(re.escape(m["name"]) for m in json.load(sys.stdin)) + r")\z")' < "$expected")
+            selection=(--re "$pattern" "${packages[@]}")
+          fi
+          set +e
           timeout --signal=INT --kill-after=2m "${SOFT_LIMIT_MINUTES}m" \
             cargo mutants --in-place --in-diff "${RUNNER_TEMP}/pr.diff" --test-tool=nextest --cargo-arg=--locked --no-times \
-              --shard "${SHARD}" --sharding round-robin --timeout-multiplier 2 \
+              "${selection[@]}" --timeout-multiplier 2 \
             2>&1 | tee "${RUNNER_TEMP}/mutants.log"
           code=${PIPESTATUS[0]}
           # 137: still running after the grace period, so `timeout` killed it.
@@ -353,6 +453,13 @@ jobs:
             124) echo "incomplete: stopped at the ${SOFT_LIMIT_MINUTES}-minute limit before testing every mutant" >&2; exit 1 ;;
             *) echo "cargo-mutants failed with exit code ${code}" >&2; exit 1 ;;
           esac
+          if [[ $ASSIGNMENT != round-robin ]]; then
+            jq -ceS 'select(.outcomes[0].scenario == "Baseline" and .outcomes[0].summary == "Success")
+              | [.outcomes[1:][].scenario.Mutant]' mutants.out/outcomes.json | cmp -s "$expected" - || {
+              echo "Completed mutants differ from the plan for shard $SHARD" >&2
+              exit 1
+            }
+          fi
       - name: Keep the mutants output
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

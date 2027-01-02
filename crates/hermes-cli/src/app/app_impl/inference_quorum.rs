@@ -452,6 +452,11 @@ impl App {
             .collect()
     }
 
+    // An OpenAI suggestion list cannot decide whether an explicit voter exists.
+    pub(crate) fn quorum_uses_catalog(provider: &str) -> bool {
+        provider != "openai"
+    }
+
     async fn resolve_quorum_models(
         current_model: &str,
         policy: &QuorumPolicy,
@@ -472,7 +477,11 @@ impl App {
                 continue;
             }
             let mut final_target = normalized.clone();
-            let catalog = load_catalog(&provider).await;
+            let catalog = if Self::quorum_uses_catalog(&provider) {
+                load_catalog(&provider).await
+            } else {
+                Vec::new()
+            };
             if let Some(fallback) = catalog.first() {
                 if let Some(candidate) = Self::resolve_quorum_catalog_candidate(model_id, &catalog)
                 {

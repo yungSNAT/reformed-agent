@@ -147,3 +147,29 @@ fn provenance_key_preserves_key_on_permission_denied_and_rejects_symlink() {
     assert!(sym_err.to_string().contains("symlink"), "{sym_err}");
     assert_eq!(std::fs::read(&outside).expect("outside"), [0x42u8; 32]);
 }
+
+#[test]
+fn provenance_key_creation_is_serialised_across_threads() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dir = tmp.path().to_path_buf();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let dir = dir.clone();
+        let barrier = barrier.clone();
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            ProvenanceKey::load_or_create(&dir).map(|key| key.key_id().to_owned())
+        }));
+    }
+    let ids = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("key thread").expect("key"))
+        .collect::<Vec<_>>();
+    assert!(
+        ids.iter().all(|id| id == &ids[0]),
+        "concurrent key creation returned different keys: {ids:?}"
+    );
+    let reloaded = ProvenanceKey::load_or_create(&dir).expect("reload key");
+    assert_eq!(reloaded.key_id(), ids[0]);
+}

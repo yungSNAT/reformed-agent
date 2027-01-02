@@ -53,6 +53,7 @@ fn build_gateway_cron_scheduler(
     let cron_llm = build_provider(config, &default_model);
     let cron_runner = Arc::new(
         build_cron_runner_for_registry(config, cron_llm, tool_registry)
+            .with_default_model(default_model)
             .with_inbox_config(inbox_config),
     );
     (cron_dir, CronScheduler::new(cron_persistence, cron_runner))
@@ -1388,21 +1389,17 @@ async fn prepare_gateway_agent_turn(
     gateway: &Arc<Gateway>,
     ctx: &GatewayRuntimeContext,
     streaming: bool,
-) -> (Vec<hermes_core::ToolSchema>, AgentLoop, String) {
+) -> (
+    Vec<hermes_core::ToolSchema>,
+    AgentLoop,
+    (String, Option<String>),
+) {
     let tool_schemas = resolve_platform_tool_schemas(config, &ctx.platform, runtime_tools);
     let agent_tools = Arc::new(bridge_offered_tools_with(
         runtime_tools,
         &tool_schemas,
         gateway_turn_tool_overrides(terminal_backend, gateway, ctx),
     ));
-    let effective_model = resolve_model_for_gateway(
-        config,
-        config
-            .model
-            .as_deref()
-            .unwrap_or(hermes_provider_runtime::DEFAULT_GATEWAY_MODEL),
-        ctx,
-    );
     let tool_defs = tool_definition_summary(&tool_schemas);
     gateway
         .emit_hook_event(
@@ -1426,7 +1423,8 @@ async fn prepare_gateway_agent_turn(
             )))
             .await;
     }
-    (tool_schemas, agent, effective_model)
+    let settings = (agent.config.model.clone(), agent.config.personality.clone());
+    (tool_schemas, agent, settings)
 }
 
 fn handle_gateway_stream_chunk(
@@ -1512,9 +1510,9 @@ fn build_gateway_message_handlers(
                 .await;
                 let result = agent
                     .run(messages, Some(tool_schemas))
-                    .await
-                    .map_err(gateway_turn_err)?;
-                ctx.add_session_spent_usd(result.session_cost_usd);
+                    .await;
+                ctx.add_session_spent_usd(agent.run_cost_usd(&result));
+                let result = result.map_err(gateway_turn_err)?;
                 let (session_key, conversation) = ctx.stored_session();
                 persist_gateway_result(
                     ctx.home.as_deref().or(config.home_dir.as_deref()),
@@ -1553,9 +1551,9 @@ fn build_gateway_message_handlers(
 
                 let result = agent
                     .run_stream(messages, Some(tool_schemas), Some(stream_cb))
-                    .await
-                    .map_err(gateway_turn_err)?;
-                ctx.add_session_spent_usd(result.session_cost_usd);
+                    .await;
+                ctx.add_session_spent_usd(agent.run_cost_usd(&result));
+                let result = result.map_err(gateway_turn_err)?;
                 let (session_key, conversation) = ctx.stored_session();
                 persist_gateway_result(
                     ctx.home.as_deref().or(config.home_dir.as_deref()),

@@ -1,0 +1,14 @@
+id: no-bare-allow-attribute
+valid:
+  - |
+    #[expect(dead_code, reason = "used by feature gate")]
+    fn ok() {}
+  - |
+    #[derive(Debug)]
+    struct Good;
+invalid:
+  - |
+    #[allow(dead_code)]
+    fn legacy() {}
+  - |
+    #![allow(clippy::too_many_arguments)]

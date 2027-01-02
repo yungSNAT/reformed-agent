@@ -253,6 +253,7 @@ async fn serve_responses(
     .expect("fixture server timed out");
 }
 
+#[cfg(test)]
 async fn verify_public_key_sources() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
@@ -297,7 +298,9 @@ async fn verify_public_key_sources() {
         .await;
     });
     for source in [format!("{base_url}/jwks"), key.to_string()] {
-        let decoded = decoding_key_for_token(&kid, &source).await.unwrap();
+        let decoded = decoding_key_for_token(kid.as_deref(), &source)
+            .await
+            .unwrap();
         assert_eq!(decoded.family(), AlgorithmFamily::Ed);
     }
     for (source, expected) in [
@@ -320,7 +323,9 @@ async fn verify_public_key_sources() {
         (invalid_key.to_string(), "Chronos JWK key invalid:"),
         ("invalid PEM".into(), "Chronos PEM key invalid:"),
     ] {
-        let error = decoding_key_for_token(&kid, &source).await.unwrap_err();
+        let error = decoding_key_for_token(kid.as_deref(), &source)
+            .await
+            .unwrap_err();
         assert!(
             matches!(&error, CronError::Scheduler(message) if message.starts_with(expected)),
             "expected {expected} for {source}: {error}"

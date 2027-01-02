@@ -1,89 +1,80 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+async fn seed_import_source(root: &Path) -> String {
+    let src_dir = root.join("src");
+    tokio::fs::create_dir_all(&src_dir).await.unwrap();
+    let src = src_dir.join("team.yaml");
+    tokio::fs::write(&src, "name: orig\nmodel: m\n")
+        .await
+        .unwrap();
+    src.to_str().unwrap().to_owned()
+}
+
 #[tokio::test]
-async fn profile_import_paths() {
+async fn profile_import_error_and_initial_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let m = config_err(profile(tmp.path(), "import", ProfileArgs::default()).await);
     assert!(m.contains("profile import usage"));
     let missing = tmp.path().join("nope.yaml");
-    let m = config_err(
-        profile(
-            tmp.path(),
-            "import",
-            ProfileArgs {
-                name: Some(missing.to_str().unwrap().to_string()),
-                ..Default::default()
-            },
-        )
-        .await,
-    );
+    let bad = ProfileArgs {
+        name: s(missing.to_str().unwrap()),
+        ..Default::default()
+    };
+    let m = config_err(profile(tmp.path(), "import", bad).await);
     assert!(m.contains("source not found"));
 
-    let src_dir = tmp.path().join("src");
-    std::fs::create_dir_all(&src_dir).unwrap();
-    let src = src_dir.join("team.yaml");
-    std::fs::write(&src, "name: orig\nmodel: m\n").unwrap();
-    let src_str = src.to_str().unwrap().to_string();
-
-    profile(
-        tmp.path(),
-        "import",
-        ProfileArgs {
-            name: Some(src_str.clone()),
-            alias_name: s(" tm "),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
+    let src_str = seed_import_source(tmp.path()).await;
+    let first = ProfileArgs {
+        name: Some(src_str),
+        alias_name: s(" tm "),
+        ..Default::default()
+    };
+    profile(tmp.path(), "import", first).await.unwrap();
     let v = load_profile_yaml(&pdir(tmp.path()).join("team.yaml")).unwrap();
-    assert_eq!(v["name"].as_str(), Some("team"));
-    assert_eq!(v["model"].as_str(), Some("m"));
+    assert_eq!(
+        (v["name"].as_str(), v["model"].as_str()),
+        (Some("team"), Some("m"))
+    );
     assert_eq!(
         read_aliases(tmp.path()).get("tm").map(String::as_str),
         Some("team")
     );
+}
 
-    let m = config_err(
-        profile(
-            tmp.path(),
-            "import",
-            ProfileArgs {
-                name: Some(src_str.clone()),
-                ..Default::default()
-            },
-        )
-        .await,
-    );
+#[tokio::test]
+async fn profile_import_overwrite_and_no_alias_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src_str = seed_import_source(tmp.path()).await;
+    let base = ProfileArgs {
+        name: Some(src_str.clone()),
+        ..Default::default()
+    };
+    profile(tmp.path(), "import", base).await.unwrap();
+
+    let dup = ProfileArgs {
+        name: Some(src_str.clone()),
+        ..Default::default()
+    };
+    let m = config_err(profile(tmp.path(), "import", dup).await);
     assert!(m.contains("re-run with -y"));
 
-    profile(
-        tmp.path(),
-        "import",
-        ProfileArgs {
-            name: Some(src_str.clone()),
-            import_name: s("team"),
-            yes: true,
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
+    let force = ProfileArgs {
+        name: Some(src_str.clone()),
+        import_name: s("team"),
+        yes: true,
+        ..Default::default()
+    };
+    profile(tmp.path(), "import", force).await.unwrap();
 
-    profile(
-        tmp.path(),
-        "import",
-        ProfileArgs {
-            name: Some(src_str),
-            import_name: s("other"),
-            secondary: s("zz"),
-            no_alias: true,
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
+    let other = ProfileArgs {
+        name: Some(src_str),
+        import_name: s("other"),
+        secondary: s("zz"),
+        no_alias: true,
+        ..Default::default()
+    };
+    profile(tmp.path(), "import", other).await.unwrap();
     assert!(pdir(tmp.path()).join("other.yaml").exists());
     assert!(!read_aliases(tmp.path()).contains_key("zz"));
 }
@@ -103,8 +94,10 @@ async fn logs_missing_and_present() {
     run_logs(cli_for(tmp.path()), 10, false).await.unwrap();
 
     let logs = tmp.path().join("logs");
-    std::fs::create_dir_all(&logs).unwrap();
-    std::fs::write(logs.join("hermes.log"), "one\ntwo\nthree\n").unwrap();
+    tokio::fs::create_dir_all(&logs).await.unwrap();
+    tokio::fs::write(logs.join("hermes.log"), "one\ntwo\nthree\n")
+        .await
+        .unwrap();
     run_logs(cli_for(tmp.path()), 2, false).await.unwrap();
     run_logs(cli_for(tmp.path()), 100, false).await.unwrap();
 }
@@ -130,7 +123,7 @@ async fn dashboard_serves_without_writing_the_api_server_into_config() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path().join("config.yaml");
     let initial = "model: m\nplatforms:\n  api_server:\n    enabled: false\n";
-    std::fs::write(&config, initial).unwrap();
+    tokio::fs::write(&config, initial).await.unwrap();
     let served = tokio::time::timeout(
         std::time::Duration::from_millis(300),
         run_dashboard(cli_for(tmp.path()), "localhost".into(), 0, true),
@@ -140,7 +133,7 @@ async fn dashboard_serves_without_writing_the_api_server_into_config() {
         served.is_err(),
         "the dashboard was still serving: {served:?}"
     );
-    assert_eq!(std::fs::read_to_string(&config).unwrap(), initial);
+    assert_eq!(tokio::fs::read_to_string(&config).await.unwrap(), initial);
 }
 
 #[cfg(unix)]
@@ -356,6 +349,17 @@ mod local_operator_commands {
     }
 }
 
+fn debug_args(action: &str, url: Option<String>, expire: u32) -> hermes_cli::cli::DebugArgs {
+    hermes_cli::cli::DebugArgs {
+        action: Some(action.into()),
+        url,
+        lines: 5,
+        expire,
+        local: true,
+        yes: false,
+    }
+}
+
 #[tokio::test]
 async fn debug_actions() {
     let tmp = tempfile::tempdir().unwrap();
@@ -363,86 +367,38 @@ async fn debug_actions() {
     let reports = debug_reports_dir_for_cli(&cli);
     assert!(reports.starts_with(tmp.path()));
 
-    run_debug(
-        cli_for(tmp.path()),
-        Some("list".into()),
-        None,
-        5,
-        30,
-        true,
-        false,
-    )
-    .await
-    .unwrap();
+    run_debug(cli_for(tmp.path()), debug_args("list", None, 30))
+        .await
+        .unwrap();
     assert!(reports.exists());
 
     let keep = reports.join("keep.md");
-    std::fs::write(&keep, "x").unwrap();
-    run_debug(
-        cli_for(tmp.path()),
-        Some("list".into()),
-        None,
-        5,
-        30,
-        true,
-        false,
-    )
-    .await
-    .unwrap();
+    tokio::fs::write(&keep, "x").await.unwrap();
+    run_debug(cli_for(tmp.path()), debug_args("list", None, 30))
+        .await
+        .unwrap();
     assert!(keep.exists());
 
-    let m = config_err(
-        run_debug(
-            cli_for(tmp.path()),
-            Some("delete".into()),
-            None,
-            5,
-            30,
-            true,
-            false,
-        )
-        .await,
-    );
+    let m = config_err(run_debug(cli_for(tmp.path()), debug_args("delete", None, 30)).await);
     assert!(m.contains("debug delete requires"));
 
     let target = tmp.path().join("report.md");
-    std::fs::write(&target, "r").unwrap();
+    tokio::fs::write(&target, "r").await.unwrap();
     run_debug(
         cli_for(tmp.path()),
-        Some("delete".into()),
-        Some(format!("file://{}", target.display())),
-        5,
-        30,
-        true,
-        false,
+        debug_args("delete", Some(format!("file://{}", target.display())), 30),
     )
     .await
     .unwrap();
     assert!(!target.exists());
     run_debug(
         cli_for(tmp.path()),
-        Some("delete".into()),
-        Some(target.to_str().unwrap().to_string()),
-        5,
-        30,
-        true,
-        false,
+        debug_args("delete", Some(target.to_str().unwrap().to_string()), 30),
     )
     .await
     .unwrap();
 
-    let m = config_err(
-        run_debug(
-            cli_for(tmp.path()),
-            Some("bogus".into()),
-            None,
-            5,
-            30,
-            true,
-            false,
-        )
-        .await,
-    );
+    let m = config_err(run_debug(cli_for(tmp.path()), debug_args("bogus", None, 30)).await);
     assert!(m.contains("Unknown debug action 'bogus'"));
 }
 
@@ -455,15 +411,17 @@ async fn debug_share_local_prunes_and_writes_report() {
     let pid_path = gateway_pid_path_for_cli(&cli);
     assert!(pid_path.starts_with(tmp.path()));
     if let Some(parent) = pid_path.parent() {
-        std::fs::create_dir_all(parent).unwrap();
+        tokio::fs::create_dir_all(parent).await.unwrap();
     }
-    std::fs::write(&pid_path, std::process::id().to_string()).unwrap();
-    std::fs::create_dir_all(&reports).unwrap();
+    tokio::fs::write(&pid_path, std::process::id().to_string())
+        .await
+        .unwrap();
+    tokio::fs::create_dir_all(&reports).await.unwrap();
     let old = reports.join("old-debug-report.md");
-    std::fs::write(&old, "old").unwrap();
+    tokio::fs::write(&old, "old").await.unwrap();
     age_file(&old);
     let store = debug_pending_pastes_path(&reports);
-    std::fs::write(
+    tokio::fs::write(
         &store,
         serde_json::to_string(&vec![PendingPasteDelete {
             url: "https://paste.rs/old".into(),
@@ -471,27 +429,67 @@ async fn debug_share_local_prunes_and_writes_report() {
         }])
         .unwrap(),
     )
+    .await
     .unwrap();
 
-    run_debug(cli, Some("share".into()), None, 5, 1, true, false)
-        .await
-        .unwrap();
+    run_debug(cli, debug_args("share", None, 1)).await.unwrap();
     assert!(!old.exists());
     assert!(!store.exists());
-    let reports_written: Vec<PathBuf> = std::fs::read_dir(&reports)
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .map(|n| n.to_string_lossy().ends_with("-debug-report.md"))
-                .unwrap_or(false)
-        })
-        .collect();
+    let reports_written = list_saved_debug_reports(&reports);
     assert_eq!(reports_written.len(), 1);
-    let body = std::fs::read_to_string(&reports_written[0]).unwrap();
+    let body = tokio::fs::read_to_string(&reports_written[0])
+        .await
+        .unwrap();
     assert!(body.starts_with("# Hermes Debug Report"));
     assert!(body.contains("- gateway_pid:"));
+}
+
+fn list_saved_debug_reports(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.to_string_lossy().ends_with("-debug-report.md"))
+        .collect()
+}
+
+async fn assert_debug_upload_case(
+    client: &reqwest::Client,
+    target: String,
+    shared: bool,
+    report: &str,
+    paste_url: &str,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let reports_dir = temp.path();
+    let assert_saved = || {
+        let reports = list_saved_debug_reports(reports_dir);
+        assert_eq!(reports.len(), 1);
+        assert_eq!(read_text_sync(&reports[0]), report);
+    };
+    let started = jiff::Timestamp::now().as_second();
+    let (path, saved) = save_debug_report(reports_dir, report).await.unwrap();
+    assert_saved();
+    let told = upload_debug_report(reports_dir, &path, saved, 2, client.post(target)).await;
+    let latest = jiff::Timestamp::now().as_second();
+    assert_saved();
+    let pending = debug_pending_pastes_path(reports_dir);
+    if shared {
+        let entries: Vec<PendingPasteDelete> =
+            serde_json::from_slice(&tokio::fs::read(pending).await.unwrap()).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].url, paste_url);
+        let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+        assert_eq!(
+            told,
+            format!("Shared debug report URL: {paste_url}\nTo delete that page, run:\n  {curl} -X DELETE {paste_url}")
+        );
+        assert!((started + 172_800..=latest + 172_800).contains(&entries[0].expires_at_unix));
+    } else {
+        assert!(told.starts_with("Debug share upload failed"), "{told}");
+        assert!(told.ends_with(&path.display().to_string()), "{told}");
+        assert!(!pending.exists());
+    }
 }
 
 #[tokio::test]
@@ -499,10 +497,11 @@ async fn debug_upload_records_success_and_retains_local_report_on_failure() {
     use wiremock::matchers::{body_string, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    let production_request = debug_paste_upload_request().build().unwrap();
-    assert_eq!(production_request.method(), reqwest::Method::POST);
-    assert_eq!(production_request.url().as_str(), "https://paste.rs/");
-
+    let req = debug_paste_upload_request().build().unwrap();
+    assert_eq!(
+        (req.method(), req.url().as_str()),
+        (&reqwest::Method::POST, "https://paste.rs/")
+    );
     let server = MockServer::start().await;
     assert!(server.address().ip().is_loopback());
     let paste_url = "https://paste.rs/fixture-report";
@@ -512,7 +511,7 @@ async fn debug_upload_records_success_and_retains_local_report_on_failure() {
         (
             "/unavailable",
             503,
-            "https://paste.rs/rejected-fixture".to_string(),
+            "https://paste.rs/rejected-fixture".into(),
         ),
     ] {
         Mock::given(method("POST"))
@@ -533,44 +532,9 @@ async fn debug_upload_records_success_and_retains_local_report_on_failure() {
     for (target, shared) in [
         (format!("{}/available", server.uri()), true),
         (format!("{}/unavailable", server.uri()), false),
-        ("invalid URL".to_string(), false),
+        ("invalid URL".to_owned(), false),
     ] {
-        let temp = tempfile::tempdir().unwrap();
-        let reports_dir = temp.path();
-        let assert_report_saved = || {
-            let reports: Vec<_> = std::fs::read_dir(reports_dir)
-                .unwrap()
-                .map(|entry| entry.unwrap().path())
-                .filter(|path| path.to_string_lossy().ends_with("-debug-report.md"))
-                .collect();
-            assert_eq!(reports.len(), 1);
-            assert_eq!(std::fs::read_to_string(&reports[0]).unwrap(), report);
-        };
-        let started = jiff::Timestamp::now().as_second();
-        let (path, saved) = save_debug_report(reports_dir, report).await.unwrap();
-        assert_report_saved();
-        let told = upload_debug_report(reports_dir, &path, saved, 2, client.post(target)).await;
-        let latest = jiff::Timestamp::now().as_second();
-        assert_report_saved();
-        let pending = debug_pending_pastes_path(reports_dir);
-        if shared {
-            let entries: Vec<PendingPasteDelete> =
-                serde_json::from_slice(&std::fs::read(pending).unwrap()).unwrap();
-            assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].url, paste_url);
-            let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
-            assert_eq!(
-                told,
-                format!(
-                    "Shared debug report URL: {paste_url}\nTo delete that page, run:\n  {curl} -X DELETE {paste_url}"
-                )
-            );
-            assert!((started + 172_800..=latest + 172_800).contains(&entries[0].expires_at_unix));
-        } else {
-            assert!(told.starts_with("Debug share upload failed"), "{told}");
-            assert!(told.ends_with(&path.display().to_string()), "{told}");
-            assert!(!pending.exists());
-        }
+        assert_debug_upload_case(&client, target, shared, report, paste_url).await;
     }
 }
 
@@ -594,18 +558,26 @@ fn status_runs_with_route_health_variants() {
     assert!(rh.exists());
 }
 
+fn read_text_sync(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
 #[tokio::test]
 async fn status_debug_log_and_profile_edge_cases() {
     let tmp = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(tmp.path().join("profiles")).unwrap();
+    tokio::fs::create_dir_all(tmp.path().join("profiles"))
+        .await
+        .unwrap();
     run_status(cli_for(tmp.path())).unwrap();
 
     let long_log = tmp.path().join("no_newline.log");
-    std::fs::write(&long_log, "x".repeat(256)).unwrap();
+    tokio::fs::write(&long_log, "x".repeat(256)).await.unwrap();
     let snap = capture_debug_log_snapshot(&long_log, 5, 64);
     assert!(snap.full_text.unwrap().contains("truncated"));
 
-    std::fs::write(tmp.path().join("config.yaml"), "model: openai:gpt-5.5\n").unwrap();
+    tokio::fs::write(tmp.path().join("config.yaml"), "model: openai:gpt-5.5\n")
+        .await
+        .unwrap();
     let report = collect_debug_report(&cli_for(tmp.path()), 5).unwrap();
     assert!(report.contains("openai:gpt-5.5"));
 
@@ -651,8 +623,10 @@ async fn run_cov_mode_child(mode: &str) {
     } else {
         assert!(matches!(mode, "logs-ctrl-c" | "dashboard-stuck"));
         let log_dir = tmp.path().join("logs");
-        std::fs::create_dir_all(&log_dir).unwrap();
-        std::fs::write(log_dir.join("hermes.log"), "hello\n").unwrap();
+        tokio::fs::create_dir_all(&log_dir).await.unwrap();
+        tokio::fs::write(log_dir.join("hermes.log"), "hello\n")
+            .await
+            .unwrap();
         let ready_file = tmp.path().join("tail.ready");
         std::env::set_var("HERMES_SDP_TAIL_READY", &ready_file);
         let pid = std::process::id() as libc::pid_t;
@@ -767,7 +741,10 @@ async fn dashboard_auto_open_and_logs_follow_ctrl_c_subprocess() {
     }
 
     report_tail_wait_status(Err(std::io::Error::other("wait failed")));
-    report_tail_wait_status(Ok(std::process::Command::new("true").status().unwrap()));
+    report_tail_wait_status(Ok(tokio::process::Command::new("true")
+        .status()
+        .await
+        .unwrap()));
 }
 
 #[test]

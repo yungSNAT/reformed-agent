@@ -11,6 +11,8 @@
 //! - **McpTransport**: Transport layer abstraction (stdio, HTTP/SSE)
 //! - **McpAuthProvider**: OAuth and bearer token authentication for remote MCP servers
 
+#[cfg(test)]
+mod api_stdio_write_tests;
 pub mod auth;
 pub mod boundary;
 pub mod client;

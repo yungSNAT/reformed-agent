@@ -407,3 +407,53 @@ fn a_message_sent_during_another_programs_reply_waits_and_names_its_own_reply() 
     other.close();
     owned::shutdown(app.handle());
 }
+
+/// The smallest PNG.
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+/// How many images the gateway kept with each message of the person.
+fn images_kept(webview: &WebviewWindow<MockRuntime>, chat: &Value) -> Vec<usize> {
+    let body = json!({ "sessionId": chat });
+    let history: SessionHistory = invoke(webview, "load_session_history", body);
+    let messages = history.messages.iter();
+    messages
+        .filter(|msg| msg.role == MessageRole::User)
+        .map(|msg| msg.content.matches("[Image attached at: ").count())
+        .collect()
+}
+
+#[test]
+fn an_image_goes_with_its_own_message_and_a_refused_one_sends_nothing() {
+    let Some(engine) = require_or_skip_engine() else {
+        return;
+    };
+    let home = TempDir::new().expect("tempdir");
+    let model = Model::serve(home.path(), false);
+    let settings = home.path().join("config.yaml");
+    let mut text = std::fs::read_to_string(&settings).expect("the settings");
+    text.push_str("agent:\n  image_input_mode: native\n");
+    std::fs::write(&settings, text).expect("write the settings");
+    // Nothing here has to wait, so that a request for a chat's title takes no reply's turn.
+    (0..8).for_each(|_| model.release());
+    let (app, webview, _) = open_owned_window(&engine, home.path());
+    let events = watch_stream(&app);
+    let send = |chat: &Value, images: &[&str]| {
+        let body = json!({ "sessionId": chat, "text": PROMPT, "images": images });
+        let ack: SendMessageAck = invoke(&webview, "send_message", body);
+        let admission = ack.admission_id.expect("the message goes now");
+        assert_eq!(wait_for_reply(&events, &admission).0, ANSWER);
+        json!(ack.session_id)
+    };
+    let chat = send(&Value::Null, &[PNG, PNG]);
+    let body = json!({ "sessionId": chat, "text": PROMPT, "images": [PNG, "bm90IGFuIGltYWdl"] });
+    let refused = invoke_raw(&webview, "send_message", body).expect_err("not an image");
+    let refused = refused.as_str().expect("a reason");
+    assert!(refused.contains("image 2 is not a PNG"), "{refused}");
+    send(&chat, &[]);
+
+    assert_eq!(images_kept(&webview, &chat), [2, 0]);
+    assert_eq!(model.images(), [2]);
+    let left = std::fs::read_dir(home.path().join("images")).expect("the images");
+    assert_eq!(left.count(), 2, "the refused message left its image behind");
+    owned::shutdown(app.handle());
+}

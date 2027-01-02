@@ -76,7 +76,7 @@ fn write_json_file<T: Serialize>(path: &Path, value: &T) -> Result<(), AgentErro
         std::fs::create_dir_all(parent)
             .map_err(|e| AgentError::Io(format!("failed to create {}: {}", parent.display(), e)))?;
     }
-    std::fs::write(path, serialized)
+    hermes_config::atomic_write_bytes(path, serialized.as_bytes())
         .map_err(|e| AgentError::Io(format!("write {} failed: {}", path.display(), e)))
 }
 

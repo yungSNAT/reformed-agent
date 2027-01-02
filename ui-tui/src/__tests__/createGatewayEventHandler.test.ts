@@ -145,9 +145,7 @@ describe('createGatewayEventHandler', () => {
       type: 'review.summary'
     } as any)
 
-    expect(ctx.system.sys).toHaveBeenCalledWith(
-      "💾 Self-improvement review: Skill 'hermes-release' patched"
-    )
+    expect(ctx.system.sys).toHaveBeenCalledWith("💾 Self-improvement review: Skill 'hermes-release' patched")
   })
 
   it('ignores review.summary events with empty or missing text', () => {
@@ -289,6 +287,19 @@ describe('createGatewayEventHandler', () => {
 
     expect(appended.map(msg => msg.thinking).filter(Boolean)).toEqual([streamed])
     expect(appended[appended.length - 1]).toMatchObject({ role: 'assistant', text: 'final answer' })
+  })
+
+  it('keeps a tool row when reasoning arrives whilst the tool runs', () => {
+    const appended: Msg[] = []
+    const onEvent = createGatewayEventHandler(buildCtx(appended))
+
+    onEvent({ payload: { context: 'one.ts', name: 'read_file', tool_id: 't1' }, type: 'tool.start' } as any)
+    onEvent({ payload: { text: 'plan' }, type: 'reasoning.delta' } as any)
+    onEvent({ payload: { name: 'read_file', tool_id: 't1' }, type: 'tool.complete' } as any)
+    onEvent({ payload: { text: 'done' }, type: 'message.complete' } as any)
+
+    expect(appended.flatMap(msg => msg.tools ?? [])).toEqual([expect.stringContaining('one.ts')])
+    expect(appended[0]?.thinking).toBe('plan')
   })
 
   it('filters spinner/status-only reasoning noise from completed thinking', () => {

@@ -64,12 +64,14 @@ pub struct AppState {
     gateway_status: watch::Sender<GatewayStatus>,
     onboarding: watch::Sender<OnboardingStatus>,
     connection_gen: AtomicU64,
+    profile_gateway: AtomicBool,
     live_client: Mutex<Option<(u64, RpcClient)>>,
     active_handle: watch::Sender<Option<RpcClient>>,
     pending_ticket: Box<Mutex<Option<GatewayToken>>>,
     launch_id: Box<str>,
     op_counter: AtomicU64,
     pub(crate) unsent: Box<Mutex<crate::unsent::Progress>>,
+    pub(crate) staged: Box<Mutex<crate::images::Staged>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -121,6 +123,7 @@ impl AppState {
             can_reattach: false,
         };
         let initial_onboarding = onboarding::detect_local_onboarding(home_dir.as_deref());
+        let staged = Box::new(Mutex::new(crate::images::load(home_dir.as_deref())));
         let (gateway_status, _) = watch::channel(initial_gateway);
         let (onboarding_tx, _) = watch::channel(initial_onboarding);
         let (active_handle, _) = watch::channel(None);
@@ -132,12 +135,14 @@ impl AppState {
             gateway_status,
             onboarding: onboarding_tx,
             connection_gen: AtomicU64::new(0),
+            profile_gateway: AtomicBool::new(false),
             live_client: Mutex::new(None),
             active_handle,
             pending_ticket: Box::new(Mutex::new(None)),
             launch_id: generate_launch_id().into_boxed_str(),
             op_counter: AtomicU64::new(1),
             unsent: Box::default(),
+            staged,
         }
     }
 
@@ -155,6 +160,17 @@ impl AppState {
     #[must_use]
     pub fn is_owned_mode(&self) -> bool {
         self.gateway_status.borrow().mode == GatewayMode::Owned
+    }
+
+    pub(crate) fn set_profile_gateway(&self, profile_gateway: bool) {
+        self.profile_gateway
+            .store(profile_gateway, Ordering::Release);
+    }
+
+    /// Returns whether the live connection belongs to this profile's managed gateway.
+    #[must_use]
+    pub fn is_profile_gateway(&self) -> bool {
+        self.profile_gateway.load(Ordering::Acquire)
     }
 
     pub(crate) fn fall_back(&self, reason: &str) {
@@ -269,25 +285,25 @@ impl AppState {
         endpoint: String,
         accept: impl FnOnce(u64) -> bool,
     ) -> Option<(u64, GatewayStatus)> {
-        self.install_client_with_setup(client, endpoint, None, accept)
+        self.install_client_with_setup(client, endpoint, None, |generation, _| accept(generation))
             .await
             .map(|(generation, status, _)| (generation, status))
     }
 
     /// Atomically installs `client` and applies an optional `setup.status` tuple under the
-    /// connection lock only when `accept(next_generation)` returns `true`.
+    /// connection lock only when `accept(next_generation, client)` returns `true`.
     pub(crate) async fn install_client_with_setup(
         &self,
-        client: RpcClient,
+        mut client: RpcClient,
         endpoint: String,
         setup: Option<&(bool, String, bool)>,
-        accept: impl FnOnce(u64) -> bool,
+        accept: impl FnOnce(u64, &mut RpcClient) -> bool,
     ) -> Option<(u64, GatewayStatus, OnboardingStatus)> {
         let protocol = client.protocol_name().to_owned();
         let installed = {
             let mut guard = self.live_client.lock().await;
             let generation = self.connection_gen.load(Ordering::Acquire) + 1;
-            if !accept(generation) {
+            if !accept(generation, &mut client) {
                 None
             } else {
                 self.connection_gen.store(generation, Ordering::Release);
@@ -373,14 +389,14 @@ impl AppState {
 
     /// Returns a clone of the active RPC client or an actionable error when disconnected.
     pub async fn active_client(&self) -> Result<RpcClient, String> {
-        self.live_client
-            .lock()
-            .await
-            .as_ref()
-            .map(|(_, client)| client.clone())
-            .ok_or_else(|| {
-                "The app is not connected to a gateway. Try again when it is connected.".to_owned()
-            })
+        self.active_connection().await.map(|(_, client)| client)
+    }
+
+    /// Captures the generation and client under the same lock for operations that span a reconnect.
+    pub(crate) async fn active_connection(&self) -> Result<(u64, RpcClient), String> {
+        self.live_client.lock().await.clone().ok_or_else(|| {
+            "The app is not connected to a gateway. Try again when it is connected.".to_owned()
+        })
     }
 
     /// Allocates a canonical client operation identifier (`>= 16` ASCII characters) scoped to

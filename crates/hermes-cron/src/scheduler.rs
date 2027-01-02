@@ -362,7 +362,7 @@ impl CronScheduler {
     }
 
     fn emit_completion(
-        tx: &Option<broadcast::Sender<CronCompletionEvent>>,
+        tx: Option<&broadcast::Sender<CronCompletionEvent>>,
         job: &CronJob,
         trigger: &'static str,
         outcome: Result<&AgentResult, String>,
@@ -479,7 +479,7 @@ impl CronScheduler {
                     job.id,
                     result.total_turns
                 );
-                Self::emit_completion(&ctx.completion_tx, &job, "schedule", Ok(&result));
+                Self::emit_completion(ctx.completion_tx.as_ref(), &job, "schedule", Ok(&result));
                 Some(
                     latest_assistant_output(&result)
                         .map(|s| truncate_chars(&s, MAX_STORED_OUTPUT_CHARS)),
@@ -491,13 +491,18 @@ impl CronScheduler {
                     job.id, run_id, e
                 );
                 tracing::warn!("{msg}");
-                Self::emit_completion(&ctx.completion_tx, &job, "schedule", Err(e));
+                Self::emit_completion(ctx.completion_tx.as_ref(), &job, "schedule", Err(e));
                 None
             }
             Err(e) => {
                 tracing::error!("Cron job '{}' failed: {}", job.id, e);
                 Self::deliver_job_error(&ctx.runner, &job, run_id, &e.to_string()).await;
-                Self::emit_completion(&ctx.completion_tx, &job, "schedule", Err(e.to_string()));
+                Self::emit_completion(
+                    ctx.completion_tx.as_ref(),
+                    &job,
+                    "schedule",
+                    Err(e.to_string()),
+                );
                 None
             }
         };
@@ -1007,18 +1012,25 @@ impl CronScheduler {
         )
         .await;
         match &run_result {
-            Ok(result) => Self::emit_completion(&self.completion_tx, &job, "manual", Ok(result)),
+            Ok(result) => {
+                Self::emit_completion(self.completion_tx.as_ref(), &job, "manual", Ok(result))
+            }
             Err(CronError::Delivery(e)) => {
                 let msg = format!(
                     "Cron job '{}' execution succeeded but delivery failed (run_id={}): {}",
                     job.id, run_id, e
                 );
                 tracing::warn!("{msg}");
-                Self::emit_completion(&self.completion_tx, &job, "manual", Err(e.clone()));
+                Self::emit_completion(self.completion_tx.as_ref(), &job, "manual", Err(e.clone()));
             }
             Err(e) => {
                 Self::deliver_job_error(&self.runner, &job, &run_id, &e.to_string()).await;
-                Self::emit_completion(&self.completion_tx, &job, "manual", Err(e.to_string()));
+                Self::emit_completion(
+                    self.completion_tx.as_ref(),
+                    &job,
+                    "manual",
+                    Err(e.to_string()),
+                );
                 return run_result;
             }
         }

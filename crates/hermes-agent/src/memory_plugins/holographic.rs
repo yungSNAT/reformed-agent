@@ -381,7 +381,7 @@ impl HolographicMemoryPlugin {
         Ok((conn, fts_enabled))
     }
 
-    fn has_missing_db(&self, guard: &Option<Connection>) -> bool {
+    fn has_missing_db(&self, guard: Option<&Connection>) -> bool {
         guard.is_none()
             && self
                 .db_path
@@ -419,7 +419,7 @@ impl HolographicMemoryPlugin {
 
     fn with_existing_conn<R>(&self, f: impl FnOnce(&Connection) -> R) -> Option<R> {
         let mut guard = self.conn.lock().ok()?;
-        if self.has_missing_db(&guard) {
+        if self.has_missing_db(guard.as_ref()) {
             return None;
         }
         let conn = self.ensure_conn_locked(&mut guard).ok()?;
@@ -449,7 +449,7 @@ impl HolographicMemoryPlugin {
         let Ok(mut guard) = self.conn.lock() else {
             return Vec::new();
         };
-        if query.trim().is_empty() || limit == 0 || self.has_missing_db(&guard) {
+        if query.trim().is_empty() || limit == 0 || self.has_missing_db(guard.as_ref()) {
             return Vec::new();
         }
         let Ok(conn) = self.ensure_conn_locked(&mut guard) else {
@@ -803,7 +803,7 @@ impl HolographicMemoryPlugin {
             .unwrap_or(0.0);
         let limit = args.get("limit").and_then(|l| l.as_u64()).unwrap_or(10) as i64;
         let mut guard = self.conn.lock().map_err(|e| e.to_string())?;
-        let facts = if self.has_missing_db(&guard) {
+        let facts = if self.has_missing_db(guard.as_ref()) {
             Vec::new()
         } else {
             let conn = self.ensure_conn_locked(&mut guard)?;

@@ -205,8 +205,12 @@ async fn fixture_gateway(
                 let mut agent = build_agent_for_gateway_context(&config, &ctx, Arc::new(tools))
                     .with_callbacks(hermes_agent::AgentCallbacks::default());
                 agent.llm_provider = Arc::new(Fixture(None));
-                let result = agent.run(messages, None).await;
-                finish_gateway_run(&config, &ctx, &agent, result)
+                let run = agent.run(messages, None).await.expect("fixture response");
+                assert_eq!(
+                    run.session_started_hooks_fired,
+                    agent.config.stored_system_prompt.is_none()
+                );
+                finish_gateway_run(&config, &ctx, &agent, Ok(run))
             })
         }))
         .await;
@@ -295,6 +299,7 @@ async fn resets_and_restarts_keep_the_chats_stored_history() {
         say(&gateway, "first question").await.unwrap();
         let first = store.load_session(CHAT).unwrap();
         assert!(says(&first, "first question") && says(&first, "found"));
+        std::fs::write(home.path().join("SOUL.md"), "Fresh after reset").unwrap();
 
         match boundary {
             Boundary::New => say(&gateway, "/new").await.unwrap(),
@@ -315,6 +320,14 @@ async fn resets_and_restarts_keep_the_chats_stored_history() {
 
         let live = store.load_session(CHAT).unwrap();
         assert!(says(&live, "second question"), "{boundary:?}: {live:?}");
+        assert!(
+            store
+                .get_system_prompt(CHAT)
+                .unwrap()
+                .unwrap()
+                .contains("Fresh after reset"),
+            "{boundary:?}"
+        );
         assert!(!says(&live, "first question"), "{boundary:?}: {live:?}");
         let request = requests.lock().unwrap().pop().unwrap();
         assert!(
@@ -325,6 +338,57 @@ async fn resets_and_restarts_keep_the_chats_stored_history() {
         assert_eq!(kept.len(), 1, "{boundary:?}: {kept:?}");
         assert_eq!(store.load_session(&kept[0]).unwrap(), first, "{boundary:?}");
     }
+}
+
+async fn prompts_across_turns(command: Option<&str>) -> (String, String) {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    let policy = hermes_config::SessionResetPolicy::None;
+    let (gateway, _) = fixture_gateway(home.path(), &policy, &Requests::default()).await;
+    let soul = home.path().join("SOUL.md");
+    tokio::fs::write(&soul, "Original fixture instructions")
+        .await
+        .unwrap();
+    say(&gateway, "first question").await.unwrap();
+    let first = store.get_system_prompt(CHAT).unwrap().unwrap();
+    assert!(first.contains("Original fixture instructions"));
+
+    tokio::fs::write(&soul, "Updated fixture instructions")
+        .await
+        .unwrap();
+    if let Some(command) = command {
+        say(&gateway, command).await.unwrap();
+    }
+    say(&gateway, "second question").await.unwrap();
+    let second = store.get_system_prompt(CHAT).unwrap().unwrap();
+    (first, second)
+}
+
+#[tokio::test]
+async fn a_new_conversation_on_the_same_key_builds_a_fresh_prompt() {
+    let (_, next) = prompts_across_turns(Some("/new")).await;
+    assert!(next.contains("Updated fixture instructions"));
+    assert!(!next.contains("Original fixture instructions"));
+}
+
+#[tokio::test]
+async fn changing_the_model_rebuilds_the_prompt() {
+    let (_, next) = prompts_across_turns(Some("/model ollama:second --session")).await;
+    assert!(next.contains("Updated fixture instructions"));
+    assert!(next.lines().any(|line| line == "Model: ollama:second"));
+}
+
+#[tokio::test]
+async fn changing_the_personality_rebuilds_the_prompt() {
+    let (_, next) = prompts_across_turns(Some("/personality coder")).await;
+    assert!(next.contains("Updated fixture instructions"));
+    assert!(next.contains("Active Personality (coder)"));
+}
+
+#[tokio::test]
+async fn unchanged_conversation_reuses_the_exact_prompt() {
+    let (first, next) = prompts_across_turns(None).await;
+    assert_eq!(first, next);
 }
 
 #[tokio::test]
@@ -380,4 +444,71 @@ async fn side_runs_leave_the_chats_stored_history_alone() {
     assert!(kept
         .iter()
         .any(|id| store.load_session(id).unwrap() == first));
+}
+
+/// Asks for a tool for $0.20, then refuses the next request.
+struct ToolThenRefused;
+
+#[async_trait::async_trait]
+impl LlmProvider for ToolThenRefused {
+    async fn chat_completion(
+        &self,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        _: Option<u32>,
+        _: Option<f64>,
+        _: Option<&str>,
+        _: Option<&serde_json::Value>,
+    ) -> Result<LlmResponse, AgentError> {
+        if !needs_tool(messages, None) {
+            return Err(AgentError::AuthFailed("fixture refusal".into()));
+        }
+        let mut reply = Fixture(None)
+            .chat_completion(messages, tools, None, None, None, None)
+            .await?;
+        reply.model = "gpt-4.1".into();
+        reply.usage = Some(hermes_core::UsageStats {
+            prompt_tokens: 100_000,
+            total_tokens: 100_000,
+            ..Default::default()
+        });
+        Ok(reply)
+    }
+
+    fn chat_completion_stream(
+        &self,
+        _: &[Message],
+        _: &[ToolSchema],
+        _: Option<u32>,
+        _: Option<f64>,
+        _: Option<&str>,
+        _: Option<&serde_json::Value>,
+    ) -> futures::stream::BoxStream<'static, Result<StreamChunk, AgentError>> {
+        unreachable!("this test does not stream")
+    }
+}
+
+#[tokio::test]
+async fn a_failed_turn_counts_towards_the_sessions_spend() {
+    let home = tempfile::tempdir().unwrap();
+    let config = GatewayConfig {
+        model: Some("openai:gpt-4.1".into()),
+        home_dir: Some(home.path().to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let ctx = GatewayRuntimeContext {
+        session_key: "http:failed-turn".into(),
+        session_generation: Some(Default::default()),
+        platform: HTTP_PLATFORM.into(),
+        ..Default::default()
+    };
+    // Without the telemetry callback, whose process-wide count another test reads.
+    let mut agent =
+        build_agent_for_gateway_context(&config, &ctx, Arc::new(AgentToolRegistry::new()))
+            .with_callbacks(hermes_agent::AgentCallbacks::default());
+    agent.llm_provider = Arc::new(ToolThenRefused);
+    let result = agent.run(vec![Message::user("look it up")], None).await;
+    assert!(finish_gateway_run(&config, &ctx, &agent, result).is_err());
+    let spent = ctx.session_spent_usd();
+    assert!((spent - 0.2).abs() < 1e-9, "{spent}");
 }

@@ -16,6 +16,7 @@ use super::*;
 /// What a desktop turn is offered: read-only tools, a to-do list and the terminal.
 const OFFERED: &[&str] = &[
     "read_file",
+    "search_files",
     "skill_view",
     "skills_list",
     "terminal",
@@ -68,7 +69,6 @@ const WITHHELD: &[&str] = &[
     "raw_trace_control",
     "replay_trace_control",
     "runbook_control",
-    "search_files",
     "send_message",
     "skill_manage",
     "spotify_albums",
@@ -216,19 +216,16 @@ async fn a_long_turn_starts_no_review_agent_after_it_ends() {
     assert_eq!(model.count(), 12, "a request the turns did not make");
 }
 
-/// File search (without `read_file`'s file protections) and session search (which can send
-/// session text to a summariser) are not offered, and a call the model makes to either anyway is
-/// refused before anything runs.
+/// Session search (which can send session text to a summariser) stays withheld and refused,
+/// whilst guarded `search_files` is offered.
 #[tokio::test(flavor = "multi_thread")]
-async fn file_and_session_search_are_not_offered_and_a_call_to_either_is_refused() {
+async fn session_search_is_withheld_and_refused_while_search_files_is_offered() {
     let home = tempfile::tempdir().unwrap();
-    let searches = ["search_files", "session_search"];
-    let arguments = json!({"pattern": "x", "query": "x"}).to_string();
-    let calls = searches
-        .iter()
-        .map(|name| (name.to_string(), arguments.clone()))
-        .collect();
-    let model = model(vec![Reply::Batch(calls), Reply::Text("done")]);
+    let arguments = json!({"query": "x"}).to_string();
+    let model = model(vec![
+        Reply::Tool("session_search", arguments),
+        Reply::Text("done"),
+    ]);
     let chat = gateway(home.path(), &model.api);
     let (conn, mut events) = canonical(1);
     let session = create(&chat, &conn).await;
@@ -237,15 +234,88 @@ async fn file_and_session_search_are_not_offered_and_a_call_to_either_is_refused
 
     let offered = model.offered(0);
     assert!(
-        offered
-            .iter()
-            .all(|name| !searches.contains(&name.as_str())),
+        offered.iter().any(|name| name == "search_files"),
+        "{offered:?}"
+    );
+    assert!(
+        offered.iter().all(|name| name != "session_search"),
         "{offered:?}"
     );
     let results = model.tool_results(1);
-    assert_eq!(results.len(), 2, "{results:?}");
-    for result in &results {
-        assert!(result.contains("does not exist"), "{result}");
-    }
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert!(results[0].contains("does not exist"), "{}", results[0]);
     assert!(seen.iter().all(|e| e["type"] != "tool.start"), "{seen:?}");
+}
+
+#[cfg(unix)]
+fn search_call(pattern: &str, path: &std::path::Path, target: &str) -> (String, String) {
+    (
+        "search_files".to_string(),
+        json!({"pattern": pattern, "path": path, "target": target}).to_string(),
+    )
+}
+
+#[cfg(unix)]
+fn count_matching(results: &[String], needle: &str) -> usize {
+    results.iter().filter(|r| r.contains(needle)).count()
+}
+
+#[cfg(unix)]
+fn desktop_search_script(
+    work: &std::path::Path,
+    safe: &std::path::Path,
+    env_file: &std::path::Path,
+    key_file: &std::path::Path,
+) -> Vec<Reply> {
+    // Split refusals across rounds (2 each) to stay under rollback_on_tool_error_threshold (3).
+    vec![
+        Reply::Batch(vec![
+            search_call("ORDINARY_MARKER", work, "content"),
+            search_call("ORDINARY_MARKER", safe, "content"),
+            search_call("*.txt", work, "files"),
+        ]),
+        Reply::Batch(vec![
+            search_call("SECRET", env_file, "content"),
+            search_call("PRIVATE", key_file, "content"),
+        ]),
+        Reply::Batch(vec![
+            search_call("x", std::path::Path::new("/dev/zero"), "content"),
+            search_call("x", std::path::Path::new("/proc/self/fd/0"), "content"),
+        ]),
+        Reply::Text("done"),
+    ]
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn desktop_search_files_allows_ordinary_paths_and_refuses_protected_ones() {
+    let home = tempfile::tempdir().unwrap();
+    let (work, ssh) = (home.path().join("work"), home.path().join(".ssh"));
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&ssh).unwrap();
+    let (safe, env_file, key_file) = (work.join("safe.txt"), work.join(".env"), ssh.join("id_rsa"));
+    std::fs::write(&safe, "ORDINARY_MARKER\n").unwrap();
+    std::fs::write(&env_file, "SECRET_TOKEN=1\n").unwrap();
+    std::fs::write(&key_file, "PRIVATE_KEY\n").unwrap();
+    std::os::unix::fs::symlink(&key_file, work.join("linked_key.txt")).unwrap();
+    let model = model(desktop_search_script(&work, &safe, &env_file, &key_file));
+    let chat = gateway(home.path(), &model.api);
+    let (conn, mut events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+    turn_events(&mut events).await;
+
+    let res = model.tool_results(3);
+    let hits = count_matching(&res, "ORDINARY_MARKER");
+    let denied = count_matching(&res, "Access denied");
+    let dev = count_matching(&res, "Refusing to read device file");
+    let names = res
+        .iter()
+        .find(|r| r.contains("skipped_protected"))
+        .expect("names");
+    assert_eq!((res.len(), hits, denied, dev), (7, 2, 2, 2), "{res:?}");
+    assert!(
+        names.contains("safe.txt") && !names.contains("linked_key.txt"),
+        "{names}"
+    );
 }

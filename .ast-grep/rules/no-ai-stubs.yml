@@ -1,0 +1,21 @@
+id: no-ai-stubs
+language: Rust
+severity: error
+message: >-
+  Remove stub/debug macro (todo!, unimplemented!, dbg!). Implement the real
+  behaviour or return a typed error; use tracing::{debug,trace}! for diagnostics.
+files:
+  - crates/*/src/**/*.rs
+  - desktop/src/**/*.rs
+rule:
+  kind: macro_invocation
+  has:
+    field: macro
+    any:
+      - kind: identifier
+        regex: ^(todo|unimplemented|dbg)$
+      - kind: scoped_identifier
+        has:
+          field: name
+          kind: identifier
+          regex: ^(todo|unimplemented|dbg)$

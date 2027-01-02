@@ -1,0 +1,26 @@
+id: no-untyped-json-outside-boundary
+valid:
+  - |
+    struct Payload {
+        id: String,
+    }
+    fn handle(payload: Payload) -> Result<Payload, String> {
+        Ok(payload)
+    }
+  - |
+    fn local_only() {
+        let _tmp: serde_json::Value = serde_json::json!({});
+    }
+invalid:
+  - |
+    fn bad_param(input: serde_json::Value) {}
+  - |
+    fn bad_wrapped_param(input: Option<&serde_json::Value>) {}
+  - |
+    fn bad_return() -> Result<serde_json::Value, String> {
+        Ok(serde_json::Value::Null)
+    }
+  - |
+    trait Handler {
+        fn decode(&self) -> serde_json::Value;
+    }

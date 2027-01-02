@@ -415,6 +415,96 @@ fn write_deny_covers_earlier_homes_with_only_webhooks_or_cron() {
     assert!(protected.removed_by(&cron_home.join("cron")).is_some());
 }
 
+#[cfg(unix)]
+#[test]
+fn linked_job_records_stay_protected_during_output_cleanup() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let cron = root.join("cron");
+    let records = root.join("records");
+    std::fs::create_dir(&cron).unwrap();
+    std::fs::create_dir(&records).unwrap();
+    let job = records.join("daily");
+    let alias = root.join("copy");
+    let missing = records.join("pending");
+    std::fs::write(&job, "{}").unwrap();
+    std::fs::hard_link(&job, &alias).unwrap();
+    symlink("daily", records.join("latest")).unwrap();
+    symlink("../records/latest", cron.join("daily.json")).unwrap();
+    symlink(&missing, cron.join("pending.json")).unwrap();
+
+    let denied = |path: &Path| {
+        is_write_denied_with_roots_allowing_cron_output(path, None, Some(root), Some(root))
+    };
+    for path in [&job, &alias, &missing] {
+        assert!(denied(path), "{}", path.display());
+        assert!(is_write_denied_with_roots(path, None, Some(root)));
+    }
+    let protected = ProtectedPaths::with_roots(None, Some(root));
+    assert!(protected.removed_by(&records).is_some());
+    assert!(protected.contains(&missing));
+    assert!(!protected.contains(&missing.join("other")));
+    assert!(!ProtectedPaths::with_roots_for_read(None, Some(root)).contains(&job));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_cron_folder_keeps_the_record_name_and_its_target() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let jobs = root.join("jobs");
+    std::fs::create_dir(&jobs).unwrap();
+    symlink(&jobs, root.join("cron")).unwrap();
+    let record = root.join("cron/daily.json");
+    let target = root.join("daily");
+    symlink(&target, &record).unwrap();
+
+    let scope = StoreScope::AllowCronOutputUnder(&root);
+    let paths = credential_stores(None, Some(&root), None, scope).unwrap();
+    assert!(paths.contains(&(record, true)));
+    assert!(paths.contains(&(target, true)));
+}
+
+#[cfg(unix)]
+#[test]
+fn only_links_to_job_records_extend_the_cron_guard() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let cron = root.join("cron");
+    std::fs::create_dir(&cron).unwrap();
+    let ordinary = cron.join("regular.json");
+    std::fs::write(&ordinary, "{}").unwrap();
+    let mut allowed = vec![ordinary];
+    for name in ["Suggestions.json", "notes.txt", "output"] {
+        let target = root.join(name);
+        symlink(&target, cron.join(name)).unwrap();
+        allowed.push(target);
+    }
+    for path in allowed {
+        assert!(!is_write_denied_with_roots_allowing_cron_output(
+            &path, None, Some(root), Some(root),
+        ));
+    }
+}
+
+#[test]
+fn an_unreadable_cron_store_blocks_writes_but_not_reads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let file = root.join("notes");
+    assert!(!is_write_denied_with_roots(&file, None, Some(root)));
+    std::fs::write(root.join("cron"), "not a directory").unwrap();
+    assert!(is_write_denied_with_roots(&file, None, Some(root)));
+    assert!(ProtectedPaths::with_roots(None, Some(root)).contains(&file));
+    assert!(!ProtectedPaths::with_roots_for_read(None, Some(root)).contains(&file));
+}
+
 #[test]
 fn cron_output_allow_omits_only_named_homes_cron_prefix() {
     let tmp = tempfile::tempdir().expect("tempdir");

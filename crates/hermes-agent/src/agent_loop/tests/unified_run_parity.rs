@@ -433,6 +433,124 @@ async fn streaming_unmutes_on_max_turns_exit_after_housekeeping_mute() {
     );
 }
 
+#[tokio::test]
+async fn a_turn_goes_on_after_a_cut_off_call_is_refused() {
+    let reply = |text: Option<&str>, name: &str, arguments: &str, finish: &str| {
+        let mut message = Message::assistant(text.unwrap_or_default());
+        message.content = text.map(str::to_string);
+        message.tool_calls = Some(vec![fixture_call(name, arguments)]);
+        LlmResponse {
+            message,
+            usage: None,
+            model: "gpt-5.5".into(),
+            finish_reason: Some(finish.into()),
+        }
+    };
+    // The first reply mutes the stream, as only housekeeping follows its text. A call that was cut
+    // before its name leaves no message to answer.
+    for (streaming, name) in [(true, "terminal"), (false, "terminal"), (false, "")] {
+        let mut registry = ToolRegistry::new();
+        for tool in ["todo", "terminal"] {
+            registry.register(
+                tool,
+                ToolSchema::new(tool, "fixture", JsonSchema::new("object")),
+                Arc::new(|_| Ok("saved".into())),
+            );
+        }
+        let provider = Arc::new(ScriptedDualProvider::new(vec![
+            reply(Some("Saved."), "todo", "{}", "tool_calls"),
+            reply(None, name, "{\"command\":\"ls", "length"),
+            text_response("All done", 5, 5),
+        ]));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let config = AgentConfig {
+            hermes_home: Some(tmp.path().to_string_lossy().to_string()),
+            isolated: true,
+            truncated_tool_call_max_retries: 0,
+            ..AgentConfig::default()
+        };
+        let agent = AgentLoop::new(config, Arc::new(registry), provider);
+        let messages = vec![Message::user("save it, then look")];
+        let shown = Arc::new(Mutex::new(String::new()));
+        let result = if streaming {
+            let shown = shown.clone();
+            let on_chunk = move |chunk: StreamChunk| {
+                let text = chunk.delta.and_then(|delta| delta.content);
+                shown.lock().unwrap().push_str(&text.unwrap_or_default());
+            };
+            agent
+                .run_stream(messages, None, Some(Box::new(on_chunk)))
+                .await
+        } else {
+            agent.run(messages, None).await
+        }
+        .expect("the turn goes on");
+        let last = result.messages.last().unwrap();
+        assert_eq!(last.content.as_deref(), Some("All done"), "{name:?}");
+        let shown = shown.lock().unwrap();
+        assert_eq!(shown.contains("All done"), streaming, "{shown:?}");
+    }
+}
+
+fn fixture_call(name: &str, arguments: &str) -> ToolCall {
+    ToolCall {
+        id: format!("call-{name}"),
+        function: hermes_core::FunctionCall {
+            name: name.into(),
+            arguments: arguments.into(),
+        },
+        extra_content: None,
+    }
+}
+
+#[tokio::test]
+async fn a_blank_call_before_the_last_is_stored_as_one_that_takes_nothing() {
+    let calls = vec![fixture_call("todo", ""), fixture_call("no_such_tool", "{}")];
+    let provider = Arc::new(ScriptedDualProvider::new(vec![
+        LlmResponse {
+            message: Message::assistant_with_tool_calls(None, calls),
+            usage: None,
+            model: "gpt-5.5".into(),
+            finish_reason: Some("length".into()),
+        },
+        text_response("All done", 5, 5),
+    ]));
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config = AgentConfig {
+        hermes_home: Some(tmp.path().to_string_lossy().to_string()),
+        isolated: true,
+        truncated_tool_call_max_retries: 0,
+        ..AgentConfig::default()
+    };
+    let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider);
+    let messages = vec![Message::user("save it")];
+    let result = agent
+        .run_stream(messages, None, Some(Box::new(|_| {})))
+        .await
+        .expect("the turn goes on");
+    let stored: Vec<_> = (result.messages.iter())
+        .flat_map(|message| message.tool_calls.iter().flatten())
+        .map(|call| call.function.arguments.as_str())
+        .collect();
+    assert_eq!(stored, ["{}", "{}"]);
+}
+
+#[test]
+fn a_capped_reply_keeps_its_text_and_no_call() {
+    let call = fixture_call("todo", "{}");
+    let mut reply = Message::assistant_with_tool_calls(Some("Half done".into()), vec![call]);
+    // These are sent back as they are.
+    reply.anthropic_content_blocks = Some(vec![
+        serde_json::json!({"type": "tool_use", "id": "call-todo", "name": "todo", "input": {}}),
+    ]);
+    let mut ctx = ContextManager::new(1_000);
+    AgentLoop::keep_capped_reply(&mut ctx, &reply);
+    let kept = ctx.get_messages().last().unwrap();
+    assert_eq!(kept.content.as_deref(), Some("Half done"));
+    assert!(kept.tool_calls.is_none());
+    assert!(kept.anthropic_content_blocks.is_none());
+}
+
 enum Step {
     Reply(Box<LlmResponse>),
     Fail(&'static str),
@@ -640,6 +758,118 @@ fn checked_requests(provider: &ScriptedDualProvider) -> usize {
         assert_ne!(rows.last().expect("rows").0, MessageRole::Assistant);
     }
     requests.len()
+}
+
+const DESKTOP_MARKERS: &str = "\n\n[Image attached at: /tmp/photos/upload_a.png]\n\
+    [Image attached at: C:\\Pictures here\\upload_b.png]";
+
+fn desktop_image_prompt(words: &str) -> String {
+    let text = format!("{words}{DESKTOP_MARKERS}");
+    let image = serde_json::json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}});
+    let parts = serde_json::json!([{"type": "text", "text": text}, image, image]);
+    format!("__hermes_acp_parts_json__:{parts}")
+}
+
+#[tokio::test]
+async fn desktop_image_intent_sends_one_request_with_both_images() {
+    let prompt = desktop_image_prompt("U2 what is this");
+    let answer = "It is a lighthouse.";
+    let provider = Arc::new(ScriptedDualProvider::new(vec![
+        text_response(answer, 10, 5);
+        3
+    ]));
+    let (agent, _tmp) = make_agent(provider.clone(), true);
+    let run = agent.run_stream(vec![Message::user(&prompt)], None, Some(Box::new(|_| {})));
+    let result = AgentLoop::with_staged_image_markers(DESKTOP_MARKERS.into(), run)
+        .await
+        .expect("image turn");
+    let requests = provider.requests.lock().expect("recorded requests");
+    assert_eq!(requests.len(), 1, "Staged paths must not cause retries");
+    assert_eq!(
+        conversation(&requests[0]),
+        [(MessageRole::User, prompt.as_str())]
+    );
+    assert_eq!(
+        conversation(&result.messages),
+        [
+            (MessageRole::User, prompt.as_str()),
+            (MessageRole::Assistant, answer),
+        ]
+    );
+}
+
+#[test]
+fn desktop_image_intent_still_checks_the_requested_file() {
+    let messages = [Message::user(desktop_image_prompt("Check src/main.rs"))];
+    STAGED_IMAGE_MARKERS.sync_scope(DESKTOP_MARKERS.into(), || {
+        assert!(
+            finalizer_task_focus_requires_retry(&messages, "It is a lighthouse.", 0),
+            "The answer ignored the requested file"
+        );
+        assert!(
+            !finalizer_task_focus_requires_retry(&messages, "I checked src/main.rs.", 0),
+            "The answer named the requested file"
+        );
+    });
+}
+
+#[test]
+fn desktop_image_intent_preserves_user_text_and_memory() {
+    let words = "Please check\n\n[Image attached at: src/main.rs]\n写真";
+    let plain = [Message::user(words)];
+    assert_eq!(latest_user_content(&plain).as_deref(), Some(words));
+    let messages = [Message::user(desktop_image_prompt(words))];
+    STAGED_IMAGE_MARKERS.sync_scope(DESKTOP_MARKERS.into(), || {
+        assert_eq!(latest_user_content(&messages).as_deref(), Some(words));
+        assert_eq!(
+            extract_last_user_assistant(&messages).0,
+            format!("{words}{DESKTOP_MARKERS}")
+        );
+    });
+}
+
+#[test]
+fn desktop_image_intent_keeps_typed_upload_names() {
+    let words = "Please check this file\n\n[Image attached at: src/upload_notes.rs]";
+    let parts = serde_json::json!([
+        {"type": "text", "text": words},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}
+    ]);
+    let messages = [Message::user(format!("__hermes_acp_parts_json__:{parts}"))];
+    assert_eq!(latest_user_content(&messages).as_deref(), Some(words));
+    STAGED_IMAGE_MARKERS.sync_scope(DESKTOP_MARKERS.into(), || {
+        assert_eq!(latest_user_content(&messages).as_deref(), Some(words));
+    });
+    assert!(finalizer_task_focus_requires_retry(
+        &messages,
+        "It is a lighthouse.",
+        0
+    ));
+}
+
+#[test]
+fn desktop_image_intent_leaves_other_multipart_prompts_alone() {
+    let words = "What is this?\n\n[Image attached at: src/main.rs]";
+    let staged = "What is this?\n\n[Image attached at: /tmp/upload_a.png]";
+    let image = serde_json::json!({"type": "image_url", "image_url": {"url": "data:,"}});
+    for (text, tail) in [
+        (words, vec![image.clone()]),
+        (staged, vec![]),
+        (staged, vec![image.clone(), image.clone()]),
+        (staged, vec![serde_json::json!({"type": "audio"})]),
+        (
+            "words\n\n[Image attached at: /tmp/upload_a.png]\nmore",
+            vec![image],
+        ),
+    ] {
+        let mut parts = vec![serde_json::json!({"type":"text", "text":text})];
+        parts.extend(tail);
+        let prompt = format!("__hermes_acp_parts_json__:{}", Value::Array(parts));
+        assert_eq!(
+            latest_user_content(&[Message::user(prompt)]).as_deref(),
+            Some(text)
+        );
+    }
 }
 
 #[tokio::test]

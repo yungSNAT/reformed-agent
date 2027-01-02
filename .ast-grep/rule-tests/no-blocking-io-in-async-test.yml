@@ -1,0 +1,109 @@
+id: no-blocking-io-in-async
+valid:
+  - |
+    fn sync_reader(p: &std::path::Path) -> bool {
+        let _ = std::fs::read(p);
+        let _ = std::net::TcpListener::bind("127.0.0.1:0");
+        let _ = std::process::Command::new("echo");
+        let _ = std::thread::sleep(std::time::Duration::from_millis(1));
+        p.exists() && p.is_dir() && p.is_file()
+    }
+  - |
+    async fn async_ok(p: &std::path::Path) {
+        let _ = tokio::fs::read(p).await;
+        let _ = tokio::fs::try_exists(p).await;
+        let _ = tokio::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).await;
+        let info = tokio::fs::metadata(p).await.unwrap();
+        let _ = info.is_file();
+        let _ = info.is_dir();
+        let _ = info.file_type().is_file();
+        let _ = tokio::fs::metadata(p).await.unwrap().is_dir();
+        let _ = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+        let _ = tokio::process::Command::new("echo");
+    }
+  - |
+    async fn async_spawn_blocking(p: std::path::PathBuf) {
+        let _ = tokio::task::spawn_blocking(move || std::fs::read(&p)).await;
+        let _ = tokio::task::block_in_place(|| std::fs::read(&p));
+        let _ = std::thread::spawn(move || std::fs::read(&p));
+    }
+  - |
+    async fn nested_sync_helper() {
+        fn helper(p: &std::path::Path) -> bool {
+            p.exists()
+        }
+        let _ = helper(std::path::Path::new("."));
+    }
+invalid:
+  - |
+    async fn bad_fs(p: &std::path::Path) {
+        let _ = std::fs::read(p);
+    }
+  - |
+    async fn bad_rooted_fs(p: &std::path::Path) {
+        let _ = ::std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600));
+    }
+  - |
+    async fn bad_unix_symlink(a: &std::path::Path, b: &std::path::Path) {
+        let _ = std::os::unix::fs::symlink(a, b);
+    }
+  - |
+    async fn bad_windows_symlink(a: &std::path::Path, b: &std::path::Path) {
+        let _ = std::os::windows::fs::symlink_file(a, b);
+    }
+  - |
+    async fn bad_unix_net(p: &std::path::Path) {
+        let _ = std::os::unix::net::UnixStream::connect(p);
+    }
+  - |
+    async fn bad_exists(p: &std::path::Path) -> bool {
+        p.exists()
+    }
+  - |
+    async fn bad_ufcs_exists(p: &std::path::Path) -> bool {
+        std::path::Path::exists(p)
+    }
+  - |
+    async fn bad_is_dir(dir: &std::path::Path) -> bool {
+        dir.join("sub").is_dir()
+    }
+  - |
+    async fn bad_is_file(p: &std::path::Path) -> bool {
+        std::path::Path::is_file(p)
+    }
+  - |
+    async fn bad_path_new_is_file(s: &str) -> bool {
+        std::path::Path::new(s).is_file()
+    }
+  - |
+    async fn bad_iterator_closure(paths: &[std::path::PathBuf]) -> bool {
+        paths.iter().any(|p| p.exists())
+    }
+  - |
+    async fn bad_async_inside_spawn_blocking(p: std::path::PathBuf) {
+        let _ = tokio::task::spawn_blocking(move || async move { p.exists() }).await;
+    }
+  - |
+    async fn bad_tcp() {
+        let _ = std::net::TcpListener::bind("127.0.0.1:0");
+    }
+  - |
+    async fn bad_tcp_stream() {
+        let _ = std::net::TcpStream::connect("127.0.0.1:80");
+    }
+  - |
+    async fn bad_udp() {
+        let _ = std::net::UdpSocket::bind("127.0.0.1:0");
+    }
+  - |
+    async fn bad_cmd() {
+        let _ = std::process::Command::new("echo");
+    }
+  - |
+    async fn bad_sleep() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+  - |
+    fn bad_async_block(p: std::path::PathBuf) {
+        let _fut = async move { p.exists() };
+    }

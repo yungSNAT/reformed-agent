@@ -127,6 +127,19 @@ fn supervising_gateway(
         .then_some((name, status))
 }
 
+fn supervised_start_line(
+    was_parked: bool,
+    name: &str,
+    host: &str,
+    desc: impl std::fmt::Display,
+) -> String {
+    if was_parked {
+        format!("Gateway start: unparked '{name}'; {host} starts its gateway.")
+    } else {
+        format!("Gateway start: '{name}' is served by {host}: {desc}.")
+    }
+}
+
 /// `reformed --profile <name> gateway stop|start|restart|status` for a profile the default
 /// profile's gateway supervises: it acts on that profile's child alone, through its home's
 /// markers. Any other case is `None`, and the command runs as it always has.
@@ -168,9 +181,8 @@ fn supervised_profile_action(
         "stop" => park(home).and_then(|()| {
             writeln!(out, "Gateway stop: parked '{name}'; {host} stops its gateway. `reformed --profile {name} gateway start` serves it again.")
         }),
-        "start" => unpark(home).and_then(|was_parked| match was_parked {
-            true => writeln!(out, "Gateway start: unparked '{name}'; {host} starts its gateway."),
-            false => writeln!(out, "Gateway start: '{name}' is served by {host}: {}.", state.describe()),
+        "start" => unpark(home).and_then(|was_parked| {
+            writeln!(out, "{}", supervised_start_line(was_parked, &name, &host, state.describe()))
         }),
         "restart" if *state == ChildState::Parked => writeln!(out, "Gateway restart: '{name}' is parked; `reformed --profile {name} gateway start` serves it again."),
         "restart" => request_restart(home).and_then(|()| {

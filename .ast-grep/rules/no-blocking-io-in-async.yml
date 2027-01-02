@@ -1,0 +1,76 @@
+id: no-blocking-io-in-async
+language: Rust
+severity: error
+message: >-
+  Use tokio::fs / tokio::net / tokio::process or tokio::task::spawn_blocking;
+  prevents Sonar rust:S7493.
+files:
+  - crates/*/src/**/*.rs
+  - desktop/src/**/*.rs
+ignores:
+  - "**/*_coverage_gen.rs"
+rule:
+  all:
+    - any:
+        - kind: call_expression
+          all:
+            - has:
+                field: function
+                kind: scoped_identifier
+                regex: '^(::)?std::(fs::|os::(unix|windows)::fs::|os::unix::net::|net::(TcpListener|TcpStream|UdpSocket)::|process::Command::|path::Path::(exists|is_dir|is_file)$|thread::sleep$)'
+            - not:
+                has:
+                  field: function
+                  kind: scoped_identifier
+                  regex: '^(::)?std::fs::Permissions::'
+        - kind: call_expression
+          all:
+            - has:
+                field: function
+                kind: field_expression
+                has:
+                  field: field
+                  kind: field_identifier
+                  regex: ^exists$
+            - has:
+                field: arguments
+                regex: ^\(\s*\)$
+        - kind: call_expression
+          all:
+            - has:
+                field: function
+                kind: field_expression
+                all:
+                  - has:
+                      field: field
+                      kind: field_identifier
+                      regex: ^(is_dir|is_file)$
+                  - has:
+                      field: value
+                      regex: '(^|::)(Path::new|PathBuf::from)\s*\(|\.(join|parent|as_path|to_path_buf|path|with_extension|with_file_name)\s*\('
+            - has:
+                field: arguments
+                regex: ^\(\s*\)$
+    - inside:
+        any:
+          - kind: function_item
+            has:
+              kind: function_modifiers
+              regex: \basync\b
+          - kind: async_block
+        stopBy:
+          kind: function_item
+    - not:
+        inside:
+          kind: closure_expression
+          stopBy:
+            any:
+              - kind: function_item
+              - kind: async_block
+          inside:
+            kind: arguments
+            inside:
+              kind: call_expression
+              has:
+                field: function
+                regex: '(^|::|\.)(spawn_blocking|block_in_place)$|(^|::)thread::spawn$|\bBuilder::new\b'

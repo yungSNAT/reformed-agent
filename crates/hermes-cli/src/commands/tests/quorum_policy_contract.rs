@@ -85,6 +85,25 @@ async fn quorum_and_claim_commands_persist_policy_without_dispatching_a_turn() {
 }
 
 #[tokio::test]
+async fn quorum_models_save_the_explicit_openai_choices() {
+    if !crate::isolated_test_profile::enter(
+        "commands::tests::quorum_models_save_the_explicit_openai_choices",
+    ) {
+        return;
+    }
+    let mut app = build_test_app_with_stream(&hermes_config::hermes_home()).await;
+    app.current_model = "openai:gpt-5.5".into();
+    handle_quorum_command(
+        &mut app,
+        &["models", "gpt-4o-mini,openai:gpt-4.1,gpt-4o-mini"],
+    )
+    .await
+    .expect("save voter list");
+    let policy = load_quorum_policy().expect("read voter list");
+    assert_eq!(policy.models, ["openai:gpt-4o-mini", "openai:gpt-4.1"]);
+}
+
+#[tokio::test]
 async fn quorum_models_resolve_and_persist_offline_catalogue_choices() {
     if !crate::isolated_test_profile::enter(
         "commands::tests::quorum_models_resolve_and_persist_offline_catalogue_choices",

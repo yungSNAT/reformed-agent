@@ -146,6 +146,24 @@ fn v1_tool_names_resolve_exactly_before_fuzzy_repair() {
 }
 
 #[test]
+fn a_tool_name_that_matches_several_tools_is_not_repaired() {
+    let mut registry = ToolRegistry::new();
+    for name in ["read_file", "write_file"] {
+        registry.register(
+            name,
+            ToolSchema::new(name, "fixture", JsonSchema::new("object")),
+            Arc::new(|_| panic!("resolving a name must not run the tool")),
+        );
+    }
+    let mut config = AgentConfig::default();
+    let _home = isolate_route_learning_home(&mut config);
+    let agent = AgentLoop::new(config, Arc::new(registry), Arc::new(DummyProvider));
+
+    assert_repaired_to(&agent, "file", "file", false);
+    assert_repaired_to(&agent, "read_file_now", "read_file", true);
+}
+
+#[test]
 fn test_agent_config_default() {
     let config = AgentConfig::default();
     assert_eq!(config.max_turns, 250);
@@ -1352,8 +1370,8 @@ fn compressing_runs_keep_the_prefill_and_the_persisted_user_message() {
 
 #[test]
 fn runs_store_only_the_tool_calls_they_answer() {
-    // The model repeats a call. The run executes it once, so the stored
-    // assistant message, and its replayed Anthropic blocks, keep one call.
+    // The model repeats a call with a new ID. Both calls are legitimate,
+    // so the stored assistant message and replayed Anthropic blocks keep both.
     fn repeated_call(id: &str) -> hermes_core::ToolCall {
         hermes_core::ToolCall {
             id: id.to_string(),
@@ -1388,10 +1406,15 @@ fn runs_store_only_the_tool_calls_they_answer() {
             } else {
                 let mut message = Message::assistant_with_tool_calls(
                     None,
-                    vec![repeated_call("call_a"), repeated_call("call_b")],
+                    vec![
+                        repeated_call("call_a"),
+                        repeated_call("call_a"),
+                        repeated_call("call_b"),
+                    ],
                 );
                 message.anthropic_content_blocks = Some(vec![
                     serde_json::json!({"type": "thinking", "thinking": "echo", "signature": "sig"}),
+                    serde_json::json!({"type": "tool_use", "id": "call_a", "name": "echo", "input": {}}),
                     serde_json::json!({"type": "tool_use", "id": "call_a", "name": "echo", "input": {}}),
                     serde_json::json!({"type": "tool_use", "id": "call_b", "name": "echo", "input": {}}),
                 ]);
@@ -1421,8 +1444,10 @@ fn runs_store_only_the_tool_calls_they_answer() {
                 vec![
                     stream_chunk_tool_name(0, "call_a", "echo"),
                     stream_chunk_tool_args(0, "{}"),
-                    stream_chunk_tool_name(1, "call_b", "echo"),
+                    stream_chunk_tool_name(1, "call_a", "echo"),
                     stream_chunk_tool_args(1, "{}"),
+                    stream_chunk_tool_name(2, "call_b", "echo"),
+                    stream_chunk_tool_args(2, "{}"),
                     stream_chunk_finish("tool_calls"),
                 ]
             };
@@ -1488,7 +1513,7 @@ fn runs_store_only_the_tool_calls_they_answer() {
         .filter(|block| block["type"] == "tool_use")
         .filter_map(|block| block["id"].as_str())
         .collect();
-    assert_eq!(replayed, ["call_a"]);
+    assert_eq!(replayed, ["call_a", "call_b"]);
 }
 
 #[tokio::test]

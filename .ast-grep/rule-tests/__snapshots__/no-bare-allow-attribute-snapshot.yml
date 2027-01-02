@@ -1,0 +1,30 @@
+id: no-bare-allow-attribute
+snapshots:
+  "#![allow(clippy::too_many_arguments)]\n":
+    labels:
+    - source: "#![allow(clippy::too_many_arguments)]"
+      style: primary
+      start: 0
+      end: 37
+    - source: allow
+      style: secondary
+      start: 3
+      end: 8
+    - source: allow(clippy::too_many_arguments)
+      style: secondary
+      start: 3
+      end: 36
+  "#[allow(dead_code)]\nfn legacy() {}\n":
+    labels:
+    - source: "#[allow(dead_code)]"
+      style: primary
+      start: 0
+      end: 19
+    - source: allow
+      style: secondary
+      start: 2
+      end: 7
+    - source: allow(dead_code)
+      style: secondary
+      start: 2
+      end: 18

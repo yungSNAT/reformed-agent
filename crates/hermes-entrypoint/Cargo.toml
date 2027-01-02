@@ -10,3 +10,6 @@ publish = false
 [[bin]]
 name = "hermes-entrypoint"
 path = "src/main.rs"
+
+[lints]
+workspace = true

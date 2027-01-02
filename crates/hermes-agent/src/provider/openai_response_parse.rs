@@ -32,10 +32,8 @@ fn non_blank_tool_id(value: Option<&Value>) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-fn extract_tool_call_id(tc: &Value) -> Option<String> {
-    non_blank_tool_id(tc.get("id"))
-        .or_else(|| non_blank_tool_id(tc.get("call_id")))
-        .map(str::to_string)
+fn extract_tool_call_id(tc: &Value) -> Option<&str> {
+    non_blank_tool_id(tc.get("id")).or_else(|| non_blank_tool_id(tc.get("call_id")))
 }
 
 fn deterministic_fallback_tool_call_id(index: usize, name: &str, arguments: &str) -> String {
@@ -47,28 +45,33 @@ fn deterministic_fallback_tool_call_id(index: usize, name: &str, arguments: &str
     hasher.update([0]);
     hasher.update(arguments.as_bytes());
     let digest = hasher.finalize();
-    let mut hex = String::with_capacity(16);
+    const PREFIX: &str = "call_";
+    const FALLBACK_ID_LEN: usize = 21;
+    let mut id = String::with_capacity(FALLBACK_ID_LEN);
+    id.push_str(PREFIX);
     for byte in &digest[..8] {
-        let _ = std::fmt::Write::write_fmt(&mut hex, format_args!("{byte:02x}"));
+        let _ = std::fmt::Write::write_fmt(&mut id, format_args!("{byte:02x}"));
     }
-    format!("call_{hex}")
+    id
 }
 
 fn allocate_unique_tool_call_id(
-    seen: &mut std::collections::HashSet<String>,
+    next_suffix: &mut std::collections::HashMap<Box<str>, usize>,
     base: String,
 ) -> String {
-    if seen.insert(base.clone()) {
-        return base;
-    }
-    let mut suffix = 2usize;
-    loop {
+    // A later provider ID can occupy the next suffix of an earlier call.
+    let id = loop {
+        let Some(suffix) = next_suffix.get_mut(base.as_str()) else {
+            break base;
+        };
         let candidate = format!("{base}_d{suffix}");
-        if seen.insert(candidate.clone()) {
-            return candidate;
+        *suffix += 1;
+        if !next_suffix.contains_key(candidate.as_str()) {
+            break candidate;
         }
-        suffix += 1;
-    }
+    };
+    next_suffix.insert(id.as_str().into(), 2);
+    id
 }
 
 fn parse_sse_tool_calls(delta_obj: Option<&Value>) -> Option<Vec<ToolCallDelta>> {
@@ -77,7 +80,7 @@ fn parse_sse_tool_calls(delta_obj: Option<&Value>) -> Option<Vec<ToolCallDelta>>
         .iter()
         .filter_map(|tc| {
             let index = tc.get("index").and_then(|i| i.as_u64())? as u32;
-            let id = extract_tool_call_id(tc);
+            let id = extract_tool_call_id(tc).map(str::to_owned);
             let function = tc.get("function").map(|f| FunctionCallDelta {
                 name: f.get("name").and_then(|n| n.as_str()).map(str::to_string),
                 arguments: f
@@ -157,29 +160,130 @@ fn parse_sse_chunk(json: &Value) -> Option<StreamChunk> {
 // Response parsing helpers
 // ---------------------------------------------------------------------------
 
-fn parse_openai_tool_calls(message_obj: &Value) -> Option<Vec<hermes_core::ToolCall>> {
+pub(crate) struct ToolCallIdSettler {
+    received: std::collections::HashSet<(String, String, String)>,
+    assigned: std::collections::HashMap<Box<str>, usize>,
+    named_index: usize,
+}
+
+impl ToolCallIdSettler {
+    pub(crate) fn new() -> Self {
+        Self {
+            received: std::collections::HashSet::new(),
+            assigned: std::collections::HashMap::new(),
+            named_index: 0,
+        }
+    }
+
+    pub(crate) fn settle(&mut self, raw_id: &str, name: &str, arguments: &str) -> Option<String> {
+        if name.trim().is_empty() {
+            return None;
+        }
+        let index = self.named_index;
+        self.named_index += 1;
+        let trimmed = raw_id.trim();
+        let base = if trimmed.is_empty() {
+            deterministic_fallback_tool_call_id(index, name, arguments)
+        } else {
+            let key = (trimmed.to_owned(), name.to_owned(), arguments.to_owned());
+            if !self.received.insert(key) {
+                return None;
+            }
+            trimmed.to_owned()
+        };
+        Some(allocate_unique_tool_call_id(&mut self.assigned, base))
+    }
+}
+
+fn has_settled_tool_call_ids(calls: &[hermes_core::ToolCall]) -> bool {
+    let valid = |tc: &hermes_core::ToolCall| {
+        !tc.function.name.trim().is_empty() && !tc.id.is_empty() && tc.id.trim() == tc.id
+    };
+    match calls {
+        [] => true,
+        [call] => valid(call),
+        [a, b] => valid(a) && valid(b) && a.id != b.id,
+        _ => {
+            let mut seen = std::collections::HashSet::with_capacity(calls.len());
+            calls
+                .iter()
+                .all(|tc| valid(tc) && seen.insert(tc.id.as_str()))
+        }
+    }
+}
+
+pub(crate) fn settle_tool_call_ids(calls: &mut Vec<hermes_core::ToolCall>) {
+    if has_settled_tool_call_ids(calls) {
+        return;
+    }
+    // Compare the original requests before suffixing reused IDs.
+    let mut settler = ToolCallIdSettler::new();
+    calls.retain_mut(|tc| {
+        let Some(id) = settler.settle(&tc.id, &tc.function.name, &tc.function.arguments) else {
+            return false;
+        };
+        tc.id = id;
+        true
+    });
+}
+
+pub(crate) fn sync_anthropic_tool_use_blocks(
+    blocks: &mut Vec<Value>,
+    calls: &[hermes_core::ToolCall],
+) {
+    let mut settler = ToolCallIdSettler::new();
+    blocks.retain_mut(|block| {
+        if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+            return true;
+        }
+        let raw_id = block.get("id").and_then(Value::as_str).unwrap_or("");
+        let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+        let arguments = block
+            .get("input")
+            .map_or_else(|| "{}".to_string(), Value::to_string);
+        let Some(settled_id) = settler.settle(raw_id, name, &arguments) else {
+            return false;
+        };
+        let Some(call) = calls.iter().find(|c| c.id == settled_id) else {
+            return false;
+        };
+        block["id"] = serde_json::json!(call.id);
+        block["name"] = serde_json::json!(call.function.name);
+        block["input"] = serde_json::from_str(&call.function.arguments)
+            .unwrap_or_else(|_| serde_json::json!({}));
+        true
+    });
+}
+
+/// `cut` says the reply may stop inside a call. Unfinished arguments then stay as they are: the
+/// repair would close them and the call would run without the rest. So does a blank last one.
+fn parse_openai_tool_calls(message_obj: &Value, cut: bool) -> Option<Vec<hermes_core::ToolCall>> {
     let arr = message_obj.get("tool_calls")?.as_array()?;
-    let mut seen = std::collections::HashSet::with_capacity(arr.len());
-    let calls = arr
+    let mut calls: Vec<hermes_core::ToolCall> = arr
         .iter()
         .enumerate()
-        .filter_map(|(idx, tc)| {
+        .filter_map(|(n, tc)| {
             let function = tc.get("function")?;
-            let name = function.get("name")?.as_str()?.to_string();
-            let (arguments, _) = arguments_value_to_string(function.get("arguments"));
-            let raw_id = extract_tool_call_id(tc)
-                .unwrap_or_else(|| deterministic_fallback_tool_call_id(idx, &name, &arguments));
-            let id = allocate_unique_tool_call_id(&mut seen, raw_id);
+            let name = function.get("name")?.as_str()?;
+            let arguments = function.get("arguments");
+            let last = n + 1 == arr.len();
+            let arguments = (arguments.and_then(Value::as_str))
+                .filter(|raw| cut && (arguments_end_early(raw) || last && raw.trim().is_empty()))
+                .map_or_else(|| arguments_value_to_string(arguments).0, str::to_owned);
+            let id = extract_tool_call_id(tc).unwrap_or("").to_owned();
             let extra_content = tc.get("extra_content").filter(|v| !v.is_null()).cloned();
-
             Some(hermes_core::ToolCall {
                 id,
-                function: hermes_core::FunctionCall { name, arguments },
+                function: hermes_core::FunctionCall {
+                    name: name.to_owned(),
+                    arguments,
+                },
                 extra_content,
             })
         })
         .collect();
-    Some(calls)
+    settle_tool_call_ids(&mut calls);
+    (!calls.is_empty()).then_some(calls)
 }
 
 fn parse_openai_usage(json: &Value) -> Option<UsageStats> {
@@ -205,7 +309,7 @@ fn parse_openai_message_role(role: &str) -> MessageRole {
     }
 }
 
-fn parse_openai_message(message_obj: &Value, joins: bool) -> Message {
+fn parse_openai_message(message_obj: &Value, joins: bool, cut: bool) -> Message {
     let content = message_obj
         .get("content")
         .and_then(|c| c.as_str())
@@ -229,7 +333,7 @@ fn parse_openai_message(message_obj: &Value, joins: bool) -> Message {
     Message {
         role: parse_openai_message_role(role),
         content: Some(content),
-        tool_calls: parse_openai_tool_calls(message_obj),
+        tool_calls: parse_openai_tool_calls(message_obj, cut),
         tool_call_id: None,
         name: None,
         reasoning_content,
@@ -270,7 +374,7 @@ fn parse_openai_response(json: &Value, joins: bool) -> Result<LlmResponse, Agent
         .to_string();
 
     Ok(LlmResponse {
-        message: parse_openai_message(message_obj, joins),
+        message: parse_openai_message(message_obj, joins, can_cut_a_call(finish_reason.as_deref())),
         usage: parse_openai_usage(json),
         model,
         finish_reason,
@@ -336,69 +440,5 @@ fn summarize_openai_response_shape(json: &Value) -> String {
 }
 
 #[cfg(test)]
-mod tool_call_id_settling_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn parse_openai_tool_calls_settles_missing_blank_call_id_and_duplicates() {
-        let msg = json!({
-            "tool_calls": [
-                {
-                    "function": {"name": "read_file", "arguments": "{\"path\":\"a.rs\"}"}
-                },
-                {
-                    "id": "   ",
-                    "call_id": "  resp_call_1  ",
-                    "function": {"name": "read_file", "arguments": "{\"path\":\"b.rs\"}"}
-                },
-                {
-                    "id": "call_0",
-                    "function": {"name": "terminal", "arguments": "{\"command\":\"ls\"}"}
-                },
-                {
-                    "id": "call_0",
-                    "function": {"name": "terminal", "arguments": "{\"command\":\"pwd\"}"}
-                },
-                {
-                    "id": "call_0_d2",
-                    "function": {"name": "terminal", "arguments": "{\"command\":\"id\"}"}
-                },
-                {
-                    "id": "call_0",
-                    "function": {"name": "terminal", "arguments": "{\"command\":\"whoami\"}"}
-                }
-            ]
-        });
-
-        let first = parse_openai_tool_calls(&msg).expect("tool_calls parsed");
-        let second = parse_openai_tool_calls(&msg).expect("deterministic replay");
-        assert_eq!(first.len(), 6);
-        assert!(first[0].id.starts_with("call_") && first[0].id.len() == 21);
-        assert_eq!(first[0].id, second[0].id, "fallback ID must be deterministic");
-        assert_eq!(first[1].id, "resp_call_1");
-        assert_eq!(first[2].id, "call_0");
-        assert_eq!(first[3].id, "call_0_d2");
-        assert_eq!(first[4].id, "call_0_d2_d2");
-        assert_eq!(first[5].id, "call_0_d3");
-    }
-
-    #[test]
-    fn parse_sse_tool_calls_falls_back_to_call_id_and_ignores_blank_ids() {
-        let delta = json!({
-            "tool_calls": [
-                {
-                    "index": 0,
-                    "id": "  ",
-                    "call_id": " call_sse_1 ",
-                    "function": {"name": "read_file"}
-                },
-                {"index": 1, "id": "   ", "function": {"arguments": "{}"}}
-            ]
-        });
-        let calls = parse_sse_tool_calls(Some(&delta)).expect("sse deltas");
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].id.as_deref(), Some("call_sse_1"));
-        assert_eq!(calls[1].id, None);
-    }
-}
+#[path = "tests/tool_call_id_settling.rs"]
+mod tool_call_id_settling_tests;

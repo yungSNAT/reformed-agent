@@ -14,11 +14,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Instant;
 
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use crossterm::{cursor, execute, terminal};
 use ratatui::backend::IntoCrossterm;
 use ratatui::style::{Modifier, Style};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::theme::RatatuiColors;
 
@@ -139,21 +140,19 @@ pub fn curses_checklist(
 /// Uses arrow keys (`↑↓` / `j``k`) and Enter to confirm. Esc cancels and
 /// returns `confirmed = false` while keeping the initial index.
 pub fn curses_select(title: &str, items: &[String], initial_index: usize) -> SelectResult {
-    if items.is_empty() {
-        return SelectResult {
-            index: 0,
-            confirmed: false,
-        };
-    }
+    select_one(title, items, initial_index, SelectMode::Plain)
+}
 
-    let clamped_initial = initial_index.min(items.len().saturating_sub(1));
-    if let Some(result) = atty_is_tty()
-        .then(|| curses_select_inner(title, items, clamped_initial, true).ok())
-        .flatten()
-    {
-        return result;
-    }
-    numbered_select_fallback(title, items, clamped_initial)
+/// Type to filter a list, then confirm the highlighted choice with Enter.
+/// Supply short names (same length as `items`) to keep fuzzy matches out of
+/// descriptions. Piped input uses the same numbered choices as `curses_select`.
+pub fn searchable_select(
+    title: &str,
+    items: &[String],
+    names: Option<&[&str]>,
+    initial_index: usize,
+) -> SelectResult {
+    select_one(title, items, initial_index, SelectMode::Searchable(names))
 }
 
 /// Run a single-select list inside an already-active TUI/raw-mode session.
@@ -161,23 +160,40 @@ pub fn curses_select(title: &str, items: &[String], initial_index: usize) -> Sel
 /// Unlike `curses_select`, this does not enter/leave alternate-screen or toggle
 /// raw mode. It only draws over the current terminal and restores cursor state.
 pub fn curses_select_embedded(title: &str, items: &[String], initial_index: usize) -> SelectResult {
+    select_one(title, items, initial_index, SelectMode::Embedded)
+}
+
+enum SelectMode<'a> {
+    Plain,
+    Searchable(Option<&'a [&'a str]>),
+    Embedded,
+}
+
+fn select_one(
+    title: &str,
+    items: &[String],
+    initial_index: usize,
+    mode: SelectMode<'_>,
+) -> SelectResult {
     if items.is_empty() {
         return SelectResult {
             index: 0,
             confirmed: false,
         };
     }
-    let clamped_initial = initial_index.min(items.len().saturating_sub(1));
+    let initial = initial_index.min(items.len().saturating_sub(1));
     if let Some(result) = atty_is_tty()
         .then(|| {
-            let _guard = EmbeddedPickerGuard::enter();
-            curses_select_inner(title, items, clamped_initial, false).ok()
+            let embedded = matches!(mode, SelectMode::Embedded);
+            let _guard = embedded.then(EmbeddedPickerGuard::enter);
+            let list = SelectList::new(items, initial, mode);
+            curses_select_inner(title, list, !embedded).ok()
         })
         .flatten()
     {
         return result;
     }
-    numbered_select_fallback(title, items, clamped_initial)
+    numbered_select_fallback(title, items, initial)
 }
 
 /// Check that the prompt has interactive input and output.
@@ -334,6 +350,13 @@ fn step_select_key(
     initial_index: usize,
 ) -> Option<SelectResult> {
     match code? {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            return Some(SelectResult {
+                index: initial_index,
+                confirmed: false,
+            });
+        }
+        _ if item_count == 0 => return None,
         KeyCode::Up | KeyCode::Char('k') => {
             *cursor_pos = if *cursor_pos == 0 {
                 item_count - 1
@@ -348,12 +371,6 @@ fn step_select_key(
             return Some(SelectResult {
                 index: *cursor_pos,
                 confirmed: true,
-            });
-        }
-        KeyCode::Esc | KeyCode::Char('q') => {
-            return Some(SelectResult {
-                index: initial_index,
-                confirmed: false,
             });
         }
         _ => {}
@@ -514,77 +531,247 @@ fn numbered_fallback(
     }
 }
 
-fn curses_select_inner(
-    title: &str,
-    items: &[String],
-    initial_index: usize,
-    manage_terminal: bool,
-) -> Result<SelectResult, io::Error> {
-    let mut cursor_pos = initial_index;
-    let mut scroll_offset: usize = 0;
-    let colors = skin_colors();
-    let mut stdout = io::stdout();
-    let mut usable_from = None;
+struct SelectList<'a> {
+    items: &'a [String],
+    initial: usize,
+    names: &'a [&'a str],
+    query: Option<String>,
+    rows: Vec<usize>,
+    cursor: usize,
+    offset: usize,
+}
 
-    if manage_terminal {
-        enable_raw_mode()?;
-        execute!(stdout, terminal::EnterAlternateScreen, cursor::Hide)?;
-    } else {
-        execute!(stdout, cursor::Hide)?;
+impl<'a> SelectList<'a> {
+    fn new(items: &'a [String], initial: usize, mode: SelectMode<'a>) -> Self {
+        Self {
+            items,
+            initial,
+            names: match mode {
+                SelectMode::Searchable(Some(names)) => names,
+                _ => &[],
+            },
+            query: (!matches!(mode, SelectMode::Plain)).then(String::new),
+            rows: (0..items.len()).collect(),
+            cursor: initial,
+            offset: 0,
+        }
     }
 
-    let result = loop {
-        let (cols, rows) = terminal::size().unwrap_or((80, 24));
-        let max_x = cols as usize;
-        let max_y = rows as usize;
-        let visible_rows = max_y.saturating_sub(5);
+    fn refilter_rows(
+        items: &[String],
+        names: &[&str],
+        query: &str,
+        initial: usize,
+    ) -> (Vec<usize>, usize) {
+        // A leading slash lets a search start with a navigation or quit key.
+        let needle = query.strip_prefix('/').unwrap_or(query);
+        let labels = items.iter().enumerate().map(|(i, item)| {
+            if let Some(&name) = names.get(i) {
+                (name, item.as_str())
+            } else {
+                (item.as_str(), "")
+            }
+        });
+        let rows = crate::tui::ranked_picker_indices(needle, labels);
+        let cursor = if needle.trim().is_empty() { initial } else { 0 };
+        (rows, cursor)
+    }
 
-        adjust_scroll(cursor_pos, &mut scroll_offset, visible_rows);
+    fn edit_query(&mut self, key: KeyCode) -> bool {
+        let Some(query) = &mut self.query else {
+            return false;
+        };
+        match key {
+            KeyCode::Char('j' | 'k' | 'q') if query.is_empty() => return false,
+            KeyCode::Char(ch) if !ch.is_control() => query.push(ch),
+            KeyCode::Backspace => {
+                let Some((start, _)) = query.grapheme_indices(true).next_back() else {
+                    return false;
+                };
+                query.truncate(start);
+            }
+            _ => return false,
+        }
+        (self.rows, self.cursor) = Self::refilter_rows(self.items, self.names, query, self.initial);
+        true
+    }
+
+    fn step(&mut self, key: KeyCode) -> Option<SelectResult> {
+        if self.edit_query(key) {
+            return None;
+        }
+        let mut result =
+            step_select_key(Some(key), self.rows.len(), &mut self.cursor, self.initial)?;
+        if result.confirmed {
+            result.index = *self.rows.get(result.index)?;
+        }
+        Some(result)
+    }
+
+    fn paste(&mut self, text: &str) {
+        let Some(query) = &mut self.query else {
+            return;
+        };
+        let before = query.len();
+        query.extend(text.chars().filter(|ch| !ch.is_control()));
+        if query.len() != before {
+            (self.rows, self.cursor) =
+                Self::refilter_rows(self.items, self.names, query, self.initial);
+        }
+    }
+
+    fn step_event(
+        &mut self,
+        event: Event,
+        usable_from: &mut Option<Instant>,
+    ) -> Option<SelectResult> {
+        match event {
+            Event::Paste(text) => {
+                self.paste(&text);
+                None
+            }
+            other => without_early_enter(pressed_key(other), usable_from)
+                .and_then(|code| self.step(code)),
+        }
+    }
+
+    fn draw_status_lines(
+        &self,
+        stdout: &mut impl Write,
+        colors: &RatatuiColors,
+        max_x: usize,
+    ) -> io::Result<bool> {
+        if let Some(query) = &self.query {
+            execute!(stdout, cursor::MoveTo(0, 2))?;
+            render_note(stdout, colors, &search_line(query, max_x))?;
+        }
+        execute!(stdout, cursor::MoveTo(0, 1))?;
+        let count = self.rows.len();
+        if count == 0 {
+            let hint = truncate_for_terminal("  No matches  Backspace edit  ESC cancel", max_x);
+            render_note(stdout, colors, &hint)?;
+            return Ok(false);
+        }
+        if self.query.is_some() && max_x < 60 {
+            let hint = truncate_for_terminal("  ↑↓ move  ENTER confirm  ESC cancel", max_x);
+            render_note(stdout, colors, &hint)?;
+        } else {
+            render_select_hint(stdout, colors, count)?;
+        }
+        Ok(true)
+    }
+
+    fn draw(
+        &mut self,
+        stdout: &mut impl Write,
+        colors: &RatatuiColors,
+        title: &str,
+        size: (u16, u16),
+    ) -> io::Result<()> {
+        let (max_x, max_y) = (size.0 as usize, size.1 as usize);
+        let visible_rows = max_y.saturating_sub(5);
+        let count = self.rows.len();
+        adjust_scroll(self.cursor, &mut self.offset, visible_rows);
 
         execute!(stdout, terminal::Clear(terminal::ClearType::All))?;
-
         let title_text = format!("✦ {title}");
-        render_header_line(&mut stdout, &colors, 0, &title_text, max_x)?;
-        execute!(stdout, cursor::MoveTo(0, 1))?;
-        render_select_hint(&mut stdout, &colors, items.len())?;
+        render_header_line(stdout, colors, 0, &title_text, max_x)?;
+        if !self.draw_status_lines(stdout, colors, max_x)? {
+            return Ok(());
+        }
 
-        let shown = (scroll_offset..items.len()).take(visible_rows);
-        let label = |i: usize| sanitize_display_text(&items[i]);
-        render_rows(&mut stdout, &colors, shown, cursor_pos, max_x, label)?;
+        let shown = (self.offset..count).take(visible_rows);
+        let label = |i: usize| sanitize_display_text(&self.items[self.rows[i]]);
+        render_rows(stdout, colors, shown, self.cursor, max_x, label)?;
 
         let footer = truncate_for_terminal(
             &format!(
                 "showing {}-{} of {}",
-                scroll_offset + 1,
-                (scroll_offset + visible_rows).min(items.len()),
-                items.len()
+                self.offset + 1,
+                (self.offset + visible_rows).min(count),
+                count
             ),
             max_x,
         );
         execute!(stdout, cursor::MoveTo(0, max_y.saturating_sub(1) as u16))?;
-        render_note(&mut stdout, &colors, &footer)?;
+        render_note(stdout, colors, &footer)
+    }
+}
 
+fn search_line(query: &str, width: usize) -> String {
+    use unicode_width::UnicodeWidthStr;
+
+    if query.is_empty() {
+        return truncate_for_terminal("Search: type to filter, / before j, k or q", width);
+    }
+    let prefix = if width < 10 { "" } else { "Search: " };
+    let mut available = width - prefix.len();
+    let mut start = query.len();
+    for (index, grapheme) in query.grapheme_indices(true).rev() {
+        let Some(rest) = available.checked_sub(grapheme.width()) else {
+            break;
+        };
+        available = rest;
+        start = index;
+    }
+    format!("{prefix}{}", &query[start..])
+}
+
+struct TerminalRestore {
+    manage_terminal: bool,
+}
+
+impl Drop for TerminalRestore {
+    fn drop(&mut self) {
+        let mut stdout = io::stdout();
+        if self.manage_terminal {
+            let _ = execute!(stdout, cursor::Show, terminal::LeaveAlternateScreen);
+            let _ = disable_raw_mode();
+        } else {
+            let _ = execute!(stdout, cursor::Show);
+        }
+    }
+}
+
+fn curses_select_inner(
+    title: &str,
+    mut list: SelectList<'_>,
+    manage_terminal: bool,
+) -> Result<SelectResult, io::Error> {
+    let colors = skin_colors();
+    let mut stdout = io::stdout();
+    let mut usable_from = None;
+
+    let _restore = if manage_terminal {
+        enable_raw_mode()?;
+        let guard = TerminalRestore {
+            manage_terminal: true,
+        };
+        execute!(stdout, terminal::EnterAlternateScreen, cursor::Hide)?;
+        guard
+    } else {
+        let guard = TerminalRestore {
+            manage_terminal: false,
+        };
+        execute!(stdout, cursor::Hide)?;
+        guard
+    };
+
+    let result = loop {
+        let size = terminal::size().unwrap_or((80, 24));
+        list.draw(&mut stdout, &colors, title, size)?;
         stdout.flush()?;
         if !manage_terminal {
             usable_from.get_or_insert_with(crate::tui::list_usable_from);
         }
 
-        if let Some(done) = step_select_key(
-            without_early_enter(event::read().ok().and_then(pressed_key), &mut usable_from),
-            items.len(),
-            &mut cursor_pos,
-            initial_index,
-        ) {
+        if let Some(done) = event::read()
+            .ok()
+            .and_then(|ev| list.step_event(ev, &mut usable_from))
+        {
             break done;
         }
     };
-
-    if manage_terminal {
-        execute!(stdout, cursor::Show, terminal::LeaveAlternateScreen)?;
-        disable_raw_mode()?;
-    } else {
-        execute!(stdout, cursor::Show)?;
-    }
 
     Ok(result)
 }
@@ -630,7 +817,17 @@ fn numbered_select_fallback(title: &str, items: &[String], initial_index: usize)
 /// key's release, which must not move the cursor a second time.
 fn pressed_key(event: Event) -> Option<KeyCode> {
     match event {
-        Event::Key(KeyEvent { code, kind, .. }) if kind != KeyEventKind::Release => Some(code),
+        Event::Key(KeyEvent {
+            kind: KeyEventKind::Release,
+            ..
+        }) => None,
+        Event::Key(key) => Some(match key.code {
+            KeyCode::Char('\u{3}') => KeyCode::Esc,
+            KeyCode::Char('c' | 'C') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Esc
+            }
+            code => code,
+        }),
         _ => None,
     }
 }

@@ -7,7 +7,6 @@
 //! query-mode policy should not compile terminal UI, platform adapters, cron
 //! wiring, or slash-command rendering.
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -23,7 +22,8 @@ use hermes_config::{normalize_service_tier, GatewayConfig, LlmProviderConfig};
 use hermes_core::{AgentError, AgentResult, LlmProvider, Message, MessageRole, ToolSchema};
 use hermes_intelligence::future_grade_problem_solving_guidance;
 use hermes_provider_runtime::{
-    active_llm_provider_config, normalize_runtime_provider_name, resolve_provider_and_model,
+    active_llm_provider_config, configured_model_fallback_chain, normalize_runtime_provider_name,
+    resolve_provider_and_model,
 };
 use serde_json::Value;
 
@@ -70,52 +70,8 @@ fn build_retry_config(config: &GatewayConfig) -> RetryConfig {
     if let Some(max_retries) = config.agent.api_max_retries {
         retry_cfg.max_retries = max_retries;
     }
-    let mut seen = HashSet::new();
-
-    let mut push_candidate = |candidate: &str, retry_cfg: &mut RetryConfig| {
-        let trimmed = candidate.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let identity = trimmed.to_ascii_lowercase();
-        if seen.insert(identity) {
-            retry_cfg.fallback_models.push(trimmed.to_string());
-        }
-    };
-
-    for model in &config.fallback_models {
-        push_candidate(model, &mut retry_cfg);
-    }
-    if let Some(model) = config.fallback_model.as_deref() {
-        push_candidate(model, &mut retry_cfg);
-    }
-
-    if !retry_cfg.fallback_models.is_empty() {
-        retry_cfg.fallback_model = retry_cfg.fallback_models.first().cloned();
-    }
-
-    if let Ok(raw) = std::env::var("HERMES_FALLBACK_MODELS") {
-        let parsed: Vec<String> = raw
-            .split(',')
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(ToString::to_string)
-            .collect();
-        if !parsed.is_empty() {
-            retry_cfg.fallback_models = parsed;
-            retry_cfg.fallback_model = retry_cfg.fallback_models.first().cloned();
-            return retry_cfg;
-        }
-    }
-
-    if let Ok(raw) = std::env::var("HERMES_FALLBACK_MODEL") {
-        let value = raw.trim();
-        if !value.is_empty() {
-            retry_cfg.fallback_model = Some(value.to_string());
-            retry_cfg.fallback_models = vec![value.to_string()];
-        }
-    }
-
+    retry_cfg.fallback_models = configured_model_fallback_chain(config);
+    retry_cfg.fallback_model = retry_cfg.fallback_models.first().cloned();
     retry_cfg
 }
 
@@ -141,7 +97,9 @@ fn configured_agent_max_tokens(provider_config: Option<&LlmProviderConfig>) -> O
 }
 
 pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
-    build_agent_config_with_reasoning(config, model, None)
+    let mut agent = build_agent_config_with_reasoning(config, model, None);
+    agent.platform = Some("cli".to_string());
+    agent
 }
 
 /// Builds an [`AgentConfig`] for `model`, optionally merging a validated per-turn
@@ -262,8 +220,8 @@ pub fn build_agent_config_with_reasoning(
             .map(str::to_string),
         skip_memory,
         skip_context_files,
+        // Leave platform unset (default None) so non-CLI callers do not inherit the CLI hint.
         coding_context: config.agent.coding_context.clone(),
-        platform: Some("cli".to_string()),
         enabled_skills: config.skills.enabled.clone(),
         disabled_skills: config.skills.disabled.clone(),
         skills_index_desc_limit: config.skills.index_desc_limit,
@@ -392,15 +350,17 @@ pub fn resolve_cli_chat_provider_model_for_config_with<S: AsRef<str>>(
         current_model = config.keep_settings_provider(config.model.as_deref(), &current_model);
     }
     if let Some(provider) = provider_override.as_deref() {
-        if let Some((_, model_name)) = hermes_core::providers::split_qualified_provider_model(
+        let qualified = hermes_core::providers::split_qualified_provider_model(
             &current_model,
             configured_providers,
             Some(provider),
-        ) {
-            current_model = format!("{provider}:{model_name}");
-        } else {
-            current_model = format!("{provider}:{}", current_model.trim());
-        }
+        );
+        current_model = match qualified {
+            Some((alias, name)) if !hermes_core::providers::is_known_provider(alias) => {
+                format!("{provider}:{name}")
+            }
+            _ => config.replace_provider(provider, &current_model),
+        };
     }
     if hermes_core::providers::split_qualified_provider_model(
         &current_model,

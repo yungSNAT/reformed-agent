@@ -221,7 +221,7 @@ async fn a_rejected_attempt_preserves_confirmed_spend_and_unblocks_the_next_requ
     drop(held);
     agent.run(vec![Message::user("one")], None).await.unwrap();
     assert!(agent
-        .metered_completion("fixture-model", &[], &[], async {
+        .metered_completion("anthropic", "fixture-model", &[], &[], async {
             Err(AgentError::AuthFailed("fixture rejection".into()))
         })
         .await
@@ -242,7 +242,7 @@ async fn an_already_interrupted_metered_completion_returns_without_polling() {
     agent.interrupt.interrupt(None);
     let polled = AtomicBool::new(false);
     let err = agent
-        .metered_completion("fixture-model", &[], &[], async {
+        .metered_completion("anthropic", "fixture-model", &[], &[], async {
             polled.store(true, Ordering::SeqCst);
             Err(AgentError::AuthFailed("should not run".into()))
         })
@@ -272,11 +272,11 @@ async fn a_failed_charge_blocks_another_request_until_explicit_reset() {
     let agent = agent.with_session_budget_root(home.path().into());
     assert!(agent.run(vec![Message::user("one")], None).await.is_err());
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-    let failed = agent.metered_completion("fixture", &[], &[], async { unreachable!() });
+    let failed = agent.metered_completion("anthropic", "fixture", &[], &[], async { unreachable!() });
     assert!(failed.await.is_err());
     conn.execute("UPDATE sessions SET budget_pending = 0", [])
         .unwrap();
-    let failed = agent.metered_completion("fixture", &[], &[], async {
+    let failed = agent.metered_completion("anthropic", "fixture", &[], &[], async {
         Err(AgentError::LlmApi("fixture refusal".into()))
     });
     let err = failed.await.unwrap_err().to_string();
@@ -894,4 +894,136 @@ fn settlement_io_error_wrapping_context_overflow_is_not_classified_too_long() {
         LlmAttemptOutcome::failed(api_err, false),
         LlmAttemptOutcome::TooLong(_)
     ));
+}
+
+/// Asks for a tool for $0.006, then refuses the next request.
+#[derive(Default)]
+struct ToolThenRefused(std::sync::atomic::AtomicUsize);
+
+impl ToolThenRefused {
+    fn next(&self) -> Result<(), AgentError> {
+        match self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => Ok(()),
+            _ => Err(AgentError::AuthFailed("fixture refusal".into())),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for ToolThenRefused {
+    async fn chat_completion(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&serde_json::Value>,
+    ) -> Result<hermes_core::LlmResponse, AgentError> {
+        self.next()?;
+        Ok(hermes_core::LlmResponse {
+            message: Message::assistant_with_tool_calls(
+                None,
+                vec![ToolCall {
+                    id: "call_1".into(),
+                    function: hermes_core::FunctionCall {
+                        name: "fixture_lookup".into(),
+                        arguments: "{}".into(),
+                    },
+                    extra_content: None,
+                }],
+            ),
+            usage: Some(six_milli_dollar_usage()),
+            model: "claude-haiku-5-5".into(),
+            finish_reason: Some("tool_calls".into()),
+        })
+    }
+
+    fn chat_completion_stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&serde_json::Value>,
+    ) -> futures::stream::BoxStream<'static, Result<StreamChunk, AgentError>> {
+        let chunk = self.next().map(|()| StreamChunk {
+            delta: Some(hermes_core::StreamDelta {
+                content: None,
+                tool_calls: Some(vec![hermes_core::ToolCallDelta {
+                    index: 0,
+                    id: Some("call_1".into()),
+                    function: Some(hermes_core::FunctionCallDelta {
+                        name: Some("fixture_lookup".into()),
+                        arguments: Some("{}".into()),
+                    }),
+                }]),
+                extra: None,
+            }),
+            finish_reason: Some("tool_calls".into()),
+            usage: Some(six_milli_dollar_usage()),
+        });
+        futures::StreamExt::boxed(futures::stream::iter([chunk]))
+    }
+}
+
+#[tokio::test]
+async fn a_failed_run_still_reports_what_it_spent() {
+    for streaming in [false, true] {
+        let (mut agent, _, _home) = capped_haiku_agent(1.0);
+        agent.llm_provider = Arc::new(ToolThenRefused::default());
+        let ask = vec![Message::user("look it up")];
+        let result = if streaming {
+            agent.run_stream(ask, None, Some(Box::new(|_| {}))).await
+        } else {
+            agent.run(ask, None).await
+        };
+        assert!(result.is_err(), "streaming: {streaming}");
+        let cost = agent.run_cost_usd(&result).unwrap();
+        assert!((cost - 0.006).abs() < 1e-9, "streaming: {streaming}: {cost}");
+    }
+}
+
+#[test]
+fn the_cost_guard_never_moves_to_a_dearer_fallback() {
+    const HAIKU: &str = "anthropic:claude-haiku-5-5";
+    const OPUS: &str = "anthropic:claude-opus-5-6";
+    for (primary, fallback, expected) in [
+        (HAIKU, OPUS, None),
+        (OPUS, HAIKU, Some(HAIKU)),
+        // A model with no listed price, such as a local one.
+        (HAIKU, "fixture:local", Some("fixture:local")),
+        // With no fallback set, the built-in choice has to be cheaper too.
+        ("openai:gpt-4.1-nano", "", None),
+        ("openai:gpt-4.1", "", Some("openai:gpt-6-luna")),
+    ] {
+        let (mut agent, _, _home) = capped_agent(1.0, primary, "unused");
+        agent.config.retry.fallback_model = Some(fallback.into());
+        assert_eq!(
+            agent.resolve_cost_degrade_model().as_deref(),
+            expected,
+            "{primary} to {fallback}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_cost_guard_leaves_a_free_model_alone() {
+    const HAIKU: &str = "anthropic:claude-haiku-5-5";
+    const OPUS: &str = "anthropic:claude-opus-5-6";
+    for (primary, reply, fallback, switches) in [
+        (OPUS, "claude-opus-5-6", HAIKU, true),
+        ("fixture-local", "fixture-local", OPUS, false),
+    ] {
+        let (mut agent, _, _home) = capped_agent(2.0, primary, reply);
+        agent.config.retry.fallback_model = Some(fallback.into());
+        // Spent earlier in the session, perhaps on another model.
+        agent.set_session_spent_usd(1.7);
+        let result = agent.run(vec![Message::user("hi")], None).await.unwrap();
+        let switched = result.messages.iter().any(|message| {
+            (message.content.as_deref()).is_some_and(|text| text.contains("Switching to cheaper"))
+        });
+        assert_eq!(switched, switches, "{primary}");
+    }
 }

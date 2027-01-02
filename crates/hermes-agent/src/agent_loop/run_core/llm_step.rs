@@ -470,7 +470,9 @@ impl AgentLoop {
         if !state.cost_warned && total_spent >= limit * self.config.cost_guard_degrade_at_ratio {
             state.cost_warned = true;
             if state.forced_runtime_route.is_none() {
-                if let Some(model) = self.resolve_cost_degrade_model() {
+                // A run that has cost nothing, as on a local model, has nothing cheaper to use.
+                let paid = state.run_cost_usd(self) > 0.0;
+                if let Some(model) = self.resolve_cost_degrade_model().filter(|_| paid) {
                     state.forced_runtime_route = Some(self.turn_route_cost_guard(model.clone()));
                     state.ctx.add_message(Message::system(format!(
                         "Cost guard: session spend is now ${:.4}/${:.4}. Switching to cheaper model `{}`.",

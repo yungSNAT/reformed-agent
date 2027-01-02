@@ -59,7 +59,7 @@
             ..AgentConfig::default()
         };
         cfg.retry.max_retries = 0;
-        cfg.retry.fallback_model = Some("openrouter:backup-model".to_string());
+        cfg.retry.fallback_model = Some("fixture:backup-model".to_string());
 
         let provider = Arc::new(RecordingProvider {
             seen_models: seen_models.clone(),
@@ -145,6 +145,190 @@
         }
     }
 
+    #[tokio::test]
+    async fn a_rate_limited_turn_uses_the_fallbacks_own_server_then_retries_the_primary() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        let reply = |model: &str, text: &str| {
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "model": model,
+                "choices": [{"message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100_000, "completion_tokens": 0, "total_tokens": 100_000}
+            }))
+        };
+        for backup_works in [true, false] {
+            let primary = MockServer::start().await;
+            let backup = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(429).set_body_string("slow down"))
+                .up_to_n_times(1)
+                .mount(&primary)
+                .await;
+            Mock::given(method("POST"))
+                .respond_with(reply("deepseek-chat", "primary"))
+                .mount(&primary)
+                .await;
+            Mock::given(method("POST"))
+                .respond_with(if backup_works {
+                    reply("gpt-4.1", "backup")
+                } else {
+                    ResponseTemplate::new(400).set_body_string("fixture refusal")
+                })
+                .mount(&backup)
+                .await;
+
+            let mut config = AgentConfig {
+                model: "deepseek:deepseek-chat".to_string(),
+                provider: Some("deepseek".to_string()),
+                extra_body: Some(serde_json::json!({"primary_only": true})),
+                runtime_providers: HashMap::from([(
+                    "openai".to_string(),
+                    RuntimeProviderConfig {
+                        api_key: Some("backup-fixture-key".to_string()),
+                        base_url: Some(backup.uri()),
+                        ..RuntimeProviderConfig::default()
+                    },
+                )]),
+                ..AgentConfig::default()
+            };
+            config.retry.max_retries = 2;
+            config.retry.base_delay_ms = 0;
+            config.retry.max_delay_ms = 0;
+            config.retry.fallback_model = Some("openai:gpt-4.1".to_string());
+            let agent = AgentLoop::new(
+                config,
+                Arc::new(ToolRegistry::new()),
+                Arc::new(GenericProvider::new(
+                    primary.uri(),
+                    "primary-fixture-key",
+                    "deepseek-chat",
+                )),
+            );
+            let mut ctx = ContextManager::new(1_000);
+            ctx.add_message(Message::user("hello"));
+            let response = agent
+                .call_llm_with_retry_inner(&ctx, &[], None, None)
+                .await
+                .expect("one of the 2 servers answers");
+
+            let wanted = if backup_works { "backup" } else { "primary" };
+            assert_eq!(response.message.content.as_deref(), Some(wanted));
+            let sent = backup.received_requests().await.unwrap();
+            assert_eq!(sent.len(), 1, "{wanted}");
+            assert_eq!(sent[0].headers["authorization"], "Bearer backup-fixture-key");
+            let body: Value = sent[0].body_json().unwrap();
+            assert_eq!(body["model"], "gpt-4.1");
+            assert!(body.get("primary_only").is_none(), "{body}");
+            for request in primary.received_requests().await.unwrap() {
+                let body: Value = request.body_json().unwrap();
+                assert_eq!(body["model"], "deepseek-chat", "{wanted}");
+                assert_eq!(body["primary_only"], true, "{body}");
+            }
+            if backup_works {
+                // $2 a million from OpenAI's list, not the $2.50 its name alone suggests.
+                let usage = response.usage.as_ref().unwrap();
+                let cost = estimate_usage_cost_usd(usage, &response.model, &agent.config).unwrap();
+                assert!((cost - 0.2).abs() < 1e-9, "{}: {cost}", response.model);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failover_names_the_provider_that_answers() {
+        // It has no reply set, so each request is refused but still recorded.
+        let server = wiremock::MockServer::start().await;
+        let mut config = AgentConfig {
+            model: "kimi-coding:kimi-k2.5".to_string(),
+            provider: Some("kimi-coding".to_string()),
+            extra_body: Some(serde_json::json!({"supports_vision": true, "primary_only": true})),
+            ..AgentConfig::default()
+        };
+        config.runtime_providers.insert(
+            "kimi-coding-cn".to_string(),
+            RuntimeProviderConfig {
+                api_key: Some("fixture-key".to_string()),
+                base_url: Some(server.uri()),
+                ..RuntimeProviderConfig::default()
+            },
+        );
+        config.retry.fallback_models = vec![
+            "kimi-coding-cn:kimi-k2.5".to_string(),
+            "fixture:backup-model".to_string(),
+        ];
+        let agent = AgentLoop::new(
+            config,
+            Arc::new(ToolRegistry::new()),
+            Arc::new(ReliabilityRoutePrimary),
+        )
+        .with_primary_credential_pool(Arc::new(CredentialPool::single("primary-pool-key")));
+        for (fallback, answers) in [
+            ("kimi-coding-cn:kimi-k2.5", "kimi-coding-cn"),
+            // This provider can't be built, and the next fallback isn't one the user named.
+            ("fixture:backup-model", "kimi-coding"),
+            ("openai:gpt-6-luna", "kimi-coding"),
+        ] {
+            assert_eq!(agent.failover_runtime(fallback).provider_name, answers);
+        }
+        // Its own key, and only the setting that says images may be sent.
+        let target = agent.failover_runtime("kimi-coding-cn:kimi-k2.5");
+        let ask = [Message::user("hello")];
+        let refused = (target.provider)
+            .chat_completion(&ask, &[], None, None, None, None)
+            .await;
+        assert!(refused.is_err());
+        let sent = server.received_requests().await.unwrap();
+        assert_eq!(sent[0].headers["authorization"], "Bearer fixture-key");
+        let body = target.extra_body.unwrap();
+        assert_eq!(body["supports_vision"], true, "{body}");
+        assert!(body.get("primary_only").is_none(), "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_streamed_reply_from_another_provider_is_priced_as_its_own() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let chunk = serde_json::json!({"choices": [
+            {"index": 0, "delta": {"content": "hi"}, "finish_reason": "stop"}
+        ]});
+        let body = format!("data: {chunk}\n\ndata: [DONE]\n\n");
+        let reply = ResponseTemplate::new(200).set_body_raw(body, "text/event-stream");
+        Mock::given(method("POST"))
+            .respond_with(reply)
+            .mount(&server)
+            .await;
+        let config = AgentConfig {
+            model: "deepseek:deepseek-chat".to_string(),
+            runtime_providers: HashMap::from([(
+                "openai".to_string(),
+                RuntimeProviderConfig {
+                    api_key: Some("fixture-key".to_string()),
+                    base_url: Some(server.uri()),
+                    ..RuntimeProviderConfig::default()
+                },
+            )]),
+            ..AgentConfig::default()
+        };
+        let agent = AgentLoop::new(
+            config,
+            Arc::new(ToolRegistry::new()),
+            Arc::new(ReliabilityRoutePrimary),
+        );
+        // A route that names its provider apart from the model.
+        let mut route = agent.turn_route_reliability_guard("gpt-4.1".to_string());
+        route.provider = Some("openai".to_string());
+        let mut ctx = ContextManager::new(1_000);
+        ctx.add_message(Message::user("hello"));
+        let streamed = agent
+            .collect_stream_llm_response(&ctx, &[], Some(&route), "gpt-4.1", None, &|_| {})
+            .await
+            .unwrap();
+        let StreamCollectOutcome::Complete(reply) = streamed else {
+            panic!("expected a complete reply");
+        };
+        assert_eq!(reply.model, "openai:gpt-4.1");
+    }
+
     async fn run_rate_limit_fallback_probe(
         provider: &str,
         base_url: Option<&str>,
@@ -160,7 +344,7 @@
         cfg.retry.max_retries = 3;
         cfg.retry.base_delay_ms = 0;
         cfg.retry.max_delay_ms = 0;
-        cfg.retry.fallback_model = Some("openrouter:backup-model".to_string());
+        cfg.retry.fallback_model = Some("fixture:backup-model".to_string());
         if let Some(base_url) = base_url {
             cfg.runtime_providers.insert(
                 provider.to_string(),
@@ -1027,7 +1211,7 @@
         TextOnlyDrop,
         MemoryContextLeak,
         BufferedContextTail { text: &'static str, finish: bool },
-        MalformedToolArgs,
+        CutToolCall { finish: Option<&'static str>, arguments: &'static str },
         TruncatedToolArguments,
         InvalidArgumentBatch,
         SlowStream,
@@ -1397,14 +1581,14 @@
                     }
                     events
                 }
-                StreamRetryScenario::MalformedToolArgs => vec![
-                    Ok(stream_chunk_tool_name(0, "call_repair", "terminal")),
-                    Ok(stream_chunk_tool_args(
-                        0,
-                        "{\"command\":\"ls -la\",\"timeout\":30",
-                    )),
-                    Ok(stream_chunk_finish("tool_calls")),
-                ],
+                StreamRetryScenario::CutToolCall { finish, arguments } => [
+                    stream_chunk_tool_name(0, "call_repair", "terminal"),
+                    stream_chunk_tool_args(0, arguments),
+                ]
+                .into_iter()
+                .chain(finish.map(stream_chunk_finish))
+                .map(Ok)
+                .collect(),
                 StreamRetryScenario::TruncatedToolArguments if attempt == 1 => vec![
                     Ok(stream_chunk_tool_name(
                         0,
@@ -2210,8 +2394,198 @@
 
     #[tokio::test]
     async fn stream_tool_call_arguments_are_repaired_before_truncation_retry_gate() {
+        let resp = collect_tool_call(Some("tool_calls"), CUT_ARGUMENTS, &[]).await;
+        assert_eq!(resp.finish_reason.as_deref(), Some("tool_calls"));
+        let tc = resp
+            .message
+            .tool_calls
+            .as_ref()
+            .and_then(|calls| calls.first())
+            .expect("tool call");
+        let parsed: Value = serde_json::from_str(&tc.function.arguments).expect("valid JSON");
+        assert_eq!(parsed["command"], "ls -la");
+        assert_eq!(parsed["timeout"], 30);
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_ends_inside_a_tool_call_is_marked_truncated() {
+        let resp = collect_tool_call(None, CUT_ARGUMENTS, &[]).await;
+        assert_eq!(resp.finish_reason.as_deref(), Some("length"));
+    }
+
+    #[tokio::test]
+    async fn a_blank_call_with_no_reason_given_is_cut_if_its_tool_takes_arguments() {
+        let command = [("command".to_string(), serde_json::json!({}))];
+        for (properties, reason) in [(vec![], None), (command.to_vec(), Some("length"))] {
+            let taken = hermes_core::JsonSchema::object(properties.into_iter().collect(), vec![]);
+            let tools = [ToolSchema::new("terminal", "fixture", taken)];
+            let resp = collect_tool_call(None, "", &tools).await;
+            assert_eq!(resp.finish_reason.as_deref(), reason);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_tool_call_never_runs() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        let cut = CUT_ARGUMENTS;
+        for (streaming, finish, tool, arguments) in [
+            (true, None, "terminal", cut),
+            (true, Some("length"), "terminal", cut),
+            (true, Some("content_filter"), "terminal", cut),
+            (true, None, "terminal", ""),
+            (true, Some("length"), "terminal", ""),
+            (false, Some("length"), "terminal", cut),
+            (false, Some("content_filter"), "terminal", cut),
+            (false, Some("length"), "terminal", ""),
+            // Its session id is filled in before it runs, which would hide the cut.
+            (false, Some("length"), "session_search", "{\"query\":\"previous"),
+            (false, Some("length"), "no_such_tool", cut),
+        ] {
+            let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = Arc::clone(&runs);
+            let mut registry = ToolRegistry::new();
+            for name in ["terminal", "session_search"] {
+                let counted = Arc::clone(&counted);
+                let query = [("query".to_string(), serde_json::json!({}))];
+                let taken = hermes_core::JsonSchema::object(query.into_iter().collect(), vec![]);
+                registry.register(
+                    name,
+                    ToolSchema::new(name, "fixture", taken),
+                    Arc::new(move |_| {
+                        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok("ran".into())
+                    }),
+                );
+            }
+            let mut config = AgentConfig {
+                model: "openai:fixture-model".into(),
+                session_id: Some("fixture-session".into()),
+                max_turns: 3,
+                truncated_tool_call_max_retries: 1,
+                skip_memory: true,
+                skip_context_files: true,
+                ..AgentConfig::default()
+            };
+            let _home = isolate_route_learning_home(&mut config);
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "choices": [{"finish_reason": finish, "message": {
+                        "role": "assistant",
+                        "tool_calls": [{"id": "call_cut", "type": "function", "function": {
+                            "name": tool,
+                            "arguments": arguments
+                        }}]
+                    }}]
+                })))
+                .mount(&server)
+                .await;
+            let provider: Arc<dyn LlmProvider> = if streaming {
+                Arc::new(StreamRetryProvider::new(
+                    StreamRetryScenario::CutToolCall { finish, arguments },
+                ))
+            } else {
+                Arc::new(GenericProvider::new(server.uri(), "fixture-key", "fixture-model"))
+            };
+            let agent = AgentLoop::new(config, Arc::new(registry), provider);
+            let messages = vec![Message::user("run")];
+            let result = if streaming {
+                agent
+                    .run_stream(messages, None, Some(Box::new(|_| {})))
+                    .await
+            } else {
+                agent.run(messages, None).await
+            }
+            .unwrap();
+            let case = format!("streaming: {streaming}, {finish:?}, {tool}, {arguments:?}");
+            assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0, "{case}");
+            let told = result.messages.iter().any(|message| {
+                message.tool_call_id.is_some()
+                    && (message.content.as_deref()).is_some_and(|text| text.contains("was cut off"))
+            });
+            assert!(told, "{case}: {:?}", result.messages);
+            if !streaming {
+                // The closing summary is one more cut-off call.
+                let last = result.messages.last().unwrap();
+                let text = last.content.as_deref();
+                assert_eq!(text, Some("Stopped before a final answer."), "{case}");
+            }
+            // A later request sends these back, and a server may refuse arguments that don't parse.
+            for call in result.messages.iter().flat_map(|m| m.tool_calls.iter().flatten()) {
+                let arguments = &call.function.arguments;
+                assert!(serde_json::from_str::<Value>(arguments).is_ok(), "{case}: {arguments}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cut_chatgpt_reply_runs_none_of_its_calls() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        let item = |event: &str, n: u32, arguments: &str| {
+            let data = serde_json::json!({"output_index": n, "item": {"type": "function_call",
+                "call_id": format!("call_{n}"), "name": "terminal", "arguments": arguments}});
+            format!("event: response.output_item.{event}\ndata: {data}\n\n")
+        };
+        let (one, two) = (item("added", 1, ""), item("added", 2, ""));
+        let piece = "event: response.function_call_arguments.delta\n\
+            data: {\"output_index\":1,\"delta\":\"{\\\"query\"}\n\n";
+        let end = "event: response.incomplete\ndata: {\"response\":{}}\n\n";
+        for (case, body) in [
+            ("dropped", format!("{one}{}{two}", item("done", 1, "{}"))),
+            ("dropped inside the arguments", format!("{one}{piece}")),
+            ("the first of 2 is unfinished", format!("{one}{two}{}{end}", item("done", 2, "{}"))),
+            ("no reason is given", format!("{one}{end}")),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+                .mount(&server)
+                .await;
+            let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = Arc::clone(&runs);
+            let mut registry = ToolRegistry::new();
+            registry.register(
+                "terminal",
+                ToolSchema::new("terminal", "fixture", hermes_core::JsonSchema::new("object")),
+                Arc::new(move |_| {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok("ran".into())
+                }),
+            );
+            let mut config = AgentConfig {
+                model: "openai:fixture-model".into(),
+                session_id: Some("fixture-session".into()),
+                max_turns: 2,
+                truncated_tool_call_max_retries: 0,
+                skip_memory: true,
+                skip_context_files: true,
+                ..AgentConfig::default()
+            };
+            let _home = isolate_route_learning_home(&mut config);
+            let provider = crate::api_bridge::CodexProvider::new("k").with_base_url(server.uri());
+            let result = AgentLoop::new(config, Arc::new(registry), Arc::new(provider))
+                .run_stream(vec![Message::user("run")], None, Some(Box::new(|_| {})))
+                .await
+                .unwrap();
+            assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0, "{case}");
+            let told = result.messages.iter().any(|message| {
+                (message.content.as_deref()).is_some_and(|text| text.contains("was cut off"))
+            });
+            assert!(told, "{case}: {:?}", result.messages);
+        }
+    }
+
+    const CUT_ARGUMENTS: &str = "{\"command\":\"ls -la\",\"timeout\":30";
+
+    async fn collect_tool_call(
+        finish: Option<&'static str>,
+        arguments: &'static str,
+        tools: &[ToolSchema],
+    ) -> LlmResponse {
         let provider = Arc::new(StreamRetryProvider::new(
-            StreamRetryScenario::MalformedToolArgs,
+            StreamRetryScenario::CutToolCall { finish, arguments },
         ));
         let cfg = AgentConfig {
             stream_read_max_retries: 0,
@@ -2223,23 +2597,14 @@
         ctx.add_message(Message::user("run"));
 
         let out = agent
-            .collect_stream_llm_response(&ctx, &[], None, "dummy-model", None, &|_| {})
+            .collect_stream_llm_response(&ctx, tools, None, "dummy-model", None, &|_| {})
             .await
             .expect("stream should collect");
 
         let StreamCollectOutcome::Complete(resp) = out else {
             panic!("expected complete response");
         };
-        assert_eq!(resp.finish_reason.as_deref(), Some("tool_calls"));
-        let tc = resp
-            .message
-            .tool_calls
-            .as_ref()
-            .and_then(|calls| calls.first())
-            .expect("tool call");
-        let parsed: Value = serde_json::from_str(&tc.function.arguments).expect("valid JSON");
-        assert_eq!(parsed["command"], "ls -la");
-        assert_eq!(parsed["timeout"], 30);
+        resp
     }
 
     #[tokio::test]

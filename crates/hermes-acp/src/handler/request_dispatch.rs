@@ -34,7 +34,7 @@ impl AcpHandler for HermesAcpHandler {
             }
 
             AcpMethod::Authenticate => {
-                let method_id = params_obj(&request.params)
+                let method_id = params_obj(request.params.as_ref())
                     .and_then(|p| param_str(p, "method_id").or_else(|| param_str(p, "methodId")))
                     .map(str::trim)
                     .unwrap_or("");
@@ -56,7 +56,7 @@ impl AcpHandler for HermesAcpHandler {
 
             // -- Session management -----------------------------------------
             AcpMethod::NewSession => {
-                let p = params_obj(&request.params);
+                let p = params_obj(request.params.as_ref());
                 let cwd = p.and_then(|p| param_str(p, "cwd")).unwrap_or(".");
                 let mcp_servers = acp_mcp_servers_from_params(p);
                 let meta = match p.map(session_meta_from_params).transpose() {
@@ -71,7 +71,7 @@ impl AcpHandler for HermesAcpHandler {
             }
 
             AcpMethod::LoadSession => {
-                let Some(p) = params_obj(&request.params) else {
+                let Some(p) = params_obj(request.params.as_ref()) else {
                     return AcpResponse::error(request.id, -32602, "Missing params");
                 };
                 let session_id = param_str_any(p, &["sessionId", "session_id"]).unwrap_or("");
@@ -100,7 +100,7 @@ impl AcpHandler for HermesAcpHandler {
             }
 
             AcpMethod::ResumeSession => {
-                let Some(p) = params_obj(&request.params) else {
+                let Some(p) = params_obj(request.params.as_ref()) else {
                     return AcpResponse::error(request.id, -32602, "Missing params");
                 };
                 let session_id = param_str_any(p, &["sessionId", "session_id"]).unwrap_or("");
@@ -133,7 +133,7 @@ impl AcpHandler for HermesAcpHandler {
             }
 
             AcpMethod::ForkSession => {
-                let Some(p) = params_obj(&request.params) else {
+                let Some(p) = params_obj(request.params.as_ref()) else {
                     return AcpResponse::error(request.id, -32602, "Missing params");
                 };
                 let session_id = param_str_any(p, &["sessionId", "session_id"]).unwrap_or("");
@@ -164,13 +164,13 @@ impl AcpHandler for HermesAcpHandler {
             }
 
             AcpMethod::ListSessions => {
-                let cwd_filter = params_obj(&request.params)
+                let cwd_filter = params_obj(request.params.as_ref())
                     .and_then(|p| param_str(p, "cwd"))
                     .filter(|cwd| !cwd.trim().is_empty());
-                let cursor = params_obj(&request.params)
+                let cursor = params_obj(request.params.as_ref())
                     .and_then(|p| param_str(p, "cursor"))
                     .filter(|cursor| !cursor.trim().is_empty());
-                let profile_filter = params_obj(&request.params)
+                let profile_filter = params_obj(request.params.as_ref())
                     .and_then(|p| param_str(p, "profile"))
                     .map(str::trim)
                     .filter(|profile| !profile.is_empty());
@@ -211,7 +211,7 @@ impl AcpHandler for HermesAcpHandler {
             }
 
             AcpMethod::Cancel => {
-                let session_id = params_obj(&request.params)
+                let session_id = params_obj(request.params.as_ref())
                     .and_then(|p| param_str_any(p, &["sessionId", "session_id"]))
                     .unwrap_or("");
                 // Recorded before the executor looks for a running turn, so a
@@ -235,7 +235,7 @@ impl AcpHandler for HermesAcpHandler {
 
             // -- Prompt (core) ----------------------------------------------
             AcpMethod::Prompt => {
-                let Some(p) = params_obj(&request.params) else {
+                let Some(p) = params_obj(request.params.as_ref()) else {
                     return AcpResponse::error(request.id, -32602, "Missing params");
                 };
                 let session_id = param_str_any(p, &["sessionId", "session_id"]).unwrap_or("");
@@ -418,7 +418,7 @@ impl AcpHandler for HermesAcpHandler {
 
             // -- Session configuration --------------------------------------
             AcpMethod::SetSessionModel => {
-                let Some(p) = params_obj(&request.params) else {
+                let Some(p) = params_obj(request.params.as_ref()) else {
                     return AcpResponse::error(request.id, -32602, "Missing params");
                 };
                 let session_id = param_str_any(p, &["sessionId", "session_id"]).unwrap_or("");
@@ -449,7 +449,7 @@ impl AcpHandler for HermesAcpHandler {
             }
 
             AcpMethod::SetSessionMode => {
-                let Some(p) = params_obj(&request.params) else {
+                let Some(p) = params_obj(request.params.as_ref()) else {
                     return AcpResponse::error(request.id, -32602, "Missing params");
                 };
                 let session_id = param_str_any(p, &["sessionId", "session_id"]).unwrap_or("");
@@ -474,7 +474,7 @@ impl AcpHandler for HermesAcpHandler {
             }
 
             AcpMethod::SetConfigOption => {
-                let Some(p) = params_obj(&request.params) else {
+                let Some(p) = params_obj(request.params.as_ref()) else {
                     return AcpResponse::error(request.id, -32602, "Missing params");
                 };
                 let session_id = param_str_any(p, &["sessionId", "session_id"]).unwrap_or("");
@@ -512,7 +512,7 @@ impl AcpHandler for HermesAcpHandler {
             }
 
             AcpMethod::SessionTitle => {
-                let Some(p) = params_obj(&request.params) else {
+                let Some(p) = params_obj(request.params.as_ref()) else {
                     return AcpResponse::error(request.id, -32602, "Missing params");
                 };
                 let session_id = param_str_any(p, &["sessionId", "session_id"]).unwrap_or("");
@@ -567,7 +567,7 @@ impl AcpHandler for HermesAcpHandler {
             }
 
             AcpMethod::SendMessage => {
-                let Some(p) = params_obj(&request.params) else {
+                let Some(p) = params_obj(request.params.as_ref()) else {
                     return AcpResponse::error(
                         request.id,
                         -32602,
@@ -602,7 +602,7 @@ impl AcpHandler for HermesAcpHandler {
             }
 
             AcpMethod::GetHistory => {
-                let Some(p) = params_obj(&request.params) else {
+                let Some(p) = params_obj(request.params.as_ref()) else {
                     return AcpResponse::error(
                         request.id,
                         -32602,
@@ -633,7 +633,7 @@ impl AcpHandler for HermesAcpHandler {
             }
 
             AcpMethod::ExecuteTool => {
-                let Some(p) = params_obj(&request.params) else {
+                let Some(p) = params_obj(request.params.as_ref()) else {
                     return AcpResponse::error(
                         request.id,
                         -32602,

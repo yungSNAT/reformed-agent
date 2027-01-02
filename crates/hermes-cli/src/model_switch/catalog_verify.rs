@@ -10,7 +10,10 @@ const MAX_PROVENANCE_KEY_BYTES: usize = 4 * 1024;
 const MAX_CATALOG_CACHE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CATALOG_SIGNATURE_BYTES: usize = 16 * 1024;
 
-pub(super) fn persist_catalog_cache_record<R: serde::Serialize, S: serde::Serialize>(
+pub(in crate::model_switch) fn persist_catalog_cache_record<
+    R: serde::Serialize,
+    S: serde::Serialize,
+>(
     cache_path: &std::path::Path,
     sig_path: &std::path::Path,
     record: &R,
@@ -37,7 +40,7 @@ pub(super) fn persist_catalog_cache_record<R: serde::Serialize, S: serde::Serial
     write_by_rename(cache_path, &payload_bytes) && write_by_rename(sig_path, &sig_bytes)
 }
 
-pub(super) fn ensure_provenance_key() -> Option<Vec<u8>> {
+pub(in crate::model_switch) fn ensure_provenance_key() -> Option<Vec<u8>> {
     if let Ok(raw) = std::env::var("HERMES_PROVENANCE_SIGNING_KEY") {
         if let Some(key) = parse_hex_key(&raw) {
             return Some(key);

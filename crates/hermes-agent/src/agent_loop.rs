@@ -77,7 +77,9 @@ use crate::smart_model_routing::{
 };
 pub use crate::smart_model_routing::{ApiMode, CheapModelRouteConfig, SmartModelRoutingConfig};
 use crate::steer::{format_steer_marker, TurnSteers, STEER_CHANNEL_NOTE};
-use crate::tool_call_args::{repair_tool_call_arguments, ToolArgumentRepair};
+use crate::tool_call_args::{
+    arguments_end_early, can_cut_a_call, repair_tool_call_arguments, ToolArgumentRepair,
+};
 
 mod compaction_gate;
 pub(crate) mod cut_reply;
@@ -124,6 +126,7 @@ pub(crate) mod tests {
     include!("agent_loop/tests/compaction_refill.rs");
     include!("agent_loop/tests/refine_review.rs");
     include!("agent_loop/tests/tool_result_order.rs");
+    include!("agent_loop/tests/tool_result_order_extra.rs");
 }
 
 #[cfg(test)]

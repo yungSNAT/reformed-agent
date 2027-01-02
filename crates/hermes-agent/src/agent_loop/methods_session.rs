@@ -121,9 +121,41 @@ impl Drop for BudgetReservation<'_> {
 }
 
 impl AgentLoop {
-    /// Populate [`AgentConfig::stored_system_prompt`] from SQLite (`sessions.system_prompt`) for session continuation.
-    ///
-    /// Call before [`AgentLoop::run`] when resuming a gateway/CLI session so Anthropic prefix cache matches Python.
+    /// Reuse the prompt only for the conversation and settings that built it.
+    /// Desktop sessions have their own id and no separate conversation id.
+    pub fn hydrate_chat_system_prompt(
+        config: &mut AgentConfig,
+        hermes_home: &std::path::Path,
+        conversation: Option<&str>,
+    ) -> Result<(), AgentError> {
+        use crate::session_persistence::{ChatPrompt, PromptSettings, SessionPersistence};
+
+        config.stored_system_prompt = None;
+        config.legacy_inline_prompt = None;
+        let Some(id) = config
+            .session_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+        else {
+            return Ok(());
+        };
+        let prompt = SessionPersistence::new(hermes_home).chat_system_prompt(
+            id,
+            conversation,
+            PromptSettings {
+                model: &config.model,
+                personality: config.personality.as_deref(),
+            },
+        )?;
+        match prompt {
+            Some(ChatPrompt::Stored(text)) => config.stored_system_prompt = Some(text),
+            Some(ChatPrompt::LegacyInline(text)) => config.legacy_inline_prompt = Some(text),
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// Load an explicitly resumed session by id, without checking chat settings.
     pub fn hydrate_stored_system_prompt_from_hermes_home(
         config: &mut AgentConfig,
         hermes_home: &std::path::Path,
@@ -300,6 +332,17 @@ impl AgentLoop {
             .store(usd.to_bits(), Ordering::Relaxed);
     }
 
+    /// What the run that gave `result` spent, in US dollars. A failed run has no
+    /// [`AgentResult`] to report its cost, so read it here before returning the error.
+    pub fn run_cost_usd(&self, result: &Result<AgentResult, AgentError>) -> Option<f64> {
+        match result {
+            Ok(result) => result.session_cost_usd,
+            Err(_) => Some(f64::from_bits(
+                self.last_run_cost_usd.load(Ordering::Relaxed),
+            )),
+        }
+    }
+
     pub(crate) fn session_spent_usd(&self) -> f64 {
         f64::from_bits(self.session_spent_usd.load(Ordering::Relaxed))
     }
@@ -326,6 +369,7 @@ impl AgentLoop {
     fn restore_session_budget(
         &self,
     ) -> Result<Option<crate::session_persistence::BudgetLock>, AgentError> {
+        self.last_run_cost_usd.store(0, Ordering::Relaxed);
         let Some((store, id)) = self.session_budget() else {
             return Ok(None);
         };
@@ -376,6 +420,7 @@ impl AgentLoop {
     /// does, so a spend limit does not count too little.
     async fn metered_completion(
         &self,
+        provider: &str,
         requested: &str,
         messages: &[Message],
         tool_schemas: &[ToolSchema],
@@ -384,6 +429,16 @@ impl AgentLoop {
         if self.interrupt.is_interrupted() {
             return Err(AgentError::Interrupted { message: None });
         }
+        // The price tables look a bare name up under the primary provider.
+        let billed = |model: &str| {
+            if self.is_primary_provider(provider) {
+                model.to_string()
+            } else {
+                format!("{provider}:{model}")
+            }
+        };
+        let billed_request = billed(requested);
+        let requested = billed_request.as_str();
         let mut reservation = self.begin_budget_request(requested, messages, tool_schemas)?;
         let reply = tokio::select! {
             biased;
@@ -396,6 +451,7 @@ impl AgentLoop {
             Ok(response) => response,
             Err(error) => return Err(reservation.refuse(error).0),
         };
+        response.model = billed(&response.model);
         let price = |model: &str| {
             let usage = response.usage.as_ref()?;
             estimate_usage_cost_usd(usage, model, &self.config)
@@ -437,6 +493,7 @@ impl AgentLoop {
             lsp_context,
             route_learning,
             session_spent_usd: std::sync::atomic::AtomicU64::new(0),
+            last_run_cost_usd: std::sync::atomic::AtomicU64::new(0),
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
@@ -492,6 +549,7 @@ impl AgentLoop {
             lsp_context,
             route_learning,
             session_spent_usd: std::sync::atomic::AtomicU64::new(0),
+            last_run_cost_usd: std::sync::atomic::AtomicU64::new(0),
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
@@ -782,6 +840,7 @@ impl AgentLoop {
             session_spent_usd: std::sync::atomic::AtomicU64::new(
                 self.session_spent_usd.load(Ordering::Relaxed),
             ),
+            last_run_cost_usd: std::sync::atomic::AtomicU64::new(0),
             session_budget_root: self.session_budget_root.clone(),
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),

@@ -556,6 +556,19 @@ pub(crate) fn is_protected_dir(dir: &Path, guard: &CredentialGuard) -> bool {
     guard.is_protected_file(&dir.join("_"))
 }
 
+fn search_root_fast_path_safe(
+    dir: &Path,
+    blocked: Option<&str>,
+    chain: &[PathBuf],
+    guard: &CredentialGuard,
+) -> bool {
+    blocked.is_none()
+        && !is_blocked_device_path(dir)
+        && chain
+            .iter()
+            .all(|hop| !is_protected_dir(hop, guard) && !is_blocked_device_path(hop))
+}
+
 /// [`check_read_path_access_with`] for a file or folder to search on this machine. Only the
 /// folder rules judge a folder.
 pub(crate) fn check_search_root(
@@ -567,10 +580,7 @@ pub(crate) fn check_search_root(
         let dir = hermes_config::file_safety::canonical_local_io_path(&local);
         // The chain refuses a remote share before `is_dir` can contact it.
         let (blocked, chain) = safety.check_read_chain(&dir);
-        if blocked.is_none()
-            && chain.iter().all(|hop| !is_protected_dir(hop, guard))
-            && dir.is_dir()
-        {
+        if search_root_fast_path_safe(&dir, blocked.as_deref(), &chain, guard) && dir.is_dir() {
             return Ok(dir);
         }
     }
@@ -1387,6 +1397,79 @@ mod tests {
         root(&dir.path().join(".env")).unwrap_err();
         // Another user's home, which only a shell resolves.
         root(Path::new("~nobody/notes.txt")).unwrap_err();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn search_root_refuses_blocked_device_paths_even_when_directory() {
+        const CHILD_ENV: &str = "REFORMED_SEARCH_DEVICE_DIR_CHILD";
+        let guard = CredentialGuard::new();
+        let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+        if std::env::var_os(CHILD_ENV).is_some() {
+            let proc_fd = format!("/proc/{}/fd/0", std::process::id());
+            let proc_path = Path::new(&proc_fd);
+            assert!(proc_path.is_dir(), "child stdin must be a directory");
+            let err = check_search_root(proc_path, &guard, &safety)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("Refusing to read device file"), "{err}");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("proc_stdin_link");
+        std::os::unix::fs::symlink("/proc/self/fd/0", &link).unwrap();
+        for blocked in [Path::new("/dev/zero"), Path::new("/proc/self/fd/0"), &link] {
+            let err = check_search_root(blocked, &guard, &safety)
+                .unwrap_err()
+                .to_string();
+            let refused = err.contains("Refusing to read device file")
+                || err.contains("device or process file");
+            assert!(refused, "{err}");
+        }
+        let test =
+            "tools::file::tests::search_root_refuses_blocked_device_paths_even_when_directory";
+        let stdin = std::process::Stdio::from(std::fs::File::open(dir.path()).unwrap());
+        // nosemgrep: rust.lang.security.current-exe.current-exe
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env(CHILD_ENV, "1")
+            .stdin(stdin)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "child device-dir check failed: {status:?}"
+        );
+    }
+
+    #[test]
+    fn search_root_refuses_hub_dir_not_in_credential_guard() {
+        let home = tempfile::tempdir().unwrap();
+        let hub = home.path().join("skills").join(".hub");
+        std::fs::create_dir_all(&hub).unwrap();
+        let vars = [
+            ("HERMES_HOME", Some(home.path())),
+            ("REFORMED_AGENT_HOME", None),
+        ];
+        crate::test_env::with_env(&vars, || {
+            let guard = CredentialGuard::new();
+            let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+            assert!(!is_protected_dir(&hub, &guard));
+            assert!(check_search_root(&hub, &guard, &safety).is_err());
+            let (safe, protected) = (home.path().join("safe"), home.path().join(".ssh"));
+            let dev = Path::new("/dev/zero");
+            let cases = [
+                (safe.as_path(), None, safe.as_path(), true),
+                (safe.as_path(), Some("x"), safe.as_path(), false),
+                (dev, None, safe.as_path(), false),
+                (safe.as_path(), None, protected.as_path(), false),
+                (safe.as_path(), None, dev, false),
+            ];
+            for (dir, blocked, hop, expected) in cases {
+                let got = search_root_fast_path_safe(dir, blocked, &[hop.to_path_buf()], &guard);
+                assert_eq!(got, expected, "{dir:?} {blocked:?} {hop:?}");
+            }
+        });
     }
 
     /// Counts its writes; optional fixed read payload for oversized-read tests.

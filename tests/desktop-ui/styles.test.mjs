@@ -35,6 +35,15 @@ test("a wide table scrolls instead of breaking its words", () => {
   assert.match(css, /\.prose th,\s*\.prose td \{[^}]*min-width: 6rem;/);
 });
 
+test("many images scroll, and a long name wraps beside its whole button", () => {
+  assert.match(css, /\.chat-images \{[^}]*flex-wrap: wrap;[^}]*max-height: 12rem;[^}]*overflow-y: auto;/);
+  assert.match(css, /\.chat-images\[hidden\] \{\s*display: none;/);
+  assert.match(css, /\.chat-images button \{\s*flex: none;/);
+  assert.match(css, /\.chat-images span \{\s*min-width: 0;\s*overflow-wrap: anywhere;/);
+  // A contrast theme replaces a background and a shadow, but not an outline.
+  assert.match(css, /\.drop-target \{\s*outline: 2px dashed/);
+});
+
 test("a contrast theme still shows which page and chat are open", () => {
   // jsdom has no contrast themes, so read the rule itself.
   const [, forced] = css.match(/@media \(forced-colors: active\) \{\s*([^}]*\})/);

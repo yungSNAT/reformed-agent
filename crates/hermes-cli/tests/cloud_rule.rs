@@ -219,7 +219,7 @@ async fn a_rule_that_cannot_be_read_refuses_and_the_environment_stays_a_limit() 
 async fn a_scheduled_job_sends_nothing_to_a_cloud_provider() {
     let mut failures = Failures::default();
     for (name, model, extra, job, without, with) in [
-        ("main", "mock:main", "", None, ["gpt-5.5", ""], ["", ""]),
+        ("main", "mock:main", "", None, ["main", ""], ["", ""]),
         (
             "per job",
             "mock:main",
@@ -242,7 +242,7 @@ async fn a_scheduled_job_sends_nothing_to_a_cloud_provider() {
             "absent:main",
             "fallback_model: 'mock:backup'\n",
             None,
-            ["gpt-5.5", ""],
+            ["backup", ""],
             ["", ""],
         ),
         (
@@ -250,15 +250,15 @@ async fn a_scheduled_job_sends_nothing_to_a_cloud_provider() {
             "absent:main",
             "fallback_models: ['mock:a', 'ollama:b']\n",
             None,
-            ["gpt-5.5", ""],
-            ["", "gpt-5.5"],
+            ["a", ""],
+            ["", "b"],
         ),
         (
             "no other model",
             "mock:main",
             "fallback_model: 'ollama:b'\n",
             None,
-            ["gpt-5.5", ""],
+            ["main", ""],
             ["", ""],
         ),
         // A job takes no cheap route.
@@ -267,8 +267,8 @@ async fn a_scheduled_job_sends_nothing_to_a_cloud_provider() {
             "ollama:local",
             CHEAP,
             None,
-            ["", "gpt-5.5"],
-            ["", "gpt-5.5"],
+            ["", "local"],
+            ["", "local"],
         ),
     ] {
         for (rule, expected) in [("", without), (NEVER, with)] {

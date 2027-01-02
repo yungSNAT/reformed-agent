@@ -185,6 +185,10 @@ struct RawAdmissionPolicy {
 
 /// Positive admission outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "public enum variants keep explicit Allowed prefix for clarity"
+)]
 pub enum AdmissionDecision {
     AllowedNoPolicy,
     AllowedPinned,

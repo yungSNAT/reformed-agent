@@ -1,0 +1,63 @@
+id: no-boolean-flag-soup
+language: Rust
+severity: warning
+message: >-
+  Replace boolean flags with a discriminated enum so illegal states cannot
+  compile.
+files:
+  - crates/*/src/**/*.rs
+  - desktop/src/**/*.rs
+rule:
+  any:
+    - kind: struct_item
+      has:
+        field: body
+        kind: field_declaration_list
+        has:
+          kind: field_declaration
+          all:
+            - has:
+                field: type
+                kind: primitive_type
+                regex: ^bool$
+            - follows:
+                kind: field_declaration
+                has:
+                  field: type
+                  kind: primitive_type
+                  regex: ^bool$
+                stopBy: end
+            - precedes:
+                kind: field_declaration
+                has:
+                  field: type
+                  kind: primitive_type
+                  regex: ^bool$
+                stopBy: end
+    - any:
+        - kind: function_item
+        - kind: function_signature_item
+      has:
+        field: parameters
+        kind: parameters
+        has:
+          kind: parameter
+          all:
+            - has:
+                field: type
+                kind: primitive_type
+                regex: ^bool$
+            - follows:
+                kind: parameter
+                has:
+                  field: type
+                  kind: primitive_type
+                  regex: ^bool$
+                stopBy: end
+            - precedes:
+                kind: parameter
+                has:
+                  field: type
+                  kind: primitive_type
+                  regex: ^bool$
+                stopBy: end

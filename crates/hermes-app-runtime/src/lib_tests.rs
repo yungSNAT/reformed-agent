@@ -502,6 +502,31 @@ mod tests {
     }
 
     #[test]
+    fn a_fallback_name_keeps_the_part_after_its_colon() {
+        let _guard = env_test_lock();
+        let _env = EnvSnapshot::capture(&["HERMES_FALLBACK_MODELS", "HERMES_FALLBACK_MODEL"]);
+        std::env::remove_var("HERMES_FALLBACK_MODELS");
+        std::env::remove_var("HERMES_FALLBACK_MODEL");
+        for (model, fallback, expected) in [
+            (
+                "openrouter:openai/gpt-5.5",
+                "deepseek/deepseek-r1:free",
+                "openrouter:deepseek/deepseek-r1:free",
+            ),
+            ("ollama:llama3.1:8b", "qwen3:8b", "ollama:qwen3:8b"),
+        ] {
+            let cfg = GatewayConfig {
+                model: Some(model.to_string()),
+                fallback_models: vec![fallback.to_string()],
+                ..GatewayConfig::default()
+            };
+            let retry = build_agent_config(&cfg, model).retry;
+            assert_eq!(retry.fallback_models, [expected]);
+            assert_eq!(retry.fallback_model.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
     fn test_build_agent_config_env_failover_overrides_config() {
         let _guard = env_test_lock();
         let _env = EnvSnapshot::capture(&["HERMES_FALLBACK_MODELS", "HERMES_FALLBACK_MODEL"]);
@@ -1060,6 +1085,28 @@ mod tests {
     }
 
     #[test]
+    fn provider_override_keeps_local_model_tags() {
+        let config = GatewayConfig::default();
+        for (model, expected) in [
+            ("mistral:7b", "ollama:mistral:7b"),
+            ("qwen:latest", "ollama:qwen:latest"),
+            ("solar:10.7b", "ollama:solar:10.7b"),
+            ("mistral:mistral-large", "ollama:mistral-large"),
+            ("ollama:mistral:7b", "ollama:mistral:7b"),
+        ] {
+            let actual = resolve_cli_chat_provider_model_for_config_with(
+                &config,
+                Some(model),
+                Some("ollama"),
+                &["ollama", "mistral", "qwen", "solar"],
+                test_normalize_provider_model,
+            )
+            .expect("resolve model");
+            assert_eq!(actual, expected, "{model}");
+        }
+    }
+
+    #[test]
     fn provider_override_keeps_model_slug() {
         let resolved = resolve_cli_chat_provider_model_with(
             Some("openai: catalogue/model"),
@@ -1214,5 +1261,20 @@ mod tests {
         };
         assert_eq!(assistant_reply_from_result(&result), "last reply");
         assert_eq!(assistant_reply_from_result(&AgentResult::default()), "(no assistant reply)");
+    }
+
+    #[test]
+    fn build_agent_config_sets_cli_platform_only_for_cli_entrypoint() {
+        let mut config = GatewayConfig::default();
+        config.agent.coding_context = "off".to_string();
+        config.skills.enabled = vec!["demo".to_string()];
+        assert_eq!(
+            build_agent_config(&config, "openai:gpt-5.4").platform.as_deref(),
+            Some("cli")
+        );
+        let non_cli = build_agent_config_with_reasoning(&config, "openai:gpt-5.4", None);
+        assert_eq!(non_cli.platform, None);
+        assert_eq!(non_cli.coding_context, "off");
+        assert_eq!(non_cli.enabled_skills, vec!["demo"]);
     }
 }

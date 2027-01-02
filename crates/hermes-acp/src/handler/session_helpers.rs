@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-fn params_obj(params: &Option<Value>) -> Option<&serde_json::Map<String, Value>> {
-    params.as_ref()?.as_object()
+fn params_obj(params: Option<&Value>) -> Option<&serde_json::Map<String, Value>> {
+    params?.as_object()
 }
 
 fn param_str<'a>(p: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
