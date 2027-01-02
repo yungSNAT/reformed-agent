@@ -132,7 +132,7 @@ impl FileSkillStore {
                 category: fm.category,
                 description: fm.description,
             };
-            SkillGuard::for_loaded_skills().scan_security_only(&skill)?;
+            SkillGuard::scan_loaded_file(&raw, &skill)?;
             return Ok(Some(skill));
         }
         refused.map_or(Ok(None), |refusal| Err(SkillError::GuardViolation(refusal)))
@@ -201,7 +201,7 @@ impl FileSkillStore {
             category: fm.category,
             description: fm.description,
         };
-        SkillGuard::for_loaded_skills().scan_security_only(&skill)?;
+        SkillGuard::scan_loaded_file(raw, &skill)?;
         Ok(skill)
     }
 

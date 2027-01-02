@@ -872,6 +872,17 @@ impl SkillGuard {
         }
     }
 
+    /// Scans `skill` before use with [`Self::for_loaded_skills`], unless `raw`,
+    /// the whole `SKILL.md` it was read from, is one this build ships. Those
+    /// are reviewed here, and their install steps and API examples look like
+    /// violations. A changed copy is scanned like any other skill.
+    pub fn scan_loaded_file(raw: &str, skill: &Skill) -> Result<(), SkillError> {
+        if crate::shipped::is_shipped(raw) {
+            return Ok(());
+        }
+        Self::for_loaded_skills().scan_security_only(skill)
+    }
+
     /// Guard pinned to strict mode regardless of environment variables (for deterministic
     /// benchmarks and invariant checks).
     pub fn strict() -> Self {

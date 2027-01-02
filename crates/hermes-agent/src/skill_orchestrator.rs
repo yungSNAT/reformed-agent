@@ -168,16 +168,15 @@ fn slugify_skill_name(name: &str) -> String {
     deduped.trim_matches('-').to_string()
 }
 
-fn security_gate_skill_content(name: &str, body: &str) -> Result<(), String> {
+/// Judges the skill `name`, whose whole `SKILL.md` is `raw`.
+fn security_gate_skill_content(name: &str, raw: &str, body: &str) -> Result<(), String> {
     let probe = Skill {
         name: name.to_string(),
         content: body.to_string(),
         category: Some("external".to_string()),
         description: None,
     };
-    SkillGuard::for_loaded_skills()
-        .scan_security_only(&probe)
-        .map_err(|e| e.to_string())
+    SkillGuard::scan_loaded_file(raw, &probe).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -390,7 +389,7 @@ impl SkillOrchestrator {
             tracing::debug!("Skipping skill '{}' due to enabled/disabled filters", name);
             return;
         }
-        if let Err(err) = security_gate_skill_content(&name, body) {
+        if let Err(err) = security_gate_skill_content(&name, &content, body) {
             record_security_skip(security_skips, &name, &err);
             return;
         }
@@ -456,7 +455,7 @@ impl SkillOrchestrator {
         };
 
         let (_, body) = parse_frontmatter(&content);
-        if let Err(err) = security_gate_skill_content(&info.name, body) {
+        if let Err(err) = security_gate_skill_content(&info.name, &content, body) {
             return Some(format!(
                 "[Blocked skill '{}' by security policy: {}]",
                 info.name, err
@@ -517,7 +516,7 @@ impl SkillOrchestrator {
                         }
                     };
                     let (_, body) = parse_frontmatter(&content);
-                    if let Err(err) = security_gate_skill_content(&info.name, body) {
+                    if let Err(err) = security_gate_skill_content(&info.name, &content, body) {
                         let name = &info.name;
                         tracing::warn!(
                             "Skipping preloaded skill '{name}' due to security policy: {err}"
@@ -867,6 +866,28 @@ mod tests {
                 "1x invalid path [india]",
             )
         );
+    }
+
+    #[test]
+    fn a_shipped_skill_gets_a_command_and_loads() {
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../skills/productivity/airtable/SKILL.md"
+        );
+        let skills = tempfile::tempdir().unwrap();
+        let dir = skills.path().join("airtable");
+        fs::create_dir(&dir).unwrap();
+        fs::copy(shipped, dir.join("SKILL.md")).unwrap();
+
+        let mut orch = SkillOrchestrator::new(skills.path());
+        assert!(orch.scan_skill_commands().contains_key("/airtable"));
+        let invoked = orch
+            .build_skill_invocation_message("/airtable", "")
+            .unwrap();
+        assert!(!invoked.contains("[Blocked skill"), "{invoked}");
+        let (_, loaded, missing) = orch.build_preloaded_skills_prompt(&["airtable".to_string()]);
+        assert_eq!(loaded, ["airtable"]);
+        assert!(missing.is_empty());
     }
 
     #[test]
