@@ -559,7 +559,7 @@ fn annotate_model_not_found_error(
     };
     hermes_core::AgentError::Config(format!(
         "{}\nModel remediation suggestion: {} -> {} (close matches: {})",
-        err,
+        crate::providers::agent_error_message(&err),
         active_model,
         remediation.next_model,
         format_remediation_matches(&remediation.close_matches),
@@ -1200,6 +1200,22 @@ mod install_record_tests;
 #[cfg(test)]
 mod cli_chat_skills_extra_tests {
     use super::*;
+
+    #[test]
+    fn model_suggestion_keeps_the_status_and_omits_the_response_body() {
+        let error = annotate_model_not_found_error(
+            AgentError::LlmApi("API error 404 Not Found: upstream diagnostic".into()),
+            "local:typo",
+            Some(QueryModelRemediation {
+                next_model: "local:fixed".into(),
+                close_matches: vec!["fixed".into()],
+            }),
+        );
+        let message = error.to_string();
+        assert!(message.contains("HTTP 404"));
+        assert!(message.contains("local:typo -> local:fixed (close matches: fixed)"));
+        assert!(!message.contains("upstream diagnostic"));
+    }
 
     #[tokio::test]
     async fn cli_chat_skills_and_subcommands_cover_remaining_branches() {

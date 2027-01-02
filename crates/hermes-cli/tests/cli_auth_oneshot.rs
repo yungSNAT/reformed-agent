@@ -112,7 +112,11 @@ fn assert_oneshot_outcome(retry_succeeds: bool, vault: Option<&Path>, stdout: &s
     } else {
         let interactive = stderr.contains("not attached to an interactive terminal");
         assert!(interactive, "{stderr}");
-        assert!(stderr.contains("fixture OAuth token rejected"), "{stderr}");
+        assert!(
+            stderr.contains("Model provider returned HTTP 401."),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("fixture OAuth token rejected"), "{stderr}");
     }
 }
 

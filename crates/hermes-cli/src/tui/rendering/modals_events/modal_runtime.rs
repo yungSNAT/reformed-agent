@@ -674,52 +674,6 @@ pub(in crate::tui) const INTERRUPTED_ACTIVITY: &str = "⏹ interrupted after";
 /// Matches `STREAM_RECONNECT_MARKER` emitted by `hermes-agent` before replaying a dropped stream.
 const STREAM_RECONNECT_MARKER: &str = "\n\n[connection dropped mid tool-call; reconnecting...]\n\n";
 
-fn run_error_message(error: String) -> String {
-    let detail = error.trim_start_matches("LLM API error: ");
-    let Some(response) = detail
-        .strip_prefix("API error ")
-        .or_else(|| detail.strip_prefix("Bedrock API error "))
-    else {
-        if detail.starts_with("Authentication failed: Bedrock authorization failed:") {
-            return "Bedrock denied access. Check your credentials and model permissions.".into();
-        }
-        if detail.starts_with("HTTP request failed") {
-            if detail.contains("Refused cross-origin redirect") {
-                return "The model provider redirected to another site. Check its address.".into();
-            }
-            return "Could not reach the model provider. Check its address and your connection."
-                .into();
-        }
-        let includes_body = [
-            "response failed:",
-            "No choices in response (",
-            "Empty choices array (",
-            "Invalid Bedrock response shape:",
-            "Invalid Bedrock ConverseStream shape:",
-            "Bedrock model overloaded:",
-        ]
-        .into_iter()
-        .any(|prefix| detail.starts_with(prefix));
-        if includes_body || detail.contains(" | failover attempts failed:") {
-            return "The model provider could not finish the response. Try again.".into();
-        }
-        return error;
-    };
-
-    // The status is useful, but the response body can contain a whole page or private data.
-    let code = response.split([' ', ':']).next().unwrap_or_default();
-    let Ok(status) = reqwest::StatusCode::from_bytes(code.as_bytes()) else {
-        return "The model provider rejected the request. Check your provider settings.".into();
-    };
-    let hint = match status.as_u16() {
-        401 | 403 => "Check your sign-in and access to this model.",
-        429 => "Wait a moment before trying again.",
-        500..=599 => "Try again shortly.",
-        _ => "Check the model name and provider settings.",
-    };
-    format!("Model provider returned HTTP {code}. {hint}")
-}
-
 fn status_activity_message(message: &str) -> String {
     message
         .lines()
@@ -741,7 +695,7 @@ fn finish_failed_direct_run(app: &mut App, state: &mut TuiState, error: String) 
 }
 
 fn finish_failed_run(app: &mut App, state: &mut TuiState, error: String) {
-    let message = run_error_message(error);
+    let message = crate::providers::run_error_message(error);
     state.finish_processing_cycle("✖ failed after");
     state.status_message = format!("Error: {message}");
     state.push_activity(format!("✖ {message}"));

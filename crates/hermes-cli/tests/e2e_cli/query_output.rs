@@ -103,6 +103,37 @@ async fn chat_query_file_escapes_newlines_and_keeps_notices_on_stderr() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn query_errors_keep_the_status_without_the_provider_body() {
+    for (args, app) in [
+        (&["-z", "hello"][..], "0"),
+        (&["chat", "--query", "hello"][..], "0"),
+        (&["-z", "hello"][..], "1"),
+        (&["-z", "/init"][..], "0"),
+    ] {
+        let dir = home_with_notes();
+        let body = json!({"error": {"message": "<html>upstream diagnostic</html>"}});
+        let server = mock_provider(&dir, "", vec![(520, body)]).await;
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_reformed"));
+        command
+            .current_dir(dir.path())
+            .env("HERMES_HOME", dir.path())
+            .env("HERMES_ONESHOT_APP_RUNTIME", app)
+            .env_remove("HERMES_QUORUM_AUTO_ARM")
+            .args(args);
+        let output = run_query_command(command).await;
+        assert_eq!(output.status.code(), Some(1), "{args:?} app={app}");
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        for stream in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(stream).contains("upstream diagnostic"));
+        }
+        assert_eq!(
+            last_stderr_line(&output),
+            "Error: Model provider returned HTTP 520. Try again shortly."
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn provider_failure_does_not_emit_a_result() {
     let (_dir, output) = run_oneshot_with(
         home_with_notes(),
@@ -118,6 +149,10 @@ async fn provider_failure_does_not_emit_a_result() {
     .await;
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
+    assert_eq!(
+        last_stderr_line(&output),
+        "Error: Model provider returned HTTP 400. Check the model name and provider settings."
+    );
 }
 
 #[test]
