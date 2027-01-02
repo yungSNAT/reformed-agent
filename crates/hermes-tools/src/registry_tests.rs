@@ -534,6 +534,7 @@ fn a_server_name_counts_only_as_the_program_that_runs() {
         "grep -rn uvicorn . | head -3",
         "echo next dev server",
         "which vite && npm view vite version",
+        "python tools/check.py uvicorn",
     ] {
         assert_eq!(long_lived_foreground_error(command), None, "{command}");
     }
@@ -547,6 +548,11 @@ fn a_server_name_counts_only_as_the_program_that_runs() {
         "timeout 5m vite",
         "poetry run gunicorn app",
         "python -m uvicorn app:app",
+        ".venv/bin/python3.12 -m uvicorn app:app",
+        r".venv\Scripts\python.exe -m uvicorn app:app",
+        "/usr/bin/env uvicorn app:app",
+        r"C:\node\npx.exe vite",
+        "pipx run uvicorn app:app",
         "if true; then vite; fi",
         "npm install vite && vite",
         "sudo python3 -m http.server 8000",

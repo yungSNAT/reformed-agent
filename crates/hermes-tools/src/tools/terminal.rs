@@ -195,11 +195,13 @@ fn leads_to_a_program(before: &str) -> bool {
         "pipenv",
         "pdm",
         "conda",
+        "hatch",
+        "rye",
+        "pipx",
         "run",
         "x",
         "dlx",
-        "python",
-        "python3",
+        "py",
     ];
     let mut after_option = false;
     before.split_ascii_whitespace().all(|word| {
@@ -208,7 +210,12 @@ fn leads_to_a_program(before: &str) -> bool {
             || after_option
             || word.contains('=')
             || word.starts_with(|first: char| first.is_ascii_digit())
-            || LAUNCHERS.contains(&word)
+            || {
+                // `.venv/bin/python3.12` is `python` too.
+                let program = word.rsplit(['/', '\\']).next().unwrap_or(word);
+                let program = program.strip_suffix(".exe").unwrap_or(program);
+                program.starts_with("python") || LAUNCHERS.contains(&program)
+            }
     })
 }
 
