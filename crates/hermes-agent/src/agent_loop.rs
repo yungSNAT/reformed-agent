@@ -85,7 +85,10 @@ mod compaction_gate;
 pub(crate) mod cut_reply;
 mod delegation_origin;
 mod otel_genai;
+mod repeated_calls;
 mod repo_report_intent;
+
+use self::repeated_calls::RepeatedCallTracker;
 
 // Keep these includes in original item order. This split preserves the public
 // `agent_loop` module namespace while separating config, runtime state, loop
@@ -127,6 +130,7 @@ pub(crate) mod tests {
     include!("agent_loop/tests/refine_review.rs");
     include!("agent_loop/tests/tool_result_order.rs");
     include!("agent_loop/tests/tool_result_order_extra.rs");
+    include!("agent_loop/tests/repeated_call_note.rs");
 }
 
 #[cfg(test)]
