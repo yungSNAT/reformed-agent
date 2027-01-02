@@ -9,20 +9,26 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsStr;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-use hermes_config::pinned_dir::{PinnedDir, PinnedDirOpen, PinnedEntryKind};
-
+mod pinned_fs;
+mod scan;
 mod symbols;
 
+use pinned_fs::{checked_directories, index_file, open_workspace};
 #[cfg(test)]
-use symbols::MAX_IDENTIFIER_LEN;
+use pinned_fs::{
+    collect_source_files, in_directory, read_bounded_utf8, should_skip_dir, with_listing_stamp,
+};
+#[cfg(test)]
+use symbols::{extract_symbols, language_for_ext, MAX_IDENTIFIER_LEN};
 use symbols::{
-    contains_identifier, extract_symbols, is_indexable_source_path, language_for_ext,
-    looks_like_identifier, symbol_emoji,
+    find_content_references, is_indexable_source_path, looks_like_identifier, symbol_emoji,
+    SymbolTable,
 };
 
 const DEFAULT_MAX_INDEXED_FILES: usize = 4_000;
@@ -47,13 +53,37 @@ pub struct ReferenceHit {
     pub snippet: String,
 }
 
+#[derive(Debug, Default)]
+struct SeenFlag(AtomicBool);
+
+impl Clone for SeenFlag {
+    fn clone(&self) -> Self {
+        Self(AtomicBool::new(false))
+    }
+}
+
+impl SeenFlag {
+    fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
+
+    fn mark_once(&self) -> bool {
+        !self.0.swap(true, Ordering::Relaxed)
+    }
+
+    fn take(&mut self) -> bool {
+        std::mem::replace(self.0.get_mut(), false)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct IndexedFile {
-    language: String,
-    symbols: Vec<SymbolInfo>,
-    lines: Vec<String>,
+    language: &'static str,
+    symbols: SymbolTable,
+    content: String,
     /// The file's stamp when it was read; `None` when unknown, so it is read again.
     stamp: Option<Stamp>,
+    seen: SeenFlag,
 }
 
 /// A file's size and modification time. A refresh keeps a file whose stamp is unchanged
@@ -216,44 +246,28 @@ impl CodeIndex {
         if !self.config.enabled {
             return IndexStats::default();
         }
-        let mut stats = IndexStats::default();
         let Some(root) = open_workspace(&self.canonical_root) else {
             self.files.clear();
             self.last_refresh = Some(Instant::now());
-            self.last_stats = stats.clone();
-            return stats;
+            self.last_stats = IndexStats::default();
+            return IndexStats::default();
         };
-        let candidates = collect_source_files(&root, self.config.max_indexed_files);
-        stats.files_scanned = candidates.len();
-
-        let mut previous = std::mem::take(&mut self.files);
-        let mut next_files = HashMap::new();
-        for (path, stamp) in candidates {
-            let abs = self.workspace_root.join(&path);
-            let kept = previous
-                .remove(&abs)
-                .filter(|file| stamp.is_some() && file.stamp == stamp);
-            let indexed = match kept {
-                Some(file) => file,
-                None => {
-                    stats.files_read += 1;
-                    let Some(file) = index_file(&path, &root, self.config.max_file_bytes) else {
-                        continue;
-                    };
-                    // The listing's stamp, taken before the read: a change after it shows as
-                    // a new stamp in the next listing, so the file is read again.
-                    with_listing_stamp(file, stamp)
-                }
-            };
-            stats.files_indexed += 1;
-            stats.symbols_indexed += indexed.symbols.len();
-            next_files.insert(abs, indexed);
+        let outcome = scan::scan_workspace(
+            root,
+            &self.files,
+            self.config.max_indexed_files,
+            self.config.max_file_bytes,
+        );
+        self.files.retain(|_, file| file.seen.take());
+        if !outcome.new_files.is_empty() {
+            self.files.reserve(outcome.new_files.len());
+            for (rel, indexed) in outcome.new_files {
+                self.files.insert(rel, indexed);
+            }
         }
-
-        self.files = next_files;
         self.last_refresh = Some(Instant::now());
-        self.last_stats = stats.clone();
-        stats
+        self.last_stats = outcome.stats.clone();
+        outcome.stats
     }
 
     pub fn refresh_paths<I>(&mut self, paths: I)
@@ -274,24 +288,26 @@ impl CodeIndex {
             let Some(relative) = self.workspace_relative(&path) else {
                 continue;
             };
-            let abs = self.workspace_root.join(&relative);
             if let Some(indexed) = index_file(&relative, &root, self.config.max_file_bytes) {
-                self.files.insert(abs, indexed);
+                self.files.insert(relative.into_owned(), indexed);
             } else {
-                self.files.remove(&abs);
+                self.files.remove(relative.as_ref());
             }
         }
         self.last_refresh = Some(Instant::now());
     }
 
     fn workspace_relative<'a>(&self, path: &'a Path) -> Option<Cow<'a, Path>> {
-        let relative = if path.is_absolute() {
+        let mut relative = if path.is_absolute() {
             path.strip_prefix(&self.workspace_root)
                 .or_else(|_| path.strip_prefix(&self.canonical_root))
                 .ok()?
         } else {
             path
         };
+        while let Ok(stripped) = relative.strip_prefix(".") {
+            relative = stripped;
+        }
         if !relative.components().any(|c| c == Component::ParentDir) {
             return Some(Cow::Borrowed(relative));
         }
@@ -305,32 +321,31 @@ impl CodeIndex {
 
     pub fn list_file_symbols(&self, file_path: &Path, limit: usize) -> Vec<SymbolInfo> {
         self.workspace_relative(file_path)
-            .and_then(|path| self.files.get(&self.workspace_root.join(path)))
-            .map(|f| f.symbols.iter().take(limit).cloned().collect())
+            .and_then(|path| self.files.get(path.as_ref()))
+            .map(|f| f.symbols.to_symbol_infos(limit))
             .unwrap_or_default()
     }
 
     pub fn find_references(&self, symbol: &str, limit: usize) -> Vec<ReferenceHit> {
         let sym = symbol.trim();
-        if !looks_like_identifier(sym) {
+        if limit == 0 || !looks_like_identifier(sym) {
             return Vec::new();
         }
-        let mut out = Vec::new();
-        let mut paths: Vec<&PathBuf> = self.files.keys().collect();
-        paths.sort();
-        for path in paths {
-            let file = &self.files[path];
-            for (idx, line) in file.lines.iter().enumerate() {
-                if contains_identifier(line, sym) {
-                    out.push(ReferenceHit {
-                        path: path.clone(),
-                        line: idx + 1,
-                        snippet: truncate(line.trim(), 180),
-                    });
-                    if out.len() >= limit {
-                        return out;
-                    }
-                }
+        let mut out = Vec::with_capacity(limit.min(64));
+        let mut paths: Vec<&Path> = self.files.keys().map(PathBuf::as_path).collect();
+        paths.sort_unstable();
+        for rel in paths {
+            let file = &self.files[rel];
+            let remaining = limit - out.len();
+            find_content_references(&file.content, sym, remaining, |line, text| {
+                out.push(ReferenceHit {
+                    path: join_workspace_path(&self.workspace_root, rel),
+                    line,
+                    snippet: truncate(text.trim(), 180),
+                });
+            });
+            if out.len() >= limit {
+                return out;
             }
         }
         out
@@ -350,182 +365,82 @@ impl CodeIndex {
         let symbol_limit = max_symbols
             .unwrap_or(self.config.repo_map_max_symbols)
             .max(8);
-        let mut symbol_budget_left = symbol_limit;
-        let mut rows = BTreeMap::<String, Vec<SymbolInfo>>::new();
+        let top_paths = self.top_sorted_paths(file_limit);
+        let rows = self.collect_repo_map_rows(&top_paths, symbol_limit);
+        if rows.is_empty() {
+            return String::new();
+        }
+        format_repo_map(&rows)
+    }
 
-        let mut paths: Vec<PathBuf> = self.files.keys().cloned().collect();
-        paths.sort();
-        for abs in paths.into_iter().take(file_limit) {
-            let rel = abs
-                .strip_prefix(&self.workspace_root)
-                .unwrap_or(&abs)
-                .to_string_lossy()
-                .to_string();
-            let file = &self.files[&abs];
+    fn top_sorted_paths(&self, file_limit: usize) -> Vec<&Path> {
+        let mut paths: Vec<&Path> = self.files.keys().map(PathBuf::as_path).collect();
+        if paths.len() > file_limit {
+            paths.select_nth_unstable(file_limit - 1);
+            paths.truncate(file_limit);
+        }
+        paths.sort_unstable();
+        paths
+    }
+
+    fn collect_repo_map_rows<'a>(
+        &'a self,
+        paths: &[&'a Path],
+        symbol_limit: usize,
+    ) -> BTreeMap<String, (&'a IndexedFile, usize)> {
+        let mut symbol_budget_left = symbol_limit;
+        let mut rows = BTreeMap::new();
+        for &rel in paths {
+            let file = &self.files[rel];
             if symbol_budget_left == 0 {
                 break;
             }
             let take = file.symbols.len().min(symbol_budget_left).min(14);
             symbol_budget_left = symbol_budget_left.saturating_sub(take);
-            let symbols = file.symbols.iter().take(take).cloned().collect::<Vec<_>>();
-            rows.insert(format!("{rel} ({})", file.language), symbols);
+            rows.insert(
+                format!("{} ({})", rel.to_string_lossy(), file.language),
+                (file, take),
+            );
         }
-
-        if rows.is_empty() {
-            return String::new();
-        }
-
-        let mut out = String::from("## Repository Map (always-on code index)\n");
-        for (file, symbols) in rows {
-            out.push_str(&format!("- {file}\n"));
-            if symbols.is_empty() {
-                continue;
-            }
-            for sym in symbols {
-                out.push_str(&format!(
-                    "  - {} {} (line {})\n",
-                    symbol_emoji(&sym.kind),
-                    sym.name,
-                    sym.line
-                ));
-            }
-        }
-        truncate(&out, 7_500)
+        rows
     }
 }
 
-fn open_workspace(path: &Path) -> Option<PinnedDir> {
-    PinnedDir::open_tree(path).ok().flatten()
+fn join_workspace_path(root: &Path, rel: &Path) -> PathBuf {
+    let mut full = PathBuf::with_capacity(root.as_os_str().len() + rel.as_os_str().len() + 1);
+    full.push(root);
+    full.push(rel);
+    full
 }
 
-/// Reopen each component from the pinned workspace, never through a replaceable parent path.
-fn in_directory<T>(
-    root: &PinnedDir,
-    relative: &Path,
-    read: impl FnOnce(&PinnedDir) -> std::io::Result<T>,
-) -> Option<T> {
-    let dirs = checked_directories(root, relative)?;
-    // The root answers only for the empty path, never in place of another directory.
-    let dir = dirs
-        .last()
-        .map(|(_, dir)| dir)
-        .or_else(|| relative.as_os_str().is_empty().then_some(root))?;
-    read(dir).ok()
-}
-
-fn checked_directories<'a>(
-    root: &PinnedDir,
-    relative: &'a Path,
-) -> Option<Vec<(&'a OsStr, PinnedDir)>> {
-    let mut dirs = Vec::new();
-    for component in relative.components() {
-        match component {
-            Component::Normal(name) => {
-                let parent = dirs.last().map_or(root, |(_, dir)| dir);
-                let PinnedDirOpen::Opened(dir) = parent.open_child_dir_checked(name) else {
-                    return None;
-                };
-                dirs.push((name, dir));
-            }
-            Component::ParentDir => {
-                dirs.pop()?;
-            }
-            Component::CurDir => {}
-            Component::Prefix(_) | Component::RootDir => return None,
+fn format_repo_map(rows: &BTreeMap<String, (&IndexedFile, usize)>) -> String {
+    let mut out = String::with_capacity(4096);
+    out.push_str("## Repository Map (always-on code index)\n");
+    for (file_label, &(file, take)) in rows {
+        let _ = writeln!(out, "- {file_label}");
+        for (name, kind, line) in file.symbols.iter().take(take) {
+            let _ = writeln!(out, "  - {} {name} (line {line})", symbol_emoji(kind));
         }
     }
-    Some(dirs)
-}
-
-/// Up to `max_files` source files under `root`, each with its stamp from the directory listing
-/// (on Windows, without a further system call).
-fn collect_source_files(root: &PinnedDir, max_files: usize) -> Vec<(PathBuf, Option<Stamp>)> {
-    let mut out = Vec::new();
-    let mut stack = vec![PathBuf::new()];
-    while let Some(dir) = stack.pop() {
-        let Some(entries) = in_directory(root, &dir, PinnedDir::list_entries_with_stats) else {
-            continue;
-        };
-        for entry in entries {
-            let path = dir.join(entry.name);
-            if entry.kind == PinnedEntryKind::Directory && !should_skip_dir(&path) {
-                stack.push(path);
-            } else if entry.kind == PinnedEntryKind::RegularFile && is_indexable_source_path(&path)
-            {
-                let stamp = entry.modified.map(|modified| Stamp {
-                    len: entry.len,
-                    modified,
-                });
-                out.push((path, stamp));
-                if out.len() >= max_files {
-                    return out;
-                }
-            }
-        }
-    }
-    out
-}
-
-fn should_skip_dir(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-        return false;
-    };
-    matches!(
-        name,
-        ".git"
-            | "target"
-            | "node_modules"
-            | ".venv"
-            | "venv"
-            | ".next"
-            | ".cache"
-            | "dist"
-            | "build"
-            | "__pycache__"
-    )
-}
-
-fn with_listing_stamp(mut file: IndexedFile, stamp: Option<Stamp>) -> IndexedFile {
-    file.stamp = stamp;
-    file
-}
-
-fn read_bounded_utf8<R: std::io::Read>(reader: R, max_file_bytes: usize) -> Option<String> {
-    use std::io::Read as _;
-
-    let limit = (max_file_bytes as u64).saturating_add(1);
-    let mut buf = Vec::new();
-    reader.take(limit).read_to_end(&mut buf).ok()?;
-    if buf.len() > max_file_bytes {
-        return None;
-    }
-    String::from_utf8(buf).ok()
-}
-
-fn index_file(path: &Path, root: &PinnedDir, max_file_bytes: usize) -> Option<IndexedFile> {
-    let name = path.file_name()?;
-    let file = in_directory(root, path.parent()?, |dir| dir.open_regular_file(name))?;
-    let meta = file.metadata().ok()?;
-    if meta.len() > max_file_bytes as u64 {
-        return None;
-    }
-    let content = read_bounded_utf8(file, max_file_bytes)?;
-    let language = language_for_ext(path).to_string();
-    let symbols = extract_symbols(path, &content);
-    let lines = content.lines().map(str::to_string).collect::<Vec<_>>();
-    Some(IndexedFile {
-        language,
-        symbols,
-        lines,
-        stamp: Stamp::of(&meta),
-    })
+    truncate_in_place(out, 7_500)
 }
 
 fn truncate(input: &str, max_chars: usize) -> String {
-    if input.chars().count() <= max_chars {
+    let Some((cut, _)) = input.char_indices().nth(max_chars) else {
         return input.to_string();
-    }
-    let mut out = input.chars().take(max_chars).collect::<String>();
+    };
+    let mut out = String::with_capacity(cut + 3);
+    out.push_str(&input[..cut]);
+    out.push_str("...");
+    out
+}
+
+fn truncate_in_place(input: String, max_chars: usize) -> String {
+    let Some((cut, _)) = input.char_indices().nth(max_chars) else {
+        return input;
+    };
+    let mut out = String::with_capacity(cut + 3);
+    out.push_str(&input[..cut]);
     out.push_str("...");
     out
 }
@@ -535,3 +450,6 @@ mod tests;
 
 #[cfg(test)]
 mod security_tests;
+
+#[cfg(test)]
+mod parity_tests;
