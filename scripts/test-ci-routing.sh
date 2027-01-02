@@ -18,6 +18,17 @@ extract() {
 extract 'Classify changed paths' classify
 extract 'Docs/metadata fast-pass check' docs
 extract 'Check required test jobs' gate
+
+routing=$(tr -d '\r' < .github/workflows/ci.yml)
+grep -Fxq "  group: ci-\${{ github.event_name }}-\${{ github.event.pull_request.number || github.sha }}" <<< "$routing" || {
+    echo "Each ci push needs its own concurrency group" >&2
+    exit 1
+}
+grep -Fxq "  cancel-in-progress: \${{ github.event_name == 'pull_request' }}" <<< "$routing" || {
+    echo "Only a newer pull request run may cancel a running ci build" >&2
+    exit 1
+}
+
 export GITHUB_OUTPUT="$tmp/output" GITHUB_STEP_SUMMARY="$tmp/summary"
 git() {
     case "$1" in

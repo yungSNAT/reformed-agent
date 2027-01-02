@@ -12,9 +12,11 @@ on:
 permissions:
   contents: read
 
+# A pull request keeps only its newest run. Each push gets its own concurrency
+# group keyed on the commit, so every main commit's build finishes.
 concurrency:
-  group: ci-ready-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type != 'tag') }}
+  group: ci-ready-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Classifies changed files on ready pull requests so heavy legs can skip
