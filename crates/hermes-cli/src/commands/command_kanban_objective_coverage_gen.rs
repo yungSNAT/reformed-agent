@@ -353,32 +353,23 @@ fn kanban_command_validation_leaves_the_board_unchanged() {
             &["attachments"],
             "Usage: kanban attachments <task-id|title>",
         ),
-        (&["attachments", "missing"], "Task not found: missing"),
         (&["move"], move_usage),
         (&["move", "Unsorted"], move_usage),
         (
             &["move", "Unsorted", "later"],
             "Invalid lane `later`. Use: triage|todo|doing|blocked|done.",
         ),
-        (&["move", "missing", "done"], "Task not found: missing"),
         (&["claim"], "Usage: kanban claim <task-id|title> [assignee]"),
-        (&["claim", "missing", "Morgan"], "Task not found: missing"),
         (&["block"], block_usage),
         (&["block", "Unsorted", "  "], block_usage),
-        (
-            &["block", "missing", "waiting", "for totals"],
-            "Task not found: missing",
-        ),
         (
             &["done"],
             "Usage: kanban done <task-id|title> [summary] [--force]",
         ),
-        (&["done", "missing", "resolved"], "Task not found: missing"),
         (
             &["dispatch"],
             "Usage: kanban dispatch <task-id|title> [--force] [background-task-override]",
         ),
-        (&["dispatch", "missing"], "Task not found: missing"),
         (
             &["dispatch", "Unsorted"],
             "Specify or move the triage task before dispatching it.",
@@ -390,6 +381,20 @@ fn kanban_command_validation_leaves_the_board_unchanged() {
     ];
     for &(args, expected) in cases {
         assert_eq!(run_kanban_command(args).unwrap(), expected, "{args:?}");
+    }
+    for args in [
+        &["attachments", "missing"][..],
+        &["move", "missing", "done"],
+        &["claim", "missing", "Morgan"],
+        &["block", "missing", "waiting", "for totals"],
+        &["done", "missing", "resolved"],
+        &["dispatch", "missing"],
+    ] {
+        let error = run_kanban_command(args).unwrap_err().to_string();
+        assert!(
+            error.contains("Task not found: missing"),
+            "{args:?}: {error}"
+        );
     }
     assert!(run_kanban_command(&["init"])
         .unwrap()

@@ -120,7 +120,7 @@ async fn exercise_provenance(root: &Path, home: &Path) {
     plugins("remove", Some("Mock fixture")).await.unwrap();
     // A token in a source is refused before anything is cloned.
     let token = format!("https://{}@github.com/example/coverage-token.git", "typed");
-    plugins("install", Some(token.as_str())).await.unwrap();
+    plugins("install", Some(token.as_str())).await.unwrap_err();
     assert!(!plugin_root.join("coverage-token").exists());
     assert!(!fs::read_to_string(root.join("git.log")).unwrap().contains("coverage-token"));
 
@@ -259,8 +259,8 @@ async fn exercise_refs(root: &Path, home: &Path) {
 
     // A ref that names no commit fails the install and records nothing.
     // A ref with a control character in it is shown escaped.
-    install("coverage-escref", "bad\u{1b}[31mref").await.unwrap();
-    install("coverage-notcommit", "coverage-not-commit").await.unwrap();
+    install("coverage-escref", "bad\u{1b}[31mref").await.unwrap_err();
+    install("coverage-notcommit", "coverage-not-commit").await.unwrap_err();
     assert!(!plugin_root.join("coverage-notcommit").exists());
     assert_eq!(plugin_provenance::load(home).unwrap().plugins.len(), 1);
     assert!(!fs::read_dir(home)
@@ -315,7 +315,7 @@ async fn exercise_hostile(root: &Path, home: &Path) {
     };
 
     // An install of a tree that holds links is refused before it is placed.
-    plugins("install", Some("gh:example/coverage-linked")).await.unwrap();
+    plugins("install", Some("gh:example/coverage-linked")).await.unwrap_err();
     assert!(!plugin_root.join("coverage-linked").exists());
     assert!(!leftovers());
     assert!(plugin_provenance::load(home).unwrap().plugins.is_empty());

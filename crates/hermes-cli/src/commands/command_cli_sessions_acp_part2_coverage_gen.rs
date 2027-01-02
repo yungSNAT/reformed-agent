@@ -64,7 +64,6 @@ fn cli_export_disambiguates_subjects_and_output_paths() {
             "Exported 2 sessions to",
             "Exported 1 prompt to",
             "Exported 2 sessions to positional.html",
-            "Session 'missing' not found.",
             "No sessions found.",
             "\"id\": \"first-id\"",
         ],
@@ -135,7 +134,10 @@ async fn exports(home: &Path) {
     let mut args = options("export");
     args.session = Some("missing".into());
     args.output = Some("missing.json".into());
-    handle_cli_sessions(args).await.unwrap();
+    assert_config_error(
+        handle_cli_sessions(args).await.unwrap_err(),
+        "Session 'missing' not found.",
+    );
     assert!(!Path::new("missing.json").exists());
 
     let mut args = options("export");
@@ -156,7 +158,6 @@ fn delete_rename_and_prune_preserve_unselected_snapshots() {
     assert_output(
         &output,
         &[
-            "Session 'missing' not found.",
             "Delete session 'before'?",
             "Session renamed: before -> after",
             "0 session(s) match.",
@@ -181,7 +182,10 @@ async fn mutations(home: &Path) {
     );
     let mut args = options("delete");
     args.id = Some("missing".into());
-    handle_cli_sessions(args).await.unwrap();
+    assert_config_error(
+        handle_cli_sessions(args).await.unwrap_err(),
+        "Session 'missing' not found.",
+    );
     let mut args = options("delete");
     args.id = Some("befo".into());
     handle_cli_sessions(args).await.unwrap();

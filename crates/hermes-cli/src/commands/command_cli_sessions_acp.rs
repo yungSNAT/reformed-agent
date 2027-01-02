@@ -1297,10 +1297,11 @@ pub async fn handle_cli_sessions(
             )?;
             if snapshots.is_empty() {
                 if let Some(subject) = export_subject {
-                    println!("Session '{}' not found.", subject);
-                } else {
-                    println!("No sessions found.");
+                    return Err(hermes_core::AgentError::Config(format!(
+                        "Session '{subject}' not found."
+                    )));
                 }
+                println!("No sessions found.");
                 return Ok(());
             }
 
@@ -1344,8 +1345,9 @@ pub async fn handle_cli_sessions(
                 Some(snapshot) => snapshot.id.clone(),
                 None if only_rows => session_id,
                 None => {
-                    println!("Session '{}' not found.", session_id);
-                    return Ok(());
+                    return Err(hermes_core::AgentError::Config(format!(
+                        "Session '{session_id}' not found."
+                    )));
                 }
             };
             if !prompt_session_confirmation(

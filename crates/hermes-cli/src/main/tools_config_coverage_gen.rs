@@ -251,14 +251,21 @@ fn config_reports_usage_errors_and_unknown_names() {
         );
     }
 
-    let stdout = invoke_ok(root, &["config", "get", "coverage_unknown_key"]);
-    assert_line(&stdout, "Unknown config key: coverage_unknown_key");
-    let stdout = invoke_ok(root, &["config", "coverage-unknown-action"]);
-    assert_line(&stdout, "Unknown config action: 'coverage-unknown-action'.");
-    assert_line(
-        &stdout,
-        "Available: show, get, set, path, env-path, check, edit, migrate",
-    );
+    for (request, diagnostic) in [
+        (
+            &["config", "get", "coverage_unknown_key"][..],
+            "Unknown config key: coverage_unknown_key",
+        ),
+        (
+            &["config", "coverage-unknown-action"],
+            "Unknown config action: 'coverage-unknown-action'. Available: show, get, set, path, env-path, check, edit, migrate",
+        ),
+    ] {
+        assert_line(
+            &invoke(root, request),
+            &format!("coverage command result: config: {diagnostic}"),
+        );
+    }
 }
 
 #[test]

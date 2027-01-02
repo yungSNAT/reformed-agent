@@ -257,15 +257,15 @@ async fn handle_mcp_test(
         crate::mcp_config::redact_display(&srv)
     );
     let Some(config) = load_mcp_config_if_exists(&mcp_config_path)? else {
-        println!("No MCP config found.");
-        return Ok(());
+        return Err(hermes_core::AgentError::Config(
+            "No MCP config found.".into(),
+        ));
     };
     let Some(entry) = config.get(&srv) else {
-        println!(
+        return Err(hermes_core::AgentError::Config(format!(
             "Server '{}' not found in MCP config.",
             crate::mcp_config::redact_display(&srv)
-        );
-        return Ok(());
+        )));
     };
     print_mcp_server_details(&srv, entry);
     if entry.transport_kind() == McpTransportKind::Http {

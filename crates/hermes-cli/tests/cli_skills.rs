@@ -336,8 +336,9 @@ fn skills_cli_uninstall_updates_only_the_matching_lock_and_audit_records() {
 
     let stale = success_text(skills(root, &["uninstall", "stale-robin"]).assert());
     assert!(stale.contains("Skill 'stale-robin' not found locally, but removed stale lock entry"));
-    let absent = success_text(skills(root, &["uninstall", "absent"]).assert());
-    assert!(absent.contains("Skill 'absent' not found."));
+    let absent = skills(root, &["uninstall", "absent"]).assert().failure();
+    let absent = String::from_utf8_lossy(&absent.get_output().stderr).into_owned();
+    assert!(absent.contains("Skill 'absent' not found."), "{absent}");
     let check = success_text(skills(root, &["check", "heron-notes"]).assert());
     assert!(check.contains("Skill 'heron-notes' not found."));
 
