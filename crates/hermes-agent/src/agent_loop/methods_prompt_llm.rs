@@ -834,13 +834,7 @@ impl AgentLoop {
                     }
                     let err_str = e.to_string();
                     let class = classify_error(&err_str);
-                    let err_preview = &err_str[..err_str.floor_char_boundary(200)];
-                    tracing::warn!(
-                        attempt,
-                        error_class = ?class,
-                        "LLM API error: {}",
-                        err_preview
-                    );
+                    tracing::warn!(attempt, error_class = ?class, "LLM request failed");
 
                     match class {
                         ErrorClass::Auth => {
@@ -938,10 +932,9 @@ impl AgentLoop {
                                                 );
                                                 return Ok(resp);
                                             }
-                                            Err(fallback_err) => {
+                                            Err(_) => {
                                                 tracing::warn!(
-                                                    "Fallback tool-capable retry failed: {}",
-                                                    fallback_err
+                                                    "Fallback tool-capable retry failed"
                                                 );
                                             }
                                         }
@@ -1342,20 +1335,13 @@ impl AgentLoop {
                                         next_attempt, total_attempts
                                     ),
                                 );
-                                tracing::warn!(
-                                    "Streaming attempt {}/{} failed after partial tool-call data; retrying: {}",
-                                    failed_attempt,
-                                    total_attempts,
-                                    err
-                                );
-                            } else {
-                                tracing::warn!(
-                                    "Streaming attempt {}/{} failed before deltas; retrying: {}",
-                                    failed_attempt,
-                                    total_attempts,
-                                    err
-                                );
                             }
+                            tracing::warn!(
+                                failed_attempt,
+                                total_attempts,
+                                partial_tool = should_retry_for_partial_tool,
+                                "Streaming attempt failed, retrying"
+                            );
                             stream_attempt += 1;
                             continue 'stream_attempt;
                         }

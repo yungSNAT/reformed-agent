@@ -95,27 +95,15 @@ async fn init_cli_environment(
     })
 }
 
-async fn run_oneshot_app_runtime(cli: &Cli, prompt: &str) -> ExitCode {
+async fn run_oneshot_app_runtime(cli: &Cli, prompt: &str) -> Result<(), AgentError> {
     refuse_query_options(
         cli,
         "do not apply to one-shot runs that HERMES_ONESHOT_APP_RUNTIME or HERMES_QUORUM_AUTO_ARM sends to the app runtime. Unset them to use the flags",
     );
-    let mut app = match App::new(cli.clone()).await {
-        Ok(app) => app,
-        Err(err) => {
-            eprintln!("Error: {}", err);
-            std::process::exit(1);
-        }
-    };
-    if let Err(err) = app.handle_input(prompt).await {
-        eprintln!("Error: {}", err);
-        // `exit` skips destructors; dropping the app releases any
-        // cloud browser session its tools hold.
-        drop(app);
-        std::process::exit(1);
-    }
+    let mut app = App::new(cli.clone()).await?;
+    app.handle_input(prompt).await?;
     print_app_oneshot_result(&app);
-    ExitCode::SUCCESS
+    Ok(())
 }
 
 async fn run_oneshot_mode(
@@ -124,37 +112,33 @@ async fn run_oneshot_mode(
     prompt: &str,
     model_hint: Option<&str>,
 ) -> ExitCode {
-    match handle_local_slash_query(cli.clone(), prompt).await {
-        Ok(true) => return ExitCode::SUCCESS,
-        Ok(false) => {}
-        Err(err) => {
-            eprintln!("Error: {}", err);
-            std::process::exit(1);
+    let result = match handle_local_slash_query(cli.clone(), prompt).await {
+        Ok(true) => Ok(()),
+        Ok(false) if oneshot_should_use_app_runtime(prompt) => {
+            run_oneshot_app_runtime(cli, prompt).await
         }
-    }
-    if oneshot_should_use_app_runtime(prompt) {
-        return run_oneshot_app_runtime(cli, prompt).await;
-    }
-    let (skill, yolo) = match effective_command {
-        CliCommand::Chat(args) => (args.preload_skill, args.yolo),
-        _ => (None, false),
+        Ok(false) => {
+            let (skill, yolo) = match effective_command {
+                CliCommand::Chat(args) => (args.preload_skill, args.yolo),
+                _ => (None, false),
+            };
+            let mut result =
+                run_cli_chat_query(cli, Some(prompt.to_owned()), skill.clone(), yolo).await;
+            // Interactive auth repair can prompt and write human-readable output.
+            if let (hermes_cli::cli::QueryOutput::Text, Err(err)) = (cli.output_format, &result) {
+                if let Some(provider) =
+                    oneshot_auto_verify_oauth_provider(err, cli.provider.as_deref(), model_hint)
+                {
+                    result =
+                        retry_oneshot_oauth_repair(cli, &provider, prompt, skill, yolo, model_hint)
+                            .await;
+                }
+            }
+            result.map(exit_on_run_limit)
+        }
+        Err(err) => Err(err),
     };
-    let mut result = run_cli_chat_query(cli, Some(prompt.to_owned()), skill.clone(), yolo).await;
-    // Interactive auth repair can prompt and write human-readable output.
-    if let (hermes_cli::cli::QueryOutput::Text, Err(err)) = (cli.output_format, &result) {
-        if let Some(provider) =
-            oneshot_auto_verify_oauth_provider(err, cli.provider.as_deref(), model_hint)
-        {
-            result =
-                retry_oneshot_oauth_repair(cli, &provider, prompt, skill, yolo, model_hint).await;
-        }
-    }
-    if let Err(e) = result.map(exit_on_run_limit) {
-        eprintln!("Error: {}", e);
-        hermes_cli::commands::leave_worktree();
-        std::process::exit(1);
-    }
-    ExitCode::SUCCESS
+    finish_dispatch_outcome(CliDispatchOutcome::Result(result))
 }
 
 async fn retry_oneshot_oauth_repair(

@@ -11,7 +11,7 @@ fn finish_dispatch_outcome(outcome: CliDispatchOutcome) -> ExitCode {
         CliDispatchOutcome::Exit(code) => code,
         CliDispatchOutcome::Result(Ok(())) => ExitCode::SUCCESS,
         CliDispatchOutcome::Result(Err(e)) => {
-            eprintln!("Error: {}", e);
+            eprintln!("Error: {}", hermes_cli::providers::agent_error_message(&e));
             hermes_cli::commands::leave_worktree();
             std::process::exit(1);
         }
