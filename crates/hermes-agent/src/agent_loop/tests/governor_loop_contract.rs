@@ -582,3 +582,85 @@ async fn reliability_guard_routes_both_loops_to_backup_after_tool_failures() {
         assert_eq!(last.content.as_deref(), Some(RECOVERED));
     }
 }
+
+#[tokio::test]
+async fn only_repeated_tool_failures_move_the_turn_to_another_model() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = AgentConfig {
+        model: "openai:fixture-model".into(),
+        hermes_home: Some(directory.path().display().to_string()),
+        skip_memory: true,
+        skip_context_files: true,
+        code_index_enabled: false,
+        ..Default::default()
+    };
+    config.retry.fallback_model = Some(format!("openai:{BACKUP_MODEL}"));
+    let agent = AgentLoop::new(
+        config,
+        Arc::new(ToolRegistry::new()),
+        Arc::new(GuardProvider::default()),
+    );
+    let new_state = || {
+        agent.init_run_state(
+            vec![Message::user("Try the fixture tool.")],
+            None,
+            &RunMode::Blocking,
+        )
+    };
+
+    // Replies of 10 minutes each, and every tool call fine.
+    let mut state = new_state().await;
+    state.governor_llm_latency_window.push_back(600_000);
+    let history = state.ctx.get_messages().len();
+    for _ in 0..2 {
+        let (route, model, ..) = agent.prepare_turn_route_and_governor(&mut state);
+        assert!(route.is_none());
+        assert_eq!(model, "openai:fixture-model");
+    }
+    assert!(state.forced_runtime_route.is_none());
+    assert_eq!(state.ctx.get_messages().len(), history);
+
+    let backup = format!("openai:{BACKUP_MODEL}");
+    for (error_turns, error_degraded, already_moved_to, expected) in [
+        (0, false, None, None),
+        (1, true, None, None),
+        (2, true, None, Some(backup.as_str())),
+        (3, true, None, Some(backup.as_str())),
+        // The governor is off.
+        (2, false, None, None),
+        (2, true, Some("openai:chosen"), Some("openai:chosen")),
+    ] {
+        for latency_degraded in [false, true] {
+            let mut state = new_state().await;
+            state.forced_runtime_route =
+                already_moved_to.map(|model| agent.turn_route_reliability_guard(model.into()));
+            let runtime = GovernorRuntimeState {
+                avg_llm_latency_ms: latency_degraded.then_some(600_000.0),
+                avg_tool_error_rate: 0.0,
+                consecutive_error_turns: error_turns,
+            };
+            let governor = TurnGovernor {
+                max_tokens: None,
+                tool_concurrency: 1,
+                pressure: 0.0,
+                latency_degraded,
+                error_degraded,
+            };
+            agent.maybe_activate_reliability_guard(
+                &mut state,
+                already_moved_to.unwrap_or("openai:fixture-model"),
+                None,
+                &runtime,
+                &governor,
+            );
+            assert_eq!(
+                state
+                    .forced_runtime_route
+                    .as_ref()
+                    .map(|route| route.model.as_str()),
+                expected,
+                "{error_turns} failed turns, slow: {latency_degraded}"
+            );
+        }
+    }
+}

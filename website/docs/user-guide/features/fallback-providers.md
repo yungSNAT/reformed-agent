@@ -16,10 +16,12 @@ This page covers the fallback list, and the side tasks that have a model of thei
 
 ## Primary Model Fallback
 
-Hermes uses your fallback list at 2 moments:
+Hermes uses your fallback list at 2 main moments:
 
 - **When a request fails.** Hermes sends the request again with the model name of each entry, **to the provider that you are already using**. It does not change to the entry's provider.
 - **When a session starts.** If your main provider has no credentials, a chat session or the messaging gateway starts with the first entry whose provider has them. `reformed chat -q` does not do this.
+
+Failed tool calls can also change the model. When calls fail in 2 turns in a row, the rest of that run uses the first fallback entry, at the entry's own provider. Without a list, `openai` models and OpenAI models from Nous Portal use a built-in backup model. A slow reply never changes the model. To turn this off, set `HERMES_PERFORMANCE_GOVERNOR=0`.
 
 ### Configuration
 
