@@ -190,6 +190,13 @@ impl FileSettings {
                 *models = provider.models.clone().into();
             }
         }
+        // So can `mcp_servers`, where one file's headers would go to the address in another.
+        if let Some(servers) = said
+            .get_mut("mcp_servers")
+            .filter(|servers| servers.is_mapping())
+        {
+            *servers = serde_yaml::to_value(&alone.mcp_servers).unwrap_or_default();
+        }
         Self { said, alone }
     }
 

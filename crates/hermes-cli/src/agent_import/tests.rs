@@ -236,6 +236,25 @@ fn unreadable_config_stops_the_mcp_import_and_fails() {
     assert!(!home.join("mcp_servers.json").exists());
 }
 
+/// Saving writes back only the servers that loaded, so it would delete `search`.
+#[test]
+fn named_servers_stop_the_mcp_import_and_stay_as_written() {
+    let root = claude_fixture();
+    let home = root.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let config = "mcp_servers:\n  search:\n    command: npx\n    args: [\"-y\", search]\n";
+    std::fs::write(home.join("config.yaml"), config).unwrap();
+
+    let report = import_agent(&claude_request(&root.path().join(".claude"), &home, true));
+
+    assert!(report.failed);
+    let text = report.lines.join("\n");
+    assert!(text.contains("its mcp_servers is a mapping"), "{text}");
+    let saved = std::fs::read_to_string(home.join("config.yaml")).unwrap();
+    assert_eq!(saved, config);
+    assert!(!home.join("mcp_servers.json").exists());
+}
+
 include!("tests/codex_sources.rs");
 
 /// Every file under `dir`, as text.

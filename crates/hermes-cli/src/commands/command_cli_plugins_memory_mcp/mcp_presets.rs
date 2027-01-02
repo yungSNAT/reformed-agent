@@ -6,6 +6,7 @@ fn remove_preset_profile_locked(
     server_name: &str,
     remove_profile: impl FnOnce(&Path) -> Result<(), hermes_core::AgentError>,
 ) -> Result<(), hermes_core::AgentError> {
+    refuse_named_servers(config_dir)?;
     let mcp_auth_path = config_dir.join(mcp_auth::MCP_AUTH_FILENAME);
     mcp_auth::with_mcp_config_lock_in(config_dir, |config_lock| {
         if mcp_auth::has_existing_auth_or_stage_in(config_dir, &mcp_auth_path)? {

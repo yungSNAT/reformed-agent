@@ -138,6 +138,16 @@ fn remove_mcp_auth_and_json_sync(
     })
 }
 
+/// Saving writes back only the servers that loaded, and a named one may have been left out.
+fn refuse_named_servers(config_dir: &Path) -> Result<(), hermes_core::AgentError> {
+    if crate::agent_import::has_named_servers(&config_dir.join("config.yaml")) {
+        return Err(hermes_core::AgentError::Config(
+            "mcp_servers in config.yaml is a mapping. Edit the server there instead.".into(),
+        ));
+    }
+    Ok(())
+}
+
 async fn remove_mcp_server(
     config_dir: &Path,
     selected: Option<String>,
@@ -147,6 +157,7 @@ async fn remove_mcp_server(
             "Missing server name. Usage: reformed mcp remove <name>".into(),
         )
     })?;
+    refuse_named_servers(config_dir)?;
     let dir = config_dir.to_path_buf();
     let srv_clone = srv.clone();
     let (removed_auth, json_status) =
