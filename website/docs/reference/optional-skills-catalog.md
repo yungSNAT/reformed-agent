@@ -235,6 +235,7 @@ reformed skills uninstall <skill-name>
 | [**code-wiki**](/user-guide/skills/optional/software-development/software-development-code-wiki) | Generate wiki docs + Mermaid diagrams for any codebase. |
 | [**grill-me**](/user-guide/skills/optional/software-development/software-development-grill-me) | Adversarial plan interview before implementation. |
 | [**pr-lens**](/user-guide/skills/optional/software-development/software-development-pr-lens) | Draw code changes as animated architecture/data-flow SVGs. |
+| [**python-to-rust-plugin-port**](/user-guide/skills/optional/software-development/software-development-python-to-rust-plugin-port) | Port Python plugins to Rust with tested registration. |
 | [**rest-graphql-debug**](/user-guide/skills/optional/software-development/software-development-rest-graphql-debug) | Debug REST/GraphQL APIs: status codes, auth, schemas, repro. |
 
 ## Web Development

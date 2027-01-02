@@ -45,6 +45,43 @@ fn yaml_strings_are_escaped_and_whitespace_collapsed() {
 }
 
 #[test]
+fn only_explicit_reformed_skills_omit_the_upstream_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (name, compatibility) in [
+        ("port", "Reformed Agent"),
+        ("other", "Requires Reformed Agent"),
+    ] {
+        let skill = root.join("optional-skills/dev").join(name);
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(
+            skill.join("SKILL.md"),
+            format!(
+                "---\nname: {name}\ncompatibility: {compatibility}\n---\n\nRun `cargo test`.\n"
+            ),
+        )
+        .unwrap();
+    }
+    fs::create_dir_all(root.join("website/docs/reference")).unwrap();
+    fs::write(root.join("website/sidebars.ts"), SKILLS_BLOCK).unwrap();
+    run(WebsiteArgs {
+        repo_root: root.to_string_lossy().into_owned(),
+    })
+    .unwrap();
+
+    let pages = root.join("website/docs/user-guide/skills/optional/dev");
+    for (name, upstream) in [("port", false), ("other", true)] {
+        let page = fs::read_to_string(pages.join(format!("dev-{name}.md"))).unwrap();
+        assert!(page.contains("Run `cargo test`."));
+        assert_eq!(
+            page.contains("written for upstream Hermes Agent"),
+            upstream,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn sidebar_skills_block_is_replaced_by_the_catalog_links() {
     let text = format!("x\n{SKILLS_BLOCK_START}          items: [{{ a: 1 }}],\n        }},\ny\n");
     assert_eq!(

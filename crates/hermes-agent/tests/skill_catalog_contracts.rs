@@ -5,6 +5,9 @@ use std::{fs, path::Path};
 
 use hermes_agent::skill_orchestrator::SkillOrchestrator;
 
+#[path = "../../../optional-skills/software-development/python-to-rust-plugin-port/references/rust-plugin-template.rs"]
+mod plugin_template;
+
 fn write_skill(root: &Path, directory: &str, content: &[u8]) {
     let directory = root.join(directory);
     fs::create_dir_all(&directory).unwrap();

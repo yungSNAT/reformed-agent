@@ -434,14 +434,19 @@ fn render_page(skill: &Skill, index: &BTreeMap<String, &Meta>, p: &Patterns) -> 
     let body = rewrite_relative_links(&body, meta, &p.link, &p.scheme);
     let body = mdx_escape_body(&body, &p.tag);
     let description = mdx_escape_body(&description, &p.tag);
+    let upstream_note = if skill.fm_str("compatibility").trim() == "Reformed Agent" {
+        ""
+    } else {
+        "The commands, `~/.hermes` paths and Python below are the skill's own instructions, \
+         written for upstream Hermes Agent.\n\n"
+    };
     format!(
         "---\ntitle: \"{fm_title}\"\nsidebar_label: \"{label}\"\ndescription: \"{fm_desc}\"\ntoc_max_heading_level: 2\n---\n\n\
          {GENERATED_NOTE}\n\n# {display}\n\n{description}\n\n## Skill metadata\n\n\
          | Field | Value |\n|---|---|\n{info}\n\n## Reference: full SKILL.md\n\n:::info\n\
          The following is the complete skill definition that Reformed Agent loads when this skill is triggered. \
          This is what the agent sees as instructions when the skill is active.\n:::\n\n\
-         The commands, `~/.hermes` paths and Python below are the skill's own instructions, \
-         written for upstream Hermes Agent.\n\n{body}\n"
+         {upstream_note}{body}\n"
     )
 }
 
