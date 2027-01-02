@@ -1209,7 +1209,7 @@ fn configured_cron_toolsets(config: &GatewayConfig) -> Vec<String> {
         .unwrap_or_else(|| vec![CRON_DEFAULT_TOOLSET.to_string()])
 }
 
-fn canonical_cron_toolset_token(token: &str) -> String {
+pub(crate) fn canonical_cron_toolset_token(token: &str) -> String {
     let token = token.trim().to_ascii_lowercase();
     match token.as_str() {
         "image-gen" | "imagegen" => "image_gen".to_string(),

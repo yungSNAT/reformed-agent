@@ -17,8 +17,10 @@ use serde_json::{json, Value};
 use hermes_core::time::rfc3339_z;
 use hermes_core::ToolError;
 use hermes_tools::tools::cronjob::CronjobBackend;
+use hermes_tools::{ToolRegistry, ToolsetManager};
 
 use crate::job::{CronJob, JobStatus};
+use crate::runner::canonical_cron_toolset_token;
 use crate::scheduler::{CronError, CronScheduler};
 
 /// A [`CronjobBackend`] that delegates to a running [`CronScheduler`].
@@ -101,6 +103,24 @@ fn may_manage(creator: &crate::CronJobOwner, job: &CronJob) -> bool {
             .owner
             .as_ref()
             .is_some_and(|owner| crate::owner::same_owner_identity(owner, creator))
+}
+
+/// Leaves `owner` only the tools of `toolset` that the creator may give to a job.
+fn limit_to_toolset(owner: &mut crate::CronJobOwner, toolset: &str) -> Result<(), ToolError> {
+    let manager = ToolsetManager::new(Arc::new(ToolRegistry::new()));
+    let tools = manager
+        .resolve_toolset_unfiltered(&canonical_cron_toolset_token(toolset))
+        .map_err(|_| {
+            let known = manager.list_toolsets().join(", ");
+            ToolError::InvalidParams(format!("unknown toolset '{toolset}'. Use one of: {known}"))
+        })?;
+    owner.tool_scope.retain(|tool| tools.contains(tool));
+    if owner.tool_scope.is_empty() {
+        return Err(ToolError::InvalidParams(format!(
+            "toolset '{toolset}' has no tool that cron jobs may use here"
+        )));
+    }
+    Ok(())
 }
 
 fn normalize_context_from_refs(raw: &Value) -> Result<Option<Vec<String>>, ToolError> {
@@ -256,10 +276,6 @@ impl CronjobBackend for ScheduledCronjobBackend {
         if !name.trim().is_empty() {
             job.name = Some(name.to_string());
         }
-        if let Some(ts) = toolset.filter(|s| !s.trim().is_empty()) {
-            // Toolset arrives as a simple name; store it as a single-skill hint.
-            job.skills = Some(vec![ts.to_string()]);
-        }
         if let Some(script) = script {
             let trimmed = script.trim();
             if !trimmed.is_empty() {
@@ -283,7 +299,11 @@ impl CronjobBackend for ScheduledCronjobBackend {
                 "Script jobs require a local CLI creator".into(),
             ));
         }
-        job.owner = Some(creator.clone());
+        let mut owner = creator.clone();
+        if let Some(toolset) = toolset.map(str::trim).filter(|s| !s.is_empty()) {
+            limit_to_toolset(&mut owner, toolset)?;
+        }
+        job.owner = Some(owner);
 
         let id = self
             .scheduler
@@ -637,7 +657,7 @@ mod tests {
                 "report",
                 "0 * * * *",
                 "summarise",
-                Some("reports"),
+                None,
                 Some(&json!(" ")),
                 None,
                 None,
@@ -708,7 +728,7 @@ mod tests {
         assert_eq!((utc.minute(), utc.second()), (15, 0));
         assert!(next_run > before_update);
         assert!(next_run <= after_update + jiff::SignedDuration::from_secs(3_600));
-        assert_eq!(saved.skills, Some(vec!["reports".into()]));
+        assert_eq!(saved.skills, None);
         assert_eq!(saved.context_from, None);
         assert_eq!(saved.workdir, None);
 

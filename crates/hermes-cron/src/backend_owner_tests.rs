@@ -243,3 +243,53 @@ async fn the_terminal_owner_manages_every_job_including_ones_without_a_creator()
     backend.remove(&chat_id).await.unwrap();
     assert!(scheduler.list_jobs().await.is_empty());
 }
+
+#[tokio::test]
+async fn a_toolset_limits_the_tools_of_the_job() {
+    let dir = tempdir().unwrap();
+    let scheduler = Arc::new(cron_scheduler_for_data_dir(dir.path().to_owned()));
+    let scope = ["terminal", "web_search", "write_file"].map(String::from);
+    let owner = crate::CronJobOwner::local_cli(scope.to_vec());
+    let backend = ScheduledCronjobBackend::new(scheduler.clone()).with_creator(owner);
+    let create = async |toolset| {
+        let created = backend.create(
+            "news",
+            "0 * * * *",
+            "check news",
+            toolset,
+            None,
+            None,
+            None,
+            None,
+        );
+        created.await
+    };
+    for (toolset, expected) in [
+        (None, scope.as_slice()),
+        (Some("  "), &scope),
+        (Some("web"), &scope[1..2]),
+        (Some(" File "), &scope[2..]),
+    ] {
+        let created: Value = serde_json::from_str(&create(toolset).await.unwrap()).unwrap();
+        let job = scheduler
+            .get_job(created["id"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(job.owner.unwrap().tool_scope, expected, "{toolset:?}");
+        assert_eq!(job.skills, None, "{toolset:?}");
+    }
+    for (toolset, message) in [
+        ("wbe", "unknown toolset 'wbe'"),
+        (
+            "browser",
+            "toolset 'browser' has no tool that cron jobs may use",
+        ),
+    ] {
+        let error = create(Some(toolset)).await.unwrap_err();
+        assert!(
+            matches!(&error, ToolError::InvalidParams(text) if text.contains(message)),
+            "{error}"
+        );
+    }
+    assert_eq!(scheduler.list_jobs().await.len(), 4);
+}

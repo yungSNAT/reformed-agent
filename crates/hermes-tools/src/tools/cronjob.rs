@@ -180,7 +180,7 @@ fn runtime_schema_props(props: &mut IndexMap<String, Value>) {
         "toolset".into(),
         json!({
             "type": "string",
-            "description": "Toolset to assign to the cron job's agent"
+            "description": "Toolset that the cron job's agent is limited to, such as `web`. Without it the agent gets every tool that cron jobs may use. Set on create only."
         }),
     );
     props.insert(

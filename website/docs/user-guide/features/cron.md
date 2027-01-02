@@ -495,16 +495,16 @@ hermes tools
 # → toggle toolsets on/off just like you would for Telegram/Discord/etc.
 ```
 
-Tighter per-job control is available via the `enabled_toolsets` field on `cronjob.create` (or on an existing job via `cronjob.update`):
+To limit a single job further, pass `toolset` when you create it:
 
 ```text
 cronjob(action="create", name="weekly-news-summary",
         schedule="every sunday 9am",
-        enabled_toolsets=["web", "file"],      # just web + file, no terminal/browser/etc.
-        prompt="Summarize this week's AI news: ...")
+        toolset="web",      # just web, no terminal/browser/etc.
+        task="Summarize this week's AI news: ...")
 ```
 
-When `enabled_toolsets` is set on a job it wins; otherwise the `hermes tools` cron-platform config wins; otherwise Hermes falls back to the built-in defaults. This matters for cost control: carrying `moa`, `browser`, `delegation` into every tiny "fetch news" job bloats the tool-schema prompt on every LLM call.
+The job then gets only the tools of that toolset that the `hermes tools` cron-platform config allows too. An unknown toolset, or one without an allowed tool, is refused. It cannot be changed on an existing job. This matters for cost control: carrying `moa`, `browser`, `delegation` into every tiny "fetch news" job bloats the tool-schema prompt on every LLM call.
 
 ### Skipping the agent entirely: `wakeAgent`
 
