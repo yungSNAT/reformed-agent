@@ -477,11 +477,12 @@ impl SearchBackend for LocalSearchBackend {
         let fetch_limit = if context > 0 {
             max.saturating_add(offset).saturating_add(200)
         } else {
-            max.saturating_add(offset)
+            // One past the page, so that a cut page is known to be cut.
+            max.saturating_add(offset).saturating_add(1)
         };
 
         let mut found = ContentMatches {
-            count_all: output_mode == "count",
+            count_all: matches!(output_mode, "count" | "files_only"),
             ..ContentMatches::default()
         };
 
@@ -609,6 +610,11 @@ fn with_skipped(mut result: Value, skipped: &Skipped) -> String {
 }
 
 impl ContentMatches {
+    /// Whether the search may stop. Counts and file lists need every file.
+    fn is_full(&self, fetch_limit: usize) -> bool {
+        !self.count_all && self.matches.len() >= fetch_limit
+    }
+
     fn add_file(
         &mut self,
         path: &std::path::Path,
@@ -643,7 +649,7 @@ impl ContentMatches {
                 }
             }
             next = end;
-            if !self.count_all && self.matches.len() == fetch_limit {
+            if self.is_full(fetch_limit) {
                 break;
             }
         }
@@ -798,14 +804,14 @@ impl LocalSearchBackend {
         found: &mut ContentMatches,
         depth: u32,
     ) {
-        if found.matches.len() >= ctx.fetch_limit || depth >= MAX_SEARCH_DEPTH {
+        if found.is_full(ctx.fetch_limit) || depth >= MAX_SEARCH_DEPTH {
             return;
         }
         let Ok(mut entries) = tokio::fs::read_dir(real).await else {
             return;
         };
         while let Ok(Some(entry)) = entries.next_entry().await {
-            if found.matches.len() >= ctx.fetch_limit {
+            if found.is_full(ctx.fetch_limit) {
                 break;
             }
             let real = entry.path();
@@ -1110,6 +1116,64 @@ mod tests {
             assert_eq!(result["strategy"], strategy);
             assert_eq!(result["replacements"], 1);
             assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn only_a_page_of_matches_stops_a_search_early() {
+        let re = Regex::new("needle").unwrap();
+        for (count_all, stops) in [(false, true), (true, false)] {
+            let mut found = ContentMatches {
+                count_all,
+                ..ContentMatches::default()
+            };
+            assert!(!found.is_full(2));
+            let text = "needle\n".repeat(5);
+            found.add_file(std::path::Path::new("a.txt"), &text, &re, 0, 2);
+            assert_eq!(found.is_full(2), stops);
+            assert_eq!(found.counts["a.txt"], if stops { 2 } else { 5 });
+        }
+    }
+
+    #[tokio::test]
+    async fn search_modes_report_every_file_and_say_when_a_page_is_cut() {
+        let tmp = tempfile::tempdir().unwrap();
+        for dir in ["a", "b"] {
+            tokio::fs::create_dir(tmp.path().join(dir)).await.unwrap();
+            for file in 0..3 {
+                let path = tmp.path().join(dir).join(format!("f{file}.txt"));
+                tokio::fs::write(path, "needle here\n".repeat(30))
+                    .await
+                    .unwrap();
+            }
+        }
+        let search = async |mode, limit, offset| -> Value {
+            let root = tmp.path().to_str().unwrap();
+            let raw = LocalSearchBackend::new()
+                .search_content("needle", root, None, limit, offset, Some(mode), None)
+                .await
+                .unwrap();
+            serde_json::from_str(&raw).unwrap()
+        };
+
+        let count = search("count", None, None).await;
+        assert_eq!(count["total"], 180);
+        assert_eq!(count["counts"].as_object().unwrap().len(), 6);
+
+        let files = search("files_only", Some(4), Some(1)).await;
+        assert_eq!(files["total"], 6);
+        assert_eq!(files["files"].as_array().unwrap().len(), 4);
+
+        for (limit, offset, shown, truncated) in [
+            (3, 0, 3, true),
+            (3, 2, 3, true),
+            (179, 0, 179, true),
+            (180, 0, 180, false),
+            (10, 170, 10, false),
+        ] {
+            let content = search("content", Some(limit), Some(offset)).await;
+            assert_eq!(content["matches"].as_array().unwrap().len(), shown);
+            assert_eq!(content["truncated"], truncated, "{limit} {offset}");
         }
     }
 
