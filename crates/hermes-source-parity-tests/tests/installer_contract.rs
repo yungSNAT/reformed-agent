@@ -1263,3 +1263,95 @@ fn powershell_installer_maps_windows_architectures() {
         );
     }
 }
+
+#[test]
+fn windows_msi_offers_desktop_shortcut_and_startup_options() {
+    let root = repo_root();
+    let text = fs::read_to_string(root.join("packaging/desktop/windows/reformed-desktop.wxs"))
+        .expect("read Windows MSI source");
+
+    for required in [
+        "xmlns:ui=\"http://wixtoolset.org/schemas/v4/wxs/ui\"",
+        "<ui:WixUI Id=\"ReformedAgentUI\" InstallDirectory=\"INSTALLFOLDER\" />",
+        "<WixVariable Id=\"WixUILicenseRtf\" Value=\"$(var.StageDir)\\license.rtf\" />",
+        "<Property Id=\"DESKTOP_SHORTCUT\" Secure=\"yes\" />",
+        "<Property Id=\"START_AT_LOGIN\" Secure=\"yes\" />",
+        "<Property Id=\"OPTIONS_UI\" Secure=\"yes\" />",
+        "<SetProperty Id=\"DESKTOP_SHORTCUT\" Action=\"DefaultDesktopShortcut\" Value=\"1\" After=\"NormalizeStartupChoice\"",
+        "<SetProperty Id=\"START_AT_LOGIN\" Action=\"DefaultStartAtLogin\" Value=\"1\" After=\"DefaultDesktopShortcut\"",
+        "<RegistrySearch Id=\"SavedDesktopShortcutOff\" Root=\"HKLM\" Name=\"DesktopShortcutOff\" Type=\"raw\"",
+        "<RegistrySearch Id=\"SavedStartAtLoginOn\" Root=\"HKLM\" Name=\"StartAtLoginOn\" Type=\"raw\"",
+        "<Dialog Id=\"OptionsDlg\"",
+        "<Publish Dialog=\"InstallDirDlg\" Control=\"Next\" Event=\"NewDialog\" Value=\"OptionsDlg\" Order=\"4\" />",
+        "<Publish Dialog=\"OptionsDlg\" Control=\"Next\" Property=\"OPTIONS_UI\" Value=\"1\" Order=\"1\" />",
+        "<Publish Dialog=\"OptionsDlg\" Control=\"Next\" Event=\"NewDialog\" Value=\"VerifyReadyDlg\" Order=\"2\" />",
+        "<Publish Dialog=\"VerifyReadyDlg\" Control=\"Back\" Event=\"NewDialog\" Value=\"OptionsDlg\" Order=\"1\" Condition=\"NOT Installed\" />",
+    ] {
+        assert!(
+            text.contains(required),
+            "reformed-desktop.wxs missing required marker: {required}"
+        );
+    }
+
+    // MSI checks a checkbox for any non-empty property value, including "0".
+    for property in ["DESKTOP_SHORTCUT", "START_AT_LOGIN"] {
+        let with_value = format!("<Property Id=\"{property}\" Value=");
+        assert!(
+            !text.contains(&with_value),
+            "{property} must not define a default value because MSI treats any value as checked"
+        );
+    }
+
+    let desktop = text
+        .split("<Component Id=\"DesktopShortcut\"")
+        .nth(1)
+        .expect("desktop shortcut component");
+    let desktop = &desktop[..desktop.find("</Component>").expect("desktop component end")];
+    assert!(desktop.contains("Condition=\"DESKTOP_SHORTCUT=1\""));
+    assert!(desktop.contains("Shortcut Id=\"ApplicationDesktopShortcut\""));
+    assert!(desktop.contains("Target=\"[INSTALLFOLDER]reformed-desktop.exe\""));
+
+    let startup = text
+        .split("<Component Id=\"StartupEntry\"")
+        .nth(1)
+        .expect("startup component");
+    let startup = &startup[..startup.find("</Component>").expect("startup component end")];
+    assert!(startup.contains("Condition=\"START_AT_LOGIN=1\""));
+    assert!(startup.contains("Key=\"Software\\Microsoft\\Windows\\CurrentVersion\\Run\""));
+    assert!(startup.contains("Name=\"Reformed Agent Desktop\""));
+    assert!(startup.contains("Value=\"&quot;[INSTALLFOLDER]reformed-desktop.exe&quot;\""));
+
+    for (component, condition) in [
+        ("SavedDesktopShortcutOff", "DESKTOP_SHORTCUT&lt;&gt;1"),
+        ("SavedStartAtLoginOn", "START_AT_LOGIN=1"),
+    ] {
+        let marker = format!("<Component Id=\"{component}\"");
+        let saved = text
+            .split(&marker)
+            .nth(1)
+            .unwrap_or_else(|| panic!("missing {component} component"));
+        let saved = &saved[..saved.find("</Component>").expect("saved component end")];
+        assert!(saved.contains(&format!("Condition=\"{condition}\"")));
+    }
+
+    let options = text
+        .split("<Dialog Id=\"OptionsDlg\"")
+        .nth(1)
+        .expect("options dialog");
+    let options = &options[..options.find("</Dialog>").expect("options dialog end")];
+    assert!(options.contains("Property=\"DESKTOP_SHORTCUT\""));
+    assert!(options.contains("Property=\"START_AT_LOGIN\""));
+
+    let license = fs::read_to_string(root.join("packaging/desktop/windows/license.rtf"))
+        .expect("read Windows license RTF");
+    assert!(license.starts_with("{\\rtf1"));
+    assert!(license.contains("MIT License"));
+    assert!(license.contains("THE SOFTWARE IS PROVIDED"));
+
+    let workflow = fs::read_to_string(root.join(".github/workflows/release.yml"))
+        .expect("read release workflow");
+    assert!(workflow.contains("$wixExe extension add -g WixToolset.UI.wixext/6.0.2"));
+    assert!(workflow.contains(
+        "& $wixExe build -ext WixToolset.UI.wixext packaging\\desktop\\windows\\reformed-desktop.wxs"
+    ));
+}
