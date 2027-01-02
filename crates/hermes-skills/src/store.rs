@@ -25,7 +25,7 @@ mod frontmatter;
 #[cfg(test)]
 mod security_tests;
 
-pub use frontmatter::MAX_SKILL_NAME_LENGTH;
+pub use frontmatter::{check_skill_text, MAX_SKILL_NAME_LENGTH};
 use frontmatter::{
     contained_skill_file, parse_skill_file, read_skill_file_bounded, render_skill_file,
     run_blocking_io, validate_new_segment, validate_segment, write_skill_file_no_follow,
@@ -586,6 +586,9 @@ mod tests {
         let content = "# My Skill\nDo the thing.";
         let rendered = render_skill_file(&fm, content);
 
+        check_skill_text(&rendered).expect("the agent can open it");
+        let marked = check_skill_text(&format!("\u{feff}{rendered}")).unwrap_err();
+        assert!(marked.to_string().contains("byte order mark"), "{marked}");
         let (parsed_fm, parsed_body) = parse_skill_file(&rendered).expect("parse frontmatter");
         assert_eq!(parsed_fm.name, "my-skill");
         assert_eq!(parsed_fm.category, Some("general".to_string()));
