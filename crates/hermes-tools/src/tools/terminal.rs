@@ -160,6 +160,58 @@ fn is_help_variant(command: &str) -> bool {
         .any(|part| matches!(part, "--help" | "-h" | "help"))
 }
 
+/// Whether the words in `before` only lead up to a program, as in `PORT=1 npx`,
+/// `sudo -u web` or `timeout 5m`, so that the next word is what runs and not an
+/// argument, as after `npm install` or `grep`.
+fn leads_to_a_program(before: &str) -> bool {
+    const LAUNCHERS: &[&str] = &[
+        "sudo",
+        "doas",
+        "env",
+        "cross-env",
+        "exec",
+        "command",
+        "time",
+        "timeout",
+        "nice",
+        "if",
+        "then",
+        "while",
+        "do",
+        "else",
+        "!",
+        "{",
+        "(",
+        "npx",
+        "pnpx",
+        "bunx",
+        "uvx",
+        "npm",
+        "pnpm",
+        "yarn",
+        "bun",
+        "uv",
+        "poetry",
+        "pipenv",
+        "pdm",
+        "conda",
+        "run",
+        "x",
+        "dlx",
+        "python",
+        "python3",
+    ];
+    let mut after_option = false;
+    before.split_ascii_whitespace().all(|word| {
+        let option_value = std::mem::replace(&mut after_option, word.starts_with('-'));
+        option_value
+            || after_option
+            || word.contains('=')
+            || word.starts_with(|first: char| first.is_ascii_digit())
+            || LAUNCHERS.contains(&word)
+    })
+}
+
 pub(crate) fn long_lived_foreground_error(command: &str) -> Option<String> {
     const LONG_LIVED: &[&str] = &[
         " pnpm dev ",
@@ -183,7 +235,11 @@ pub(crate) fn long_lived_foreground_error(command: &str) -> Option<String> {
                 return false;
             }
             let padded = format!(" {} ", collapsed_lower_words(segment));
-            LONG_LIVED.iter().any(|needle| padded.contains(needle))
+            LONG_LIVED.iter().any(|needle| {
+                padded
+                    .match_indices(needle)
+                    .any(|(at, _)| leads_to_a_program(&padded[..at]))
+            })
         });
 
     has_long_lived.then(|| {
