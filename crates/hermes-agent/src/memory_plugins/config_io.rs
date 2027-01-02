@@ -174,6 +174,11 @@ pub(crate) fn run_command_bounded(
 }
 
 const DEFAULT_HOME_DIR: &str = ".reformed-agent";
+
+pub(super) fn is_default_home_dir_name(name: &str) -> bool {
+    matches!(name, ".reformed-agent" | ".hermes" | ".hermes-agent-ultra")
+}
+
 /// Same rule as `hermes_config::hermes_home`: upstream's `~/.hermes` is never
 /// chosen implicitly.
 pub(crate) fn default_hermes_home() -> PathBuf {
@@ -579,5 +584,27 @@ pub(crate) mod tests {
             elapsed < std::time::Duration::from_secs(5),
             "post-exit drain took too long: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn is_default_home_dir_name_matches_known_default_homes_only() {
+        for default_name in [".reformed-agent", ".hermes", ".hermes-agent-ultra"] {
+            assert!(
+                is_default_home_dir_name(default_name),
+                "expected default home: {default_name}"
+            );
+        }
+        for custom_name in [
+            "work",
+            "",
+            "reformed-agent",
+            ".reformed-agent-custom",
+            ".hermes-agent",
+        ] {
+            assert!(
+                !is_default_home_dir_name(custom_name),
+                "expected non-default home: {custom_name}"
+            );
+        }
     }
 }

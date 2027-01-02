@@ -472,3 +472,171 @@ fn a_completed_job_maps_to_conflict_not_a_server_error() {
     assert_eq!(body["error"]["code"], "409");
     assert_eq!(body["error"]["message"], "Job has already completed: job-1");
 }
+
+#[tokio::test]
+async fn a_paused_job_maps_to_conflict_and_pause_twice_route_returns_409() {
+    let (status, body) = cron_error_to_http(CronError::JobPaused("job-1".into()));
+    assert_eq!((status.code, status.reason), (409, "Conflict"));
+    assert_eq!(body["error"]["type"], "conflict_error");
+    assert_eq!(body["error"]["code"], "409");
+    assert_eq!(body["error"]["message"], "Job is paused: job-1");
+
+    let (tx, _rx) = mpsc::channel(1);
+    let state = ApiTestState::new(tx);
+    let job = CronJob::new("0 9 * * *", "check");
+    let job_id = state.cron_scheduler.create_job(job).await.expect("create");
+    let pause_path = format!("/api/jobs/{job_id}/pause");
+
+    let first = state.roundtrip(empty_request("POST", &pause_path), None).await;
+    assert!(first.starts_with("HTTP/1.1 200 OK"), "{first}");
+
+    let second = state.roundtrip(empty_request("POST", &pause_path), None).await;
+    assert!(second.starts_with("HTTP/1.1 409 Conflict"), "{second}");
+    let err = &json_body(&second)["error"];
+    assert_eq!(err["type"], "conflict_error");
+    assert_eq!(err["code"], "409");
+    assert_eq!(err["message"], format!("Job is paused: {job_id}"));
+}
+
+fn sample_create_request() -> ApiCronJobCreateRequest {
+    serde_json::from_value(serde_json::json!({
+        "name": "daily",
+        "schedule": "0 9 * * *",
+        "prompt": "check",
+    }))
+    .expect("create request")
+}
+
+fn assert_http_err(
+    got: (HttpStatus, serde_json::Value),
+    want_code: u16,
+    want_reason: &str,
+    want_type: &str,
+) {
+    let (status, body) = got;
+    assert_eq!((status.code, status.reason), (want_code, want_reason));
+    assert_eq!(body["error"]["code"], want_code.to_string());
+    assert_eq!(body["error"]["type"], want_type);
+}
+
+#[test]
+fn validate_api_cron_create_preserves_500_server_errors() {
+    let cfg_err =
+        validate_api_cron_create_with_config::<String>(sample_create_request(), Err("bad".into()))
+            .unwrap_err();
+    assert_http_err(cfg_err, 500, "Internal Server Error", "server_error");
+
+    let mut empty_cfg = hermes_config::GatewayConfig::default();
+    empty_cfg
+        .platform_toolsets
+        .insert("cron".to_string(), vec!["cronjob".to_string()]);
+    let empty_err =
+        validate_api_cron_create_with_config::<String>(sample_create_request(), Ok(empty_cfg))
+            .unwrap_err();
+    assert_http_err(empty_err, 500, "Internal Server Error", "server_error");
+}
+
+#[test]
+fn validate_api_cron_create_keeps_400_validation_errors_and_fields() {
+    let bad_payloads = [
+        serde_json::json!({"schedule": "0 9 * * *", "prompt": "hi"}),
+        serde_json::json!({"name": "a".repeat(201), "schedule": "0 9 * * *", "prompt": "hi"}),
+        serde_json::json!({"name": "ok", "prompt": "hi"}),
+        serde_json::json!({"name": "ok", "schedule": "0 9 * * *", "prompt": "b".repeat(5001)}),
+        serde_json::json!({"name": "ok", "schedule": "0 9 * * *"}),
+        serde_json::json!({"name": "ok", "schedule": "0 9 * * *", "prompt": "hi", "repeat": 0}),
+        serde_json::json!({
+            "name": "ok",
+            "schedule": "0 9 * * *",
+            "prompt": "hi",
+            "deliver": "bogus",
+        }),
+    ];
+    for payload in bad_payloads {
+        let req: ApiCronJobCreateRequest = serde_json::from_value(payload).unwrap();
+        let err = validate_api_cron_create_with_config::<String>(
+            req,
+            Ok(hermes_config::GatewayConfig::default()),
+        )
+        .unwrap_err();
+        assert_http_err(err, 400, "Bad Request", "invalid_request_error");
+    }
+
+    let full_req: ApiCronJobCreateRequest = serde_json::from_value(serde_json::json!({
+        "name": " paused ",
+        "schedule": " 0 9 * * * ",
+        "script": " echo hi ",
+        "skills": [" s1 ", " "],
+        "no_agent": true,
+        "enabled": false,
+    }))
+    .unwrap();
+    let job = validate_api_cron_create_with_config::<String>(
+        full_req,
+        Ok(hermes_config::GatewayConfig::default()),
+    )
+    .ok()
+    .expect("valid paused job");
+    assert_eq!(job.name.as_deref(), Some("paused"));
+    assert_eq!(job.status, JobStatus::Paused);
+    assert_eq!(job.skills, Some(vec!["s1".to_string()]));
+    assert_eq!(job.script.as_deref(), Some("echo hi"));
+    assert!(job.no_agent);
+}
+
+async fn run_empty_scope_create_child(flag: &str, test_name: &str) {
+    let home = tempfile::tempdir().expect("tempdir");
+    tokio::fs::write(
+        home.path().join("config.yaml"),
+        "platform_toolsets:\n  cron:\n    - cronjob\n",
+    )
+    .await
+    .expect("write config");
+    let mut child = tokio::process::Command::new(std::env::current_exe().expect("exe"));
+    child
+        .env_clear()
+        .env(flag, "1")
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("HERMES_HOME", home.path())
+        .envs(Some("SystemRoot").zip(std::env::var_os("SystemRoot")))
+        .envs(Some("LLVM_PROFILE_FILE").zip(std::env::var_os("LLVM_PROFILE_FILE")))
+        .kill_on_drop(true)
+        .args(["--exact", test_name]);
+    let output = tokio::time::timeout(Duration::from_secs(15), child.output())
+        .await
+        .expect("child timeout")
+        .expect("child run");
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"),
+        "{output:?}"
+    );
+}
+
+#[tokio::test]
+async fn api_jobs_create_route_returns_500_on_empty_tool_scope() {
+    const CHILD_FLAG: &str = "HERMES_API_JOB_EMPTY_SCOPE_CHILD";
+    const TEST_NAME: &str =
+        "platforms::api_server::tests::api_jobs_create_route_returns_500_on_empty_tool_scope";
+    if std::env::var_os(CHILD_FLAG).is_none() {
+        run_empty_scope_create_child(CHILD_FLAG, TEST_NAME).await;
+        return;
+    }
+    let (tx, _rx) = mpsc::channel(1);
+    let state = ApiTestState::new(tx);
+    let body = serde_json::json!({
+        "name": "daily",
+        "schedule": "0 9 * * *",
+        "prompt": "check",
+    });
+    let response = state
+        .roundtrip(json_request("POST", "/api/jobs", body), None)
+        .await;
+    assert!(
+        response.starts_with("HTTP/1.1 500 Internal Server Error"),
+        "{response}"
+    );
+    assert_eq!(json_body(&response)["error"]["code"], "500");
+    assert_eq!(json_body(&response)["error"]["type"], "server_error");
+}

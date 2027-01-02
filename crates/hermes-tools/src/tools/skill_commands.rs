@@ -8,7 +8,7 @@
 //! invoke skill-provided functionality directly from the REPL.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use hermes_core::Skill;
 use hermes_skills::{RevokedInstalls, SkillGuard};
@@ -55,15 +55,315 @@ pub struct SkillCommandResolverConfig {
     pub platform: Option<String>,
 }
 
+fn deserialize_non_null_vec<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    // yaml_serde::Value::deserialize_seq turns Null into an empty Vec, so route through Value.
+    let val = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+    if !val.is_array() {
+        return Err(serde::de::Error::custom("expected a sequence"));
+    }
+    serde_json::from_value::<Vec<String>>(val)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
+#[derive(serde::Deserialize)]
+struct SkillsSection {
+    #[serde(default, deserialize_with = "deserialize_non_null_vec")]
+    enabled: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_vec")]
+    disabled: Option<Vec<String>>,
+}
+
+#[derive(serde::Deserialize)]
+struct SkillsLayerDoc {
+    #[serde(default)]
+    skills: Option<SkillsSection>,
+}
+
+const CONFIG_LOAD_FAILED_SENTINEL: &str = "\0config-load-failed";
+
+fn parse_skills_layer(path: &Path, is_json: bool) -> Result<Option<SkillsLayerDoc>, String> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(format!(
+                "failed to read {} ({:?})",
+                path.display(),
+                err.kind()
+            ))
+        }
+    };
+    if raw.trim().is_empty() {
+        return Ok(None);
+    }
+    if is_json {
+        return serde_json::from_str::<Option<SkillsLayerDoc>>(&raw)
+            .map_err(|_| format!("invalid JSON in {}", path.display()));
+    }
+    let mut yaml: serde_yaml::Value =
+        serde_yaml::from_str(&raw).map_err(|_| format!("invalid YAML in {}", path.display()))?;
+    hermes_config::loader::expand_env_vars_in_yaml(&mut yaml);
+    serde_yaml::from_value::<Option<SkillsLayerDoc>>(yaml)
+        .map_err(|_| format!("invalid YAML in {}", path.display()))
+}
+
+fn apply_skills_layer(merged: &mut hermes_config::SkillsSettings, layer: Option<SkillsLayerDoc>) {
+    if let Some(skills) = layer.and_then(|doc| doc.skills) {
+        if let Some(enabled) = skills.enabled {
+            merged.enabled = enabled;
+        }
+        if let Some(disabled) = skills.disabled {
+            merged.disabled = disabled;
+        }
+    }
+}
+
+fn check_managed_folder() -> Result<(), String> {
+    let Some(dir) = std::env::var_os("HERMES_MANAGED_DIR").filter(|d| !d.is_empty()) else {
+        return Ok(());
+    };
+    let dir = PathBuf::from(dir);
+    match std::fs::metadata(&dir) {
+        Ok(found) if !found.is_dir() => Err(format!(
+            "HERMES_MANAGED_DIR must name a folder, and {} is not one",
+            dir.display()
+        )),
+        Err(err) if !matches!(err.raw_os_error(), Some(2 | 3)) => Err(format!(
+            "failed to read managed settings folder {} ({:?})",
+            dir.display(),
+            err.kind()
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn load_configured_skill_settings() -> Result<hermes_config::SkillsSettings, String> {
+    check_managed_folder()?;
+    let mut merged = hermes_config::SkillsSettings::default();
+    if !hermes_config::user_config_ignored() {
+        let layers = [
+            (hermes_config::gateway_json_path(), true),
+            (hermes_config::config_path(), false),
+            (hermes_config::cli_config_path(), false),
+        ];
+        for (path, is_json) in layers {
+            apply_skills_layer(&mut merged, parse_skills_layer(&path, is_json)?);
+        }
+    }
+    if let Some(dir) = hermes_config::managed_scope_dir() {
+        let managed = hermes_config::managed_config::managed_config_yaml(&dir)
+            .map_err(|_| format!("invalid managed config in {}", dir.display()))?;
+        if let Some(yaml) = managed {
+            let layer = serde_yaml::from_value::<Option<SkillsLayerDoc>>(yaml)
+                .map_err(|_| format!("invalid managed config in {}", dir.display()))?;
+            apply_skills_layer(&mut merged, layer);
+        }
+    }
+    Ok(merged)
+}
+
 impl Default for SkillCommandResolverConfig {
     fn default() -> Self {
+        let (enabled, disabled) = match load_configured_skill_settings() {
+            Ok(settings) => (settings.enabled, settings.disabled),
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "failed to load skills filters from configuration; failing closed"
+                );
+                (vec![CONFIG_LOAD_FAILED_SENTINEL.to_string()], Vec::new())
+            }
+        };
         Self {
             roots: default_skill_roots(),
-            enabled: Vec::new(),
-            disabled: Vec::new(),
+            enabled,
+            disabled,
             platform: Some(std::env::consts::OS.to_string()),
         }
     }
+}
+
+pub(crate) fn load_configured_skill_filters() -> Result<SkillFilters, String> {
+    let settings = load_configured_skill_settings()?;
+    Ok(SkillFilters::from_lists(
+        &settings.enabled,
+        &settings.disabled,
+    ))
+}
+
+#[must_use]
+pub(crate) fn canonical_skill_selector(raw: &str) -> String {
+    raw.trim()
+        .replace('\\', "/")
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+        .replace(['_', ' '], "-")
+        .to_ascii_lowercase()
+}
+
+fn push_norm_keys(raw: &str, norm: String, out: &mut HashSet<String>) {
+    if norm.is_empty() {
+        return;
+    }
+    if !norm.contains('/') {
+        let slug = slugify_skill_command_name(raw);
+        if !slug.is_empty() {
+            out.insert(slug);
+        }
+    }
+    out.insert(norm);
+}
+
+fn push_selector_keys(raw: &str, out: &mut HashSet<String>) {
+    push_norm_keys(raw, canonical_skill_selector(raw), out);
+}
+
+fn push_candidate_keys(raw: &str, out: &mut HashSet<String>) {
+    let norm = canonical_skill_selector(raw);
+    if norm.is_empty() {
+        return;
+    }
+    if let Some((_, leaf)) = norm.rsplit_once('/') {
+        push_selector_keys(leaf, out);
+    }
+    push_norm_keys(raw, norm, out);
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SkillFilters {
+    blocked_all: bool,
+    enabled: HashSet<String>,
+    disabled: HashSet<String>,
+}
+
+impl SkillFilters {
+    #[must_use]
+    pub(crate) fn from_lists(enabled: &[String], disabled: &[String]) -> Self {
+        if enabled
+            .iter()
+            .any(|item| item == CONFIG_LOAD_FAILED_SENTINEL)
+        {
+            return Self {
+                blocked_all: true,
+                ..Self::default()
+            };
+        }
+        let mut enabled_set = HashSet::new();
+        for item in enabled {
+            push_selector_keys(item, &mut enabled_set);
+        }
+        let mut disabled_set = HashSet::new();
+        for item in disabled {
+            push_selector_keys(item, &mut disabled_set);
+        }
+        Self {
+            blocked_all: false,
+            enabled: enabled_set,
+            disabled: disabled_set,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn allows<'a>(&self, candidates: impl IntoIterator<Item = &'a str>) -> bool {
+        if self.blocked_all {
+            return false;
+        }
+        let mut keys = HashSet::new();
+        for candidate in candidates {
+            push_candidate_keys(candidate, &mut keys);
+        }
+        if keys.iter().any(|k| self.disabled.contains(k)) {
+            return false;
+        }
+        self.enabled.is_empty() || keys.iter().any(|k| self.enabled.contains(k))
+    }
+}
+
+#[must_use]
+fn strip_normal_rel(path: &Path, root: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    let mut parts = Vec::new();
+    for c in rel.components() {
+        let Component::Normal(seg) = c else {
+            return None;
+        };
+        parts.push(seg.to_str()?);
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+#[must_use]
+pub(crate) fn relative_skill_ids(skill_dir: &Path, roots: &[PathBuf]) -> Vec<String> {
+    let mut ids = Vec::new();
+    let canon_dir = std::fs::canonicalize(skill_dir).ok();
+    for root in roots {
+        if let Some(rel) = strip_normal_rel(skill_dir, root) {
+            ids.push(rel);
+        }
+        if let (Some(dir), Ok(canon_root)) = (&canon_dir, std::fs::canonicalize(root)) {
+            if let Some(rel) = strip_normal_rel(dir, &canon_root) {
+                ids.push(rel);
+            }
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+#[must_use]
+pub(crate) fn skill_dir_candidates(
+    skill_dir: &Path,
+    roots: &[PathBuf],
+    extra_names: &[&str],
+    frontmatter_category: Option<&str>,
+) -> Vec<String> {
+    let rels = relative_skill_ids(skill_dir, roots);
+    let mut ids = rels.clone();
+    if let Some(dir_name) = skill_dir.file_name().and_then(|n| n.to_str()) {
+        ids.push(dir_name.to_string());
+    }
+    let parents: Vec<&str> = rels
+        .iter()
+        .filter_map(|r| r.rsplit_once('/').map(|(p, _)| p))
+        .chain(
+            frontmatter_category
+                .map(str::trim)
+                .filter(|c| !c.is_empty()),
+        )
+        .collect();
+    for raw in extra_names {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        ids.push(trimmed.to_string());
+        if !trimmed.contains(['/', '\\']) {
+            for parent in &parents {
+                ids.push(format!("{parent}/{trimmed}"));
+            }
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+#[must_use]
+fn skill_info_allowed(
+    skill: &SkillInfo,
+    slug: &str,
+    roots: &[PathBuf],
+    filters: &SkillFilters,
+) -> bool {
+    let fm_cat = skill.frontmatter.get("category").and_then(|v| v.as_str());
+    let ids = skill_dir_candidates(&skill.path, roots, &[skill.name.as_str(), slug], fm_cat);
+    filters.allows(ids.iter().map(String::as_str))
 }
 
 /// Resolved installed-skill slash invocation.
@@ -197,30 +497,6 @@ fn slugify_skill_command_name(name: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-fn selector_set(values: &[String]) -> HashSet<String> {
-    values
-        .iter()
-        .map(|value| normalize_selector(value))
-        .filter(|value| !value.is_empty())
-        .collect()
-}
-
-fn skill_allowed(
-    skill_name: &str,
-    command_slug: &str,
-    enabled: &[String],
-    disabled: &[String],
-) -> bool {
-    let name_key = normalize_selector(skill_name);
-    let cmd_key = normalize_selector(command_slug);
-    let disabled = selector_set(disabled);
-    if disabled.contains(&name_key) || disabled.contains(&cmd_key) {
-        return false;
-    }
-    let enabled = selector_set(enabled);
-    enabled.is_empty() || enabled.contains(&name_key) || enabled.contains(&cmd_key)
-}
-
 fn platform_aliases(platform: Option<&str>) -> Vec<String> {
     let raw = platform
         .unwrap_or(std::env::consts::OS)
@@ -290,6 +566,7 @@ pub fn installed_skill_slash_command_snapshot(
     let mut skipped = 0usize;
     let mut seen_slugs = HashSet::new();
     let revoked = RevokedInstalls::read(&config.roots);
+    let filters = SkillFilters::from_lists(&config.enabled, &config.disabled);
 
     for skill in discover_skills(&config.roots) {
         if !skill_matches_platform(&skill, config.platform.as_deref()) {
@@ -304,7 +581,7 @@ pub fn installed_skill_slash_command_snapshot(
         // Invocation stops at the first matching slug even when that skill is disabled.
         if slug.is_empty()
             || !seen_slugs.insert(slug.clone())
-            || !skill_allowed(&skill.name, &slug, &config.enabled, &config.disabled)
+            || !skill_info_allowed(&skill, &slug, &config.roots, &filters)
         {
             skipped = skipped.saturating_add(1);
             continue;
@@ -427,6 +704,7 @@ pub fn resolve_installed_skill_slash_command(
     }
 
     let revoked = RevokedInstalls::read(&config.roots);
+    let filters = SkillFilters::from_lists(&config.enabled, &config.disabled);
     let mut refused = None;
     let skills = discover_skills(&config.roots);
     for skill in skills {
@@ -441,7 +719,7 @@ pub fn resolve_installed_skill_slash_command(
             refused.get_or_insert_with(|| refusal.to_string());
             continue;
         }
-        if !skill_allowed(&skill.name, &slug, &config.enabled, &config.disabled) {
+        if !skill_info_allowed(&skill, &slug, &config.roots, &filters) {
             return Ok(None);
         }
         security_gate_skill_content(&skill.name, &skill.body)?;
@@ -951,5 +1229,312 @@ mod tests {
             .frontmatter
             .insert("commands".into(), serde_json::json!(["not-an-object"]));
         assert!(register_skill_commands(&[bad_non_array, bad_item]).is_empty());
+    }
+
+    #[test]
+    fn default_resolver_config_enforces_skills_disabled_from_config_yaml() {
+        let name = "default_resolver_config_enforces_skills_disabled_from_config_yaml";
+        if crate::test_env::run_isolated_test(module_path!(), name) {
+            return;
+        }
+        let tmp = tempdir().unwrap();
+        let (home, root) = (tmp.path(), tmp.path().join("skills"));
+        write_skill(&root, "hidden-cmd", "name: hidden-cmd", "# Hidden");
+        write_skill(&root, "cat/alpha", "name: secret", "# Secret");
+        write_skill(&root, "visible-cmd", "name: visible-cmd", "# Visible");
+        write_skill(&root, "dup/visible-cmd", "name: visible-cmd", "# Dup");
+        let cfg = "max_turns: 0\nskills:\n  disabled:\n    - hidden-cmd\n    - cat/secret\n";
+        std::fs::write(home.join("config.yaml"), cfg).unwrap();
+        let env = [
+            ("HERMES_HOME", Some(home)),
+            ("HOME", Some(home)),
+            ("USERPROFILE", Some(home)),
+            ("REFORMED_AGENT_HOME", None),
+            ("HERMES_IGNORE_USER_CONFIG", None),
+            ("HERMES_MANAGED_DIR", None),
+        ];
+        crate::test_env::with_env(&env, || {
+            let resolver = SkillCommandResolverConfig::default();
+            for cmd in ["/hidden-cmd", "/secret"] {
+                let res = resolve_installed_skill_slash_command(cmd, "", &resolver);
+                assert!(res.unwrap().is_none(), "{cmd} must be blocked");
+            }
+            let vis = resolve_installed_skill_slash_command("/visible-cmd", "", &resolver);
+            assert!(vis.unwrap().is_some());
+            let snap = installed_skill_slash_command_snapshot(&resolver);
+            let names: Vec<_> = snap.available.iter().map(|e| e.command.as_str()).collect();
+            assert_eq!(names, vec!["/visible-cmd"]);
+            assert_eq!(snap.skipped, 3);
+        });
+    }
+
+    #[test]
+    fn disabled_first_duplicate_slug_shadows_enabled_second() {
+        let tmp = tempdir().unwrap();
+        let (root_a, root_b) = (tmp.path().join("a"), tmp.path().join("b"));
+        write_skill(&root_a, "first", "name: shared", "# First");
+        write_skill(&root_b, "second", "name: shared", "# Second");
+        let cfg = SkillCommandResolverConfig {
+            roots: vec![root_a, root_b],
+            enabled: Vec::new(),
+            disabled: vec!["first".into()],
+            platform: None,
+        };
+        let res = resolve_installed_skill_slash_command("/shared", "", &cfg);
+        assert!(res.unwrap().is_none());
+        let snap = installed_skill_slash_command_snapshot(&cfg);
+        assert!(snap.available.is_empty());
+        assert_eq!(snap.skipped, 2);
+    }
+
+    fn isolated_skill_env(home: &Path) -> [(&'static str, Option<&Path>); 6] {
+        [
+            ("HERMES_HOME", Some(home)),
+            ("HOME", Some(home)),
+            ("USERPROFILE", Some(home)),
+            ("REFORMED_AGENT_HOME", None),
+            ("HERMES_IGNORE_USER_CONFIG", None),
+            ("HERMES_MANAGED_DIR", None),
+        ]
+    }
+
+    fn assert_fail_closed_blocks_sentinels(home: &Path) {
+        std::fs::write(home.join("config.yaml"), "secret: SECRET_X\nbroken: [").unwrap();
+        let err = load_configured_skill_filters().unwrap_err();
+        assert!(!err.contains("SECRET_X"), "{err}");
+        let sub = tracing_subscriber::fmt()
+            .with_writer(std::io::sink)
+            .finish();
+        let closed = tracing::subscriber::with_default(sub, SkillCommandResolverConfig::default);
+        for cmd in ["/visible-cmd", "/config-load-failed"] {
+            let res = resolve_installed_skill_slash_command(cmd, "", &closed);
+            assert!(res.unwrap().is_none(), "{cmd}");
+        }
+        let snap = installed_skill_slash_command_snapshot(&closed);
+        assert!(snap.available.is_empty());
+    }
+
+    #[test]
+    fn default_resolver_config_fails_closed_on_malformed_or_unreadable_config() {
+        let name = "default_resolver_config_fails_closed_on_malformed_or_unreadable_config";
+        if crate::test_env::run_isolated_test(module_path!(), name) {
+            return;
+        }
+        let tmp = tempdir().unwrap();
+        let (home, root) = (tmp.path(), tmp.path().join("skills"));
+        write_skill(&root, "visible-cmd", "name: visible-cmd", "# Visible");
+        write_skill(
+            &root,
+            "config-load-failed",
+            "name: config-load-failed",
+            "# Sentinel",
+        );
+        write_skill(&root, "nul", "name: \"\\0config-load-failed\"", "# Nul");
+        let cfg = home.join("config.yaml");
+        crate::test_env::with_env(&isolated_skill_env(home), || {
+            std::fs::write(&cfg, "  \n").unwrap();
+            assert!(SkillCommandResolverConfig::default().enabled.is_empty());
+            std::fs::write(&cfg, "skills:\n  enabled: [visible-cmd]\n").unwrap();
+            assert_eq!(
+                SkillCommandResolverConfig::default().enabled,
+                vec!["visible-cmd"]
+            );
+            assert_fail_closed_blocks_sentinels(home);
+            std::fs::remove_file(&cfg).unwrap();
+            std::fs::create_dir(&cfg).unwrap();
+            assert!(load_configured_skill_filters().is_err());
+        });
+    }
+
+    #[test]
+    fn configured_skill_filters_merge_all_layers_and_managed_overlay() {
+        let name = "configured_skill_filters_merge_all_layers_and_managed_overlay";
+        if crate::test_env::run_isolated_test(module_path!(), name) {
+            return;
+        }
+        let tmp = tempdir().unwrap();
+        let (home, managed) = (tmp.path().join("home"), tmp.path().join("managed"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&managed).unwrap();
+        std::fs::write(
+            home.join("gateway.json"),
+            r#"{"skills":{"disabled":["gw"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(home.join("config.yaml"), "max_turns: 0\n").unwrap();
+        std::fs::write(
+            home.join("cli-config.yaml"),
+            "skills:\n  enabled: [ok, cli]\n",
+        )
+        .unwrap();
+        let mut env = isolated_skill_env(&home);
+        env[5] = ("HERMES_MANAGED_DIR", Some(managed.as_path()));
+        crate::test_env::with_env(&env, || {
+            let f = load_configured_skill_filters().unwrap();
+            assert!(!f.allows(["gw"]) && f.allows(["cli"]) && f.allows(["ok"]));
+            std::fs::write(managed.join("config.yaml"), "skills:\n  disabled: [ok]\n").unwrap();
+            let f = load_configured_skill_filters().unwrap();
+            assert!(!f.allows(["ok"]) && f.allows(["cli"]));
+            std::fs::write(home.join("gateway.json"), "null\n").unwrap();
+            let f = load_configured_skill_filters().unwrap();
+            assert!(f.allows(["cli"]) && !f.allows(["ok"]));
+        });
+        let mut ignore_env = env;
+        ignore_env[4] = ("HERMES_IGNORE_USER_CONFIG", Some(Path::new("1")));
+        crate::test_env::with_env(&ignore_env, || {
+            let f = load_configured_skill_filters().unwrap();
+            assert!(f.allows(["gw"]) && !f.allows(["ok"]));
+        });
+        crate::test_env::with_env(&env, || assert_invalid_layers_sanitized(&home, &managed));
+    }
+
+    fn assert_invalid_layers_sanitized(home: &Path, managed: &Path) {
+        std::fs::write(managed.join("config.yaml"), "k: SECRET\nbroken: [").unwrap();
+        assert!(!load_configured_skill_filters()
+            .unwrap_err()
+            .contains("SECRET"));
+        std::fs::write(managed.join("config.yaml"), "~\n").unwrap();
+        std::fs::write(home.join("gateway.json"), r#"{"s":"SECRET",broken"#).unwrap();
+        assert!(!load_configured_skill_filters()
+            .unwrap_err()
+            .contains("SECRET"));
+        std::fs::write(home.join("gateway.json"), "null\n").unwrap();
+        std::fs::write(home.join("config.yaml"), "- list\n").unwrap();
+        assert!(load_configured_skill_filters().is_err());
+        std::fs::write(home.join("config.yaml"), "skills: 42\n").unwrap();
+        assert!(load_configured_skill_filters().is_err());
+        std::fs::write(home.join("config.yaml"), "skills:\n  disabled: 123\n").unwrap();
+        std::fs::write(home.join("cli-config.yaml"), "  \n").unwrap();
+        assert!(load_configured_skill_filters().is_err());
+    }
+
+    #[test]
+    fn configured_skill_filters_validate_managed_dir_and_null_and_env_layers() {
+        let name = "configured_skill_filters_validate_managed_dir_and_null_and_env_layers";
+        if crate::test_env::run_isolated_test(module_path!(), name) {
+            return;
+        }
+        let tmp = tempdir().unwrap();
+        let (home, reg_file) = (tmp.path().join("home"), tmp.path().join("managed.file"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(&reg_file, "x").unwrap();
+        let missing = tmp.path().join("no-such-managed");
+        let (gw, cfg) = (home.join("gateway.json"), home.join("config.yaml"));
+        let base = isolated_skill_env(&home);
+        let mut env_miss = [("", None); 7];
+        env_miss[..6].copy_from_slice(&base);
+        env_miss[5] = ("HERMES_MANAGED_DIR", Some(missing.as_path()));
+        env_miss[6] = ("HERMES_TEST_BLOCKED_SKILL", Some(Path::new("dyn_blocked")));
+        crate::test_env::with_env(&env_miss, || assert_null_env_and_dup_layers(&gw, &cfg));
+        assert_managed_dir_errors(&base, &reg_file);
+    }
+
+    fn assert_null_env_and_dup_layers(gw: &Path, cfg: &Path) {
+        std::fs::write(gw, "  \n").unwrap();
+        assert!(load_configured_skill_filters().is_ok());
+        std::fs::write(gw, r#"{"skills":{"disabled":["gw"]}}"#).unwrap();
+        std::fs::write(cfg, "skills: null\n").unwrap();
+        assert!(!load_configured_skill_filters().unwrap().allows(["gw"]));
+        let y = "skills:\n  disabled: [\"${HERMES_TEST_BLOCKED_SKILL}\"]\n";
+        std::fs::write(cfg, y).unwrap();
+        assert!(!load_configured_skill_filters()
+            .unwrap()
+            .allows(["dyn_blocked"]));
+        for bad in ["skills:\n  disabled: null\n", "skills:\n  enabled: null\n"] {
+            std::fs::write(cfg, bad).unwrap();
+            assert!(load_configured_skill_filters().is_err(), "{bad}");
+        }
+        std::fs::write(cfg, "  \n").unwrap();
+        std::fs::write(
+            gw,
+            r#"{"skills":{"disabled":["a"]},"skills":{"disabled":[]}}"#,
+        )
+        .unwrap();
+        assert!(load_configured_skill_filters().is_err());
+        std::fs::write(gw, "  \n").unwrap();
+    }
+
+    fn assert_managed_dir_errors(base: &[(&'static str, Option<&Path>); 6], reg_file: &Path) {
+        let mut env_file = *base;
+        env_file[5] = ("HERMES_MANAGED_DIR", Some(reg_file));
+        crate::test_env::with_env(&env_file, || {
+            let err = load_configured_skill_filters().unwrap_err();
+            assert!(err.contains("must name a folder"), "{err}");
+        });
+        #[cfg(unix)]
+        {
+            let not_dir = reg_file.join("child");
+            let mut env_nd = *base;
+            env_nd[5] = ("HERMES_MANAGED_DIR", Some(not_dir.as_path()));
+            crate::test_env::with_env(&env_nd, || {
+                let err = load_configured_skill_filters().unwrap_err();
+                assert!(
+                    err.contains("failed to read managed settings folder"),
+                    "{err}"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn skill_filters_enforce_symmetric_normalisation_and_no_slash_collision() {
+        let s = |vals: &[&str]| vals.iter().map(|v| (*v).to_string()).collect::<Vec<_>>();
+        let by_leaf = SkillFilters::from_lists(&s(&["", "  "]), &s(&["beta"]));
+        let by_full = SkillFilters::from_lists(&[], &s(&["cat/beta"]));
+        for form in [
+            "cat/beta/",
+            "cat/beta/.",
+            "cat/./beta",
+            "cat//beta",
+            "cat\\beta",
+        ] {
+            assert!(!by_leaf.allows([form]), "leaf must block {form}");
+            assert!(!by_full.allows([form]), "full must block {form}");
+        }
+        assert!(SkillFilters::from_lists(&[], &s(&["catbeta"])).allows(["cat/beta"]));
+        assert!(!SkillFilters::from_lists(&[], &s(&["my!skill"])).allows(["myskill"]));
+        assert!(!SkillFilters::from_lists(&[], &s(&["myskill"])).allows(["my!skill"]));
+        assert!(!SkillFilters::from_lists(&[], &s(&["beta"])).allows(["cat/beta"]));
+        assert!(SkillFilters::from_lists(&s(&["beta"]), &[]).allows(["cat/beta"]));
+        assert!(!SkillFilters::from_lists(&s(&["other"]), &[]).allows(["cat/beta"]));
+        assert!(!SkillFilters::from_lists(&s(&["beta"]), &s(&["beta"])).allows(["cat/beta"]));
+        assert!(by_leaf.allows(["ok"]));
+        assert!(by_leaf.allows(["", "  "]));
+        assert!(SkillFilters::from_lists(&[], &s(&["!!!"])).allows(["???"]));
+        assert_eq!(strip_normal_rel(Path::new("/a"), Path::new("/a")), None);
+        assert_eq!(
+            strip_normal_rel(Path::new("/a/../b"), Path::new("/a")),
+            None
+        );
+        let root = vec![PathBuf::from("/r")];
+        assert!(
+            skill_dir_candidates(Path::new("/r/a"), &root, &["s"], Some("cat"))
+                .contains(&"cat/s".to_string())
+        );
+        assert!(
+            !skill_dir_candidates(Path::new("/r/a"), &root, &["s"], Some("  "))
+                .contains(&"/s".to_string())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_skill_ids_handles_internal_and_external_symlinks() {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("skills");
+        let target = root.join("cat/nested");
+        let outside = tmp.path().join("outside/ext");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let internal_link = root.join("link");
+        let external_link = root.join("ext");
+        std::os::unix::fs::symlink(&target, &internal_link).unwrap();
+        std::os::unix::fs::symlink(&outside, &external_link).unwrap();
+        let roots = vec![root];
+        assert_eq!(
+            relative_skill_ids(&internal_link, &roots),
+            vec!["cat/nested", "link"]
+        );
+        assert_eq!(relative_skill_ids(&external_link, &roots), vec!["ext"]);
     }
 }

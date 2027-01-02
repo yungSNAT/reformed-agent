@@ -219,6 +219,12 @@ impl ManagedModalBackend {
         self
     }
 
+    /// Set the maximum captured output size in bytes.
+    pub fn with_max_output_size(mut self, max_output_size: usize) -> Self {
+        self.max_output_size = max_output_size;
+        self
+    }
+
     /// Reports the active transport (`"direct"` or `"managed"`). Useful for
     /// tests and structured logs.
     pub fn transport_label(&self) -> &'static str {
@@ -578,9 +584,11 @@ mod managed_modal_tests {
     fn with_gpu_and_timeout_chain_through_construction() {
         let b = ManagedModalBackend::new("k")
             .with_gpu("A100")
-            .with_timeout(123);
+            .with_timeout(123)
+            .with_max_output_size(4096);
         assert_eq!(b.gpu_type.as_deref(), Some("A100"));
         assert_eq!(b.default_timeout, 123);
+        assert_eq!(b.max_output_size, 4096);
     }
 
     /// File paths reach a real `sh` through a local stand-in for the gateway.

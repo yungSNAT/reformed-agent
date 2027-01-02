@@ -204,7 +204,7 @@ fn resolve_retaindb_project(hermes_home: &str) -> String {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("default");
-        if profile.is_empty() || profile == ".hermes" {
+        if profile.is_empty() || super::config_io::is_default_home_dir_name(profile) {
             "default".into()
         } else {
             format!("hermes-{profile}")
@@ -1615,6 +1615,38 @@ mod tests {
         .unwrap();
         assert!(res2.get("ingest").is_none());
         std::thread::sleep(StdDuration::from_millis(100));
+    }
+
+    #[test]
+    fn resolve_retaindb_project_maps_default_homes_profiles_and_env_override() {
+        let _lock = super::super::config_io::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _unset = super::super::config_io::tests::EnvGuard::remove("RETAINDB_PROJECT");
+
+        let defaults = [
+            resolve_retaindb_project("/home/u/.reformed-agent"),
+            resolve_retaindb_project("/home/u/.hermes-agent-ultra"),
+            resolve_retaindb_project("/home/u/.hermes"),
+        ];
+        assert_eq!(defaults, ["default", "default", "default"]);
+        assert_eq!(
+            resolve_retaindb_project("/home/u/profiles/work"),
+            "hermes-work"
+        );
+        assert_eq!(resolve_retaindb_project(""), "hermes-default");
+        assert_eq!(resolve_retaindb_project("/"), "hermes-default");
+
+        let _set =
+            super::super::config_io::tests::EnvGuard::set("RETAINDB_PROJECT", "explicit-proj");
+        assert_eq!(
+            resolve_retaindb_project("/home/u/.reformed-agent"),
+            "explicit-proj"
+        );
+        assert_eq!(
+            resolve_retaindb_project("/home/u/profiles/work"),
+            "explicit-proj"
+        );
     }
 }
 

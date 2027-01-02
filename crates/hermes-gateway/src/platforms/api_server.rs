@@ -1065,7 +1065,7 @@ async fn api_jobs_create_response(
     };
     let job = match validate_api_cron_create(req) {
         Ok(job) => job,
-        Err(body) => return (HTTP_BAD_REQUEST, body),
+        Err(err) => return err,
     };
     let job_id = match cron_scheduler.create_job(job).await {
         Ok(job_id) => job_id,

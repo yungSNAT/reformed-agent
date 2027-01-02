@@ -21,6 +21,15 @@ use crate::ssh::SshBackend;
 use crate::daytona::DaytonaBackend;
 
 #[cfg(feature = "modal")]
+use hermes_config::managed_gateway::{
+    has_direct_modal_credentials, resolve_managed_tool_gateway, resolve_modal_backend_state,
+    ModalMode, ResolveOptions, SelectedBackend,
+};
+
+#[cfg(feature = "modal")]
+use crate::managed_modal::ManagedModalBackend;
+
+#[cfg(feature = "modal")]
 use crate::modal::ModalBackend;
 
 #[cfg(feature = "singularity")]
@@ -51,6 +60,11 @@ impl UnavailableBackend {
                  to `local` or use a build with the feature."
             ),
         }
+    }
+
+    #[cfg(feature = "modal")]
+    fn with_reason(reason: String) -> Self {
+        Self { reason }
     }
 
     fn refuse<T>(&self) -> Result<T, AgentError> {
@@ -166,12 +180,7 @@ impl BackendManager {
             ),
             #[cfg(feature = "modal")]
             TerminalBackendType::Modal => (
-                Arc::new(ModalBackend::new(
-                    None,
-                    None,
-                    config.timeout,
-                    config.max_output_size,
-                )),
+                Self::create_modal_backend(config),
                 TerminalBackendType::Modal,
             ),
             #[cfg(feature = "singularity")]
@@ -188,6 +197,34 @@ impl BackendManager {
                 tracing::error!("{}", backend.reason);
                 (Arc::new(backend), missing)
             }
+        }
+    }
+
+    /// Create the appropriate Modal backend based on `modal_mode` and gateway readiness.
+    #[cfg(feature = "modal")]
+    fn create_modal_backend(config: &TerminalConfig) -> Arc<dyn TerminalBackend> {
+        let modal_mode = effective_modal_mode(config);
+        let has_direct = has_direct_modal_credentials();
+        let managed_cfg = resolve_managed_tool_gateway("modal", ResolveOptions::default());
+        let state =
+            resolve_modal_backend_state(modal_mode.as_deref(), has_direct, managed_cfg.is_some());
+        match (state.selected_backend, managed_cfg) {
+            (Some(SelectedBackend::Managed), Some(cfg)) => Arc::new(
+                ManagedModalBackend::from_managed(&cfg)
+                    .with_timeout(config.timeout)
+                    .with_max_output_size(config.max_output_size),
+            ),
+            _ if state.mode == ModalMode::Managed => {
+                let reason = managed_modal_unavailable_reason(state.managed_mode_blocked);
+                tracing::error!("{reason}");
+                Arc::new(UnavailableBackend::with_reason(reason))
+            }
+            _ => Arc::new(ModalBackend::new(
+                None,
+                None,
+                config.timeout,
+                config.max_output_size,
+            )),
         }
     }
 
@@ -277,6 +314,37 @@ impl BackendManager {
     /// Get the configured backend type from the provided config.
     pub fn configured_backend_type(&self) -> TerminalBackendType {
         self.config.backend
+    }
+}
+
+#[cfg(feature = "modal")]
+fn effective_modal_mode(config: &TerminalConfig) -> Option<String> {
+    config
+        .modal_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            std::env::var("TERMINAL_MODAL_MODE")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        })
+}
+
+#[cfg(feature = "modal")]
+fn managed_modal_unavailable_reason(managed_mode_blocked: bool) -> String {
+    if managed_mode_blocked {
+        "Modal backend selected with modal_mode=managed, but Nous Tool Gateway access is not \
+         currently enabled (set HERMES_ENABLE_NOUS_MANAGED_TOOLS=1) and direct fallback is \
+         disabled in managed mode."
+            .into()
+    } else {
+        "Modal backend selected with modal_mode=managed, but the managed tool gateway is \
+         unavailable (set TOOL_GATEWAY_USER_TOKEN or sign in with Nous OAuth) and direct \
+         fallback is disabled in managed mode."
+            .into()
     }
 }
 
@@ -407,5 +475,161 @@ mod tests {
             assert_eq!(manager.configured_backend_type(), backend);
             assert_eq!(manager.backend_type(), backend, "not reported as local");
         }
+    }
+
+    #[cfg(feature = "modal")]
+    struct ModalEnvGuard {
+        saved: Vec<(&'static str, Option<String>)>,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    #[cfg(feature = "modal")]
+    impl ModalEnvGuard {
+        fn new() -> Self {
+            let lock = hermes_config::managed_gateway::test_lock::lock();
+            let keys = [
+                "TERMINAL_MODAL_MODE",
+                "HERMES_ENABLE_NOUS_MANAGED_TOOLS",
+                "TOOL_GATEWAY_USER_TOKEN",
+                "MODAL_TOKEN_ID",
+                "MODAL_TOKEN_SECRET",
+                "MODAL_API_TOKEN",
+                "HOME",
+                "USERPROFILE",
+                "HERMES_HOME",
+                "HERMES_AUTH_FILE",
+            ];
+            let saved = keys.iter().map(|k| (*k, std::env::var(k).ok())).collect();
+            for k in keys {
+                std::env::remove_var(k);
+            }
+            Self { saved, _lock: lock }
+        }
+    }
+
+    #[cfg(feature = "modal")]
+    impl Drop for ModalEnvGuard {
+        fn drop(&mut self) {
+            for (k, v) in &self.saved {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "modal")]
+    async fn modal_exec_err(modal_mode: Option<&str>) -> AgentError {
+        let manager = BackendManager::new(TerminalConfig {
+            backend: TerminalBackendType::Modal,
+            modal_mode: modal_mode.map(str::to_string),
+            ..TerminalConfig::default()
+        });
+        assert_eq!(manager.backend_type(), TerminalBackendType::Modal);
+        manager
+            .execute_command("echo hi", Some(1), None, false, false)
+            .await
+            .unwrap_err()
+    }
+
+    #[cfg(feature = "modal")]
+    #[tokio::test]
+    async fn modal_managed_mode_selects_managed_backend_and_refuses_silent_direct_fallback() {
+        let _env = ModalEnvGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("USERPROFILE", tmp.path());
+        std::env::set_var("HERMES_HOME", tmp.path());
+        std::env::set_var("MODAL_API_TOKEN", "invalid\ntoken");
+        std::env::set_var("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "1");
+        std::env::set_var("TOOL_GATEWAY_USER_TOKEN", "nous-test-token");
+
+        let err = modal_exec_err(Some("managed")).await;
+        assert!(err.to_string().contains("No workspace active"), "{err}");
+
+        std::env::set_var("TERMINAL_MODAL_MODE", "managed");
+        let err = modal_exec_err(Some("   ")).await;
+        assert!(err.to_string().contains("No workspace active"), "{err}");
+
+        std::env::remove_var("TOOL_GATEWAY_USER_TOKEN");
+        std::env::set_var("MODAL_TOKEN_ID", "id");
+        std::env::set_var("MODAL_TOKEN_SECRET", "sec");
+        let unavail = modal_exec_err(Some("managed")).await;
+        assert!(
+            matches!(unavail, AgentError::Config(_))
+                && unavail.to_string().contains("managed tool gateway"),
+            "{unavail}"
+        );
+
+        std::env::remove_var("HERMES_ENABLE_NOUS_MANAGED_TOOLS");
+        let blocked = modal_exec_err(Some("managed")).await;
+        assert!(
+            matches!(blocked, AgentError::Config(_))
+                && blocked
+                    .to_string()
+                    .contains("HERMES_ENABLE_NOUS_MANAGED_TOOLS"),
+            "{blocked}"
+        );
+    }
+
+    #[cfg(feature = "modal")]
+    #[tokio::test]
+    async fn modal_auto_direct_and_unknown_modes_follow_selection_rules() {
+        let _env = ModalEnvGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_var("HOME", tmp.path());
+        std::env::set_var("USERPROFILE", tmp.path());
+        std::env::set_var("HERMES_HOME", tmp.path());
+        std::env::set_var("MODAL_API_TOKEN", "invalid\ntoken");
+        std::env::set_var("HERMES_ENABLE_NOUS_MANAGED_TOOLS", "1");
+        std::env::set_var("TOOL_GATEWAY_USER_TOKEN", "nous-test-token");
+        std::env::set_var("TERMINAL_MODAL_MODE", "managed");
+
+        // Explicit config direct overrides TERMINAL_MODAL_MODE=managed.
+        let direct = modal_exec_err(Some("direct")).await;
+        assert!(direct.to_string().contains("Modal API request"), "{direct}");
+
+        // Auto and coerced unknown/empty modes route to managed when ready.
+        std::env::remove_var("TERMINAL_MODAL_MODE");
+        for mode in [Some("auto"), Some("bogus"), Some(""), None] {
+            let err = modal_exec_err(mode).await;
+            assert!(
+                err.to_string().contains("No workspace active"),
+                "{mode:?}: {err}"
+            );
+        }
+
+        // Auto prefers direct when direct creds exist and managed gateway is off.
+        std::env::remove_var("HERMES_ENABLE_NOUS_MANAGED_TOOLS");
+        std::env::set_var("MODAL_TOKEN_ID", "id");
+        std::env::set_var("MODAL_TOKEN_SECRET", "sec");
+        let auto_direct = modal_exec_err(Some("auto")).await;
+        assert!(
+            auto_direct.to_string().contains("Modal API request"),
+            "{auto_direct}"
+        );
+    }
+
+    #[cfg(feature = "modal")]
+    #[test]
+    fn effective_modal_mode_prefers_config_and_trims_blank_values() {
+        let _env = ModalEnvGuard::new();
+        let cfg = |mode: Option<&str>| TerminalConfig {
+            modal_mode: mode.map(str::to_string),
+            ..TerminalConfig::default()
+        };
+        assert_eq!(effective_modal_mode(&cfg(None)), None);
+        std::env::set_var("TERMINAL_MODAL_MODE", "   ");
+        assert_eq!(effective_modal_mode(&cfg(None)), None);
+        std::env::set_var("TERMINAL_MODAL_MODE", " direct ");
+        assert_eq!(
+            effective_modal_mode(&cfg(Some("  "))),
+            Some("direct".to_string())
+        );
+        assert_eq!(
+            effective_modal_mode(&cfg(Some(" managed "))),
+            Some("managed".to_string())
+        );
     }
 }

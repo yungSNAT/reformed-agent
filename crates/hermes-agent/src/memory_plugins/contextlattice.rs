@@ -115,7 +115,7 @@ impl ContextLatticeConfig {
         let project_default = std::path::Path::new(hermes_home)
             .file_name()
             .and_then(|n| n.to_str())
-            .filter(|s| !s.is_empty() && *s != ".hermes")
+            .filter(|s| !s.is_empty() && !super::config_io::is_default_home_dir_name(s))
             .unwrap_or("hermes-agent-rs")
             .to_string();
 
@@ -993,6 +993,46 @@ mod tests {
         assert_eq!(
             ContextLatticeMemoryPlugin::send_no_body(&cfg, Method::GET, "/a").unwrap_err(),
             "ContextLattice request GET <invalid-url>/a failed: builder error"
+        );
+    }
+
+    #[test]
+    fn contextlattice_load_maps_default_homes_profiles_and_env_overrides() {
+        let _lock = super::super::config_io::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _g1 = super::super::config_io::tests::EnvGuard::remove("CONTEXTLATTICE_PROJECT");
+        let _g2 = super::super::config_io::tests::EnvGuard::remove("HERMES_CONTEXTLATTICE_PROJECT");
+
+        let defaults = [
+            ContextLatticeConfig::load("/home/u/.reformed-agent").project,
+            ContextLatticeConfig::load("/home/u/.hermes-agent-ultra").project,
+            ContextLatticeConfig::load("/home/u/.hermes").project,
+        ];
+        assert_eq!(
+            defaults,
+            ["hermes-agent-rs", "hermes-agent-rs", "hermes-agent-rs"]
+        );
+        assert_eq!(
+            ContextLatticeConfig::load("/home/u/profiles/work").project,
+            "work"
+        );
+        assert_eq!(ContextLatticeConfig::load("").project, "hermes-agent-rs");
+        assert_eq!(ContextLatticeConfig::load("/").project, "hermes-agent-rs");
+
+        let _legacy = super::super::config_io::tests::EnvGuard::set(
+            "HERMES_CONTEXTLATTICE_PROJECT",
+            "fallback-proj",
+        );
+        assert_eq!(
+            ContextLatticeConfig::load("/home/u/.reformed-agent").project,
+            "fallback-proj"
+        );
+        let _primary =
+            super::super::config_io::tests::EnvGuard::set("CONTEXTLATTICE_PROJECT", "primary-proj");
+        assert_eq!(
+            ContextLatticeConfig::load("/home/u/profiles/work").project,
+            "primary-proj"
         );
     }
 }

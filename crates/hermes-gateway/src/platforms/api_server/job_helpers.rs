@@ -178,6 +178,11 @@ fn api_cron_job_body(job: &CronJob) -> serde_json::Value {
     })
 }
 
+const HTTP_INTERNAL_SERVER_ERROR: HttpStatus = HttpStatus {
+    code: 500,
+    reason: "Internal Server Error",
+};
+
 fn cron_error_to_http(error: CronError) -> (HttpStatus, serde_json::Value) {
     match error {
         CronError::JobNotFound(id) => (
@@ -192,7 +197,11 @@ fn cron_error_to_http(error: CronError) -> (HttpStatus, serde_json::Value) {
             HTTP_CONFLICT,
             api_error(format!("Job already exists: {id}"), "conflict_error", 409),
         ),
-        // A finished job's state refuses the action; the server is not at fault.
+        // A paused or finished job's state refuses the action; the server is not at fault.
+        CronError::JobPaused(id) => (
+            HTTP_CONFLICT,
+            api_error(format!("Job is paused: {id}"), "conflict_error", 409),
+        ),
         CronError::JobCompleted(id) => (
             HTTP_CONFLICT,
             api_error(
@@ -208,76 +217,83 @@ fn cron_error_to_http(error: CronError) -> (HttpStatus, serde_json::Value) {
     }
 }
 
+fn api_bad_request(message: impl Into<String>) -> (HttpStatus, serde_json::Value) {
+    (
+        HTTP_BAD_REQUEST,
+        api_error(message, "invalid_request_error", 400),
+    )
+}
+
 fn resolve_api_cron_owner<E: std::fmt::Display>(
     config_result: Result<hermes_config::GatewayConfig, E>,
-) -> Result<hermes_cron::CronJobOwner, serde_json::Value> {
+) -> Result<hermes_cron::CronJobOwner, (HttpStatus, serde_json::Value)> {
     let cfg = config_result.map_err(|err| {
-        api_error(
-            format!("failed to load config for cron tool scope: {err}"),
-            "server_error",
-            500,
+        (
+            HTTP_INTERNAL_SERVER_ERROR,
+            api_error(
+                format!("failed to load config for cron tool scope: {err}"),
+                "server_error",
+                500,
+            ),
         )
     })?;
     let tool_scope = hermes_cron::configured_cron_tool_scope(&cfg);
     if tool_scope.is_empty() {
-        return Err(api_error(
-            "no tools are authorised by the current cron platform configuration",
-            "server_error",
-            500,
+        return Err((
+            HTTP_INTERNAL_SERVER_ERROR,
+            api_error(
+                "no tools are authorised by the current cron platform configuration",
+                "server_error",
+                500,
+            ),
         ));
     }
     Ok(hermes_cron::CronJobOwner::local_cli(tool_scope))
 }
 
-fn validate_api_cron_create(req: ApiCronJobCreateRequest) -> Result<CronJob, serde_json::Value> {
+fn parse_api_cron_core_fields(
+    req: &ApiCronJobCreateRequest,
+) -> Result<(String, String, String), (HttpStatus, serde_json::Value)> {
     let name = req
         .name
-        .map(|value| value.trim().to_string())
+        .as_deref()
+        .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| api_error("name is required", "invalid_request_error", 400))?;
+        .map(ToString::to_string)
+        .ok_or_else(|| api_bad_request("name is required"))?;
     if name.chars().count() > 200 {
-        return Err(api_error(
-            "Name must be 200 characters or fewer",
-            "invalid_request_error",
-            400,
-        ));
+        return Err(api_bad_request("Name must be 200 characters or fewer"));
     }
-
     let schedule = req
         .schedule
-        .map(|value| value.trim().to_string())
+        .as_deref()
+        .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| api_error("schedule is required", "invalid_request_error", 400))?;
-
-    let prompt = req.prompt.unwrap_or_default().trim().to_string();
+        .map(ToString::to_string)
+        .ok_or_else(|| api_bad_request("schedule is required"))?;
+    let prompt = req.prompt.as_deref().unwrap_or_default().trim().to_string();
     if prompt.chars().count() > 5000 {
-        return Err(api_error(
-            "Prompt must be 5000 characters or fewer",
-            "invalid_request_error",
-            400,
-        ));
+        return Err(api_bad_request("Prompt must be 5000 characters or fewer"));
     }
     if prompt.is_empty() && req.script.as_ref().is_none_or(|v| v.trim().is_empty()) {
-        return Err(api_error(
-            "prompt is required",
-            "invalid_request_error",
-            400,
-        ));
+        return Err(api_bad_request("prompt is required"));
     }
     if matches!(req.repeat, Some(0)) {
-        return Err(api_error(
-            "repeat must be greater than zero",
-            "invalid_request_error",
-            400,
-        ));
+        return Err(api_bad_request("repeat must be greater than zero"));
     }
+    Ok((name, schedule, prompt))
+}
 
-    let owner = resolve_api_cron_owner(hermes_config::load_config(None))?;
+fn validate_api_cron_create_with_config<E: std::fmt::Display>(
+    req: ApiCronJobCreateRequest,
+    config_result: Result<hermes_config::GatewayConfig, E>,
+) -> Result<CronJob, (HttpStatus, serde_json::Value)> {
+    let (name, schedule, prompt) = parse_api_cron_core_fields(&req)?;
+    let owner = resolve_api_cron_owner(config_result)?;
     let mut job = CronJob::new(schedule, prompt).with_owner(owner);
     job.name = Some(name);
     job.deliver = match req.deliver.as_ref() {
-        Some(raw) => parse_api_deliver_config(Some(raw))
-            .map_err(|message| api_error(message, "invalid_request_error", 400))?,
+        Some(raw) => parse_api_deliver_config(Some(raw)).map_err(api_bad_request)?,
         None => Some(DeliverConfig {
             target: DeliverTarget::Local,
             platform: None,
@@ -304,6 +320,12 @@ fn validate_api_cron_create(req: ApiCronJobCreateRequest) -> Result<CronJob, ser
         job.next_run = None;
     }
     Ok(job)
+}
+
+fn validate_api_cron_create(
+    req: ApiCronJobCreateRequest,
+) -> Result<CronJob, (HttpStatus, serde_json::Value)> {
+    validate_api_cron_create_with_config(req, hermes_config::load_config(None))
 }
 
 fn apply_api_cron_updates(

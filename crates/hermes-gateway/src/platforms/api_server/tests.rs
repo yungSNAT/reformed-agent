@@ -1527,7 +1527,9 @@ async fn api_jobs_endpoint_manual_run_updates_job_state() {
 
 #[test]
 fn resolve_api_cron_owner_fails_closed_on_config_error_and_empty_scope() {
-    let err = resolve_api_cron_owner::<String>(Err("bad yaml".into())).unwrap_err();
+    let (status, err) = resolve_api_cron_owner::<String>(Err("bad yaml".into())).unwrap_err();
+    assert_eq!((status.code, status.reason), (500, "Internal Server Error"));
+    assert_eq!(err["error"]["code"], "500");
     assert_eq!(err["error"]["type"], "server_error");
     assert!(err["error"]["message"]
         .as_str()
@@ -1538,15 +1540,21 @@ fn resolve_api_cron_owner_fails_closed_on_config_error_and_empty_scope() {
     empty_cfg
         .platform_toolsets
         .insert("cron".to_string(), vec!["cronjob".to_string()]);
-    let empty_err = resolve_api_cron_owner::<String>(Ok(empty_cfg)).unwrap_err();
+    let (empty_status, empty_err) = resolve_api_cron_owner::<String>(Ok(empty_cfg)).unwrap_err();
+    assert_eq!(
+        (empty_status.code, empty_status.reason),
+        (500, "Internal Server Error")
+    );
+    assert_eq!(empty_err["error"]["code"], "500");
     assert_eq!(empty_err["error"]["type"], "server_error");
     assert!(empty_err["error"]["message"]
         .as_str()
         .unwrap_or_default()
         .contains("no tools are authorised"));
 
-    let ok_owner =
-        resolve_api_cron_owner::<String>(Ok(hermes_config::GatewayConfig::default())).unwrap();
+    let ok_owner = resolve_api_cron_owner::<String>(Ok(hermes_config::GatewayConfig::default()))
+        .ok()
+        .expect("default cron owner");
     assert!(ok_owner.is_local_cli());
     assert!(!ok_owner.tool_scope.is_empty());
 }
