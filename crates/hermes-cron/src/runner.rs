@@ -455,6 +455,31 @@ fn resolve_job_workdir(job: &CronJob) -> Result<Option<PathBuf>, CronError> {
         .map(|opt| opt.map(PathBuf::from))
 }
 
+/// Makes `terminal` commands that name no folder start in `workdir`. The local
+/// backend ignores `TERMINAL_CWD`, which the file tools follow.
+fn start_terminal_in(tools: &mut ToolRegistry, workdir: &Path) {
+    let Some(terminal) = tools.get("terminal").cloned() else {
+        return;
+    };
+    // `cmd` refuses to start in a `\\?\` path, which the check of the folder gives.
+    #[cfg(windows)]
+    let workdir = &without_verbatim_disk_prefix(workdir.to_path_buf());
+    let workdir = workdir.to_string_lossy().into_owned();
+    let handler = terminal.handler;
+    tools.register(
+        "terminal",
+        terminal.schema,
+        Arc::new(move |mut params| {
+            if let Some(params) = params.as_object_mut() {
+                if !params.get("workdir").is_some_and(|value| value.is_string()) {
+                    params.insert("workdir".into(), workdir.clone().into());
+                }
+            }
+            handler(params)
+        }),
+    );
+}
+
 fn build_script_augmented_prompt(prompt: &str, run: &ScriptRun) -> String {
     if run.success {
         format!(
@@ -889,6 +914,9 @@ impl CronRunner {
             .collect();
         let mut scoped_registry = (*tool_registry).clone();
         scoped_registry.retain_offered(&tools);
+        if let Some(workdir) = workdir.as_deref() {
+            start_terminal_in(&mut scoped_registry, workdir);
+        }
         let tool_registry = Arc::new(scoped_registry);
 
         let run = async {
