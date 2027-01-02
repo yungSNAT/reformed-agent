@@ -1168,7 +1168,7 @@ pub async fn handle_cli_skills(
                 println!("\n{} healthy, {} with issues.", ok, issues);
             } else {
                 let mut skill_path = skills_dir.join(&skill_name);
-                if !skill_path.exists() {
+                if !tokio::fs::try_exists(&skill_path).await.unwrap_or(false) {
                     let found = find_local_skill_markdown(&skills_dir, &skill_name);
                     if let Some(folder) = found.as_deref().and_then(Path::parent) {
                         skill_path = folder.to_path_buf();
