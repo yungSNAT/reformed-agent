@@ -32,9 +32,9 @@ pub use admission::{
     SKILL_ADMISSION_SCHEMA_VERSION,
 };
 pub use guard::{
-    check_skill_structure, content_hash, determine_verdict, resolve_trust_level, scan_skill_dir,
-    scan_skill_file, should_allow_install, validate_skill, validate_skill_url, SkillGuard,
-    SkillScanFinding, SkillScanReport, SkillScanVerdict, SkillTrustLevel,
+    check_skill_structure, content_hash, determine_verdict, hides_text, resolve_trust_level,
+    scan_skill_dir, scan_skill_file, should_allow_install, validate_skill, validate_skill_url,
+    SkillGuard, SkillScanFinding, SkillScanReport, SkillScanVerdict, SkillTrustLevel,
     MAX_SINGLE_SKILL_FILE_BYTES, MAX_SKILL_FILE_COUNT,
 };
 pub use hub::SkillsHubClient;

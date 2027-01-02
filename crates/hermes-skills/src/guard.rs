@@ -420,11 +420,11 @@ fn contains_invisible_unicode(text: &str) -> bool {
     text.chars().any(is_invisible_unicode)
 }
 
-/// [`contains_invisible_unicode`] without the uses ordinary files need: a byte-order mark that
+/// Whether `text` has an invisible character, without the uses ordinary files need: a byte-order mark that
 /// starts the text, and a joiner directly beside a visible non-ASCII character, as in emoji,
 /// Persian and Indic text. A Persian suffix may follow a Latin word. A joiner elsewhere could
 /// split an ASCII word a pattern looks for.
-fn hides_text(text: &str) -> bool {
+pub fn hides_text(text: &str) -> bool {
     let joinable = |c: char| !(c.is_ascii() || c.is_whitespace() || is_invisible_unicode(c));
     let mut before = ' ';
     let mut chars = text
