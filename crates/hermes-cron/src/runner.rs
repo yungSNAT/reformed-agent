@@ -31,11 +31,13 @@ use hermes_core::{
     subprocess::CommandNoWindowExt, windows_shell::posix_shell, AgentError, AgentResult,
     LlmProvider, Message, Skill, ToolSchema,
 };
+use hermes_environments::local::process_tree::{self, ProcessTree};
 use hermes_skills::{RevokedInstalls, SkillGuard};
 use hermes_tools::{
     redact_sensitive_text, SharedBrowser, ToolRegistry as ToolsetRegistry, ToolsetManager,
 };
 use regex::Regex;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::time::timeout;
 
@@ -99,6 +101,19 @@ struct ScriptRun {
     stdout: String,
     stderr: String,
     code: String,
+}
+
+struct ScriptProcessGuard {
+    child: Option<tokio::process::Child>,
+    tree: ProcessTree,
+}
+
+impl Drop for ScriptProcessGuard {
+    fn drop(&mut self) {
+        if self.child.is_some() {
+            let _ = self.tree.kill();
+        }
+    }
 }
 
 struct EnvVarGuard {
@@ -959,33 +974,103 @@ impl CronRunner {
             .await
             .map_err(CronError::Scheduler)?;
         let timeout_secs = script_timeout_secs(job);
-        let run = async {
-            let mut command = if let Some(script_path) = resolve_cron_script_path(script)? {
-                command_for_script_path(&script_path).await?
-            } else {
-                let mut command = Command::new(shell_for_inline_script(job)?);
-                command.arg("-lc").arg(script);
-                command.suppress_windows_console();
-                command
-            };
-            if let Some(workdir) = workdir {
-                command.current_dir(workdir);
-                command.env("TERMINAL_CWD", workdir);
-            }
-            command
-                .kill_on_drop(true)
-                .output()
-                .await
-                .map_err(|e| CronError::Scheduler(format!("script execution failed: {e}")))
+        let timeout_error = || {
+            CronError::Scheduler(format!(
+                "script timed out after {}s (job={})",
+                timeout_secs, job.id
+            ))
         };
-        let output = timeout(StdDuration::from_secs(timeout_secs), run)
+        let deadline = std::time::Instant::now() + StdDuration::from_secs(timeout_secs);
+        let run = async {
+            let mut command = timeout(
+                deadline.saturating_duration_since(std::time::Instant::now()),
+                async {
+                    let mut command = if let Some(script_path) = resolve_cron_script_path(script)? {
+                        command_for_script_path(&script_path).await?
+                    } else {
+                        let mut command = Command::new(shell_for_inline_script(job)?);
+                        command.arg("-lc").arg(script);
+                        command.suppress_windows_console();
+                        command
+                    };
+                    if let Some(workdir) = workdir {
+                        command.current_dir(workdir);
+                        command.env("TERMINAL_CWD", workdir);
+                    }
+                    Ok::<Command, CronError>(command)
+                },
+            )
             .await
-            .map_err(|_| {
-                CronError::Scheduler(format!(
-                    "script timed out after {}s (job={})",
-                    timeout_secs, job.id
-                ))
-            })??;
+            .map_err(|_| timeout_error())??;
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            let (child, tree) = process_tree::spawn_supervised(&mut command)
+                .map_err(|e| CronError::Scheduler(format!("script execution failed: {e}")))?;
+            let mut process = ScriptProcessGuard {
+                child: Some(child),
+                tree,
+            };
+            let (mut stdout, mut stderr) = {
+                let child = process.child.as_mut().expect("script child");
+                (
+                    child.stdout.take().expect("script stdout"),
+                    child.stderr.take().expect("script stderr"),
+                )
+            };
+            let mut stdout_task = tokio::spawn(async move {
+                let mut bytes = Vec::new();
+                stdout.read_to_end(&mut bytes).await.map(|_| bytes)
+            });
+            let mut stderr_task = tokio::spawn(async move {
+                let mut bytes = Vec::new();
+                stderr.read_to_end(&mut bytes).await.map(|_| bytes)
+            });
+            let wait_and_read = async {
+                let stdout = (&mut stdout_task).await;
+                let stderr = (&mut stderr_task).await;
+                let status = process.child.as_mut().expect("script child").wait().await;
+                (status, stdout, stderr)
+            };
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            match timeout(remaining, wait_and_read).await {
+                Ok((status, stdout, stderr)) => {
+                    let status = status.map_err(|e| {
+                        CronError::Scheduler(format!("script execution failed: {e}"))
+                    })?;
+                    let stdout = stdout
+                        .map_err(|e| CronError::Scheduler(format!("script output failed: {e}")))?
+                        .map_err(|e| CronError::Scheduler(format!("script output failed: {e}")))?;
+                    let stderr = stderr
+                        .map_err(|e| CronError::Scheduler(format!("script output failed: {e}")))?
+                        .map_err(|e| CronError::Scheduler(format!("script output failed: {e}")))?;
+                    process.child.take();
+                    Ok(std::process::Output {
+                        status,
+                        stdout,
+                        stderr,
+                    })
+                }
+                Err(_) => {
+                    #[cfg(target_os = "macos")]
+                    let _ = process.tree.kill_session_jobs();
+                    let _ = process.tree.kill();
+                    if let Some(child) = process.child.as_mut() {
+                        let _ = child.start_kill();
+                        // Reaping can block in uninterruptible I/O. Do not extend
+                        // the script timeout indefinitely while waiting for it.
+                        let _ = timeout(StdDuration::from_millis(250), child.wait()).await;
+                    }
+                    process.child.take();
+                    stdout_task.abort();
+                    stderr_task.abort();
+                    Err(timeout_error())
+                }
+            }
+        };
+        let output = run.await?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         // Masking a long number can invalidate the JSON that controls delivery.
@@ -2169,6 +2254,40 @@ tools_config:
 
         let err = build_cron_skill_prompt(&["evil-skill".to_string()]).expect_err("blocked");
         assert!(err.to_string().contains("blocked cron skill"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn script_timeout_kills_descendants() {
+        let _lock = crate::test_env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
+        let _ignore_user_config = EnvGuard::set("HERMES_IGNORE_USER_CONFIG", "1");
+        let _timeout = EnvGuard::remove("HERMES_CRON_SCRIPT_TIMEOUT");
+        let runner = CronRunner::new(
+            Arc::new(MockLlmProvider::Success),
+            Arc::new(ToolRegistry::new()),
+        );
+        let mut job = CronJob::new("* * * * *", "unused");
+        job.script_shell = Some("/bin/sh".to_string());
+        job.script_timeout_seconds = Some(1);
+
+        // Linux covers descendants that leave the original process group with setsid.
+        let script = if cfg!(target_os = "linux") {
+            "setsid sh -c 'sleep 2; echo survived > marker' & wait"
+        } else {
+            "sh -c 'sleep 2; echo survived > marker' & wait"
+        };
+        let result = block_on(runner.execute_script(&job, script, Some(work.path())));
+        let err = result.expect_err("script should time out");
+        assert!(err.to_string().contains("timed out"), "{err}");
+
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        assert!(
+            !work.path().join("marker").exists(),
+            "descendant survived timeout"
+        );
     }
 
     pub(crate) struct EnvGuard {
