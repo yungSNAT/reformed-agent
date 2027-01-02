@@ -101,7 +101,7 @@ impl FileSkillStore {
         attestation: Option<&SkillProvenanceAttestation>,
     ) -> Result<Option<Skill>, SkillError> {
         let policy = self.resolve_admission_policy()?;
-        let candidates = self.skill_dirs(name).await?;
+        let (candidates, _) = self.skill_dirs(name).await?;
         let root = self.canonical_root().await?;
         let revoked = RevokedInstalls::read(&[&self.skills_dir]);
         let mut refused = None;
@@ -372,7 +372,13 @@ impl FileSkillStore {
         let root = self.canonical_root().await?;
         let _mutation_lock = crate::proposals::acquire_skill_mutation_lock(&root, &safe_name)
             .map_err(|e| SkillError::Io(e.to_string()))?;
-        let candidates = self.skill_dirs(name).await?;
+        let (candidates, by_listed_name) = self.skill_dirs(name).await?;
+        if by_listed_name && candidates.len() > 1 {
+            return Err(SkillError::GuardViolation(format!(
+                "{} skills are listed as '{name}', so none was deleted. Give the folder name instead",
+                candidates.len()
+            )));
+        }
 
         for dir in candidates {
             let path = dir.join("SKILL.md");
@@ -400,12 +406,13 @@ impl FileSkillStore {
 
     /// The directories that hold the skill `name`: where its name puts it,
     /// else wherever [`SkillStore::list`] finds a skill of that name. A skill
-    /// may lie deeper than one category, or in a folder with another name.
-    async fn skill_dirs(&self, name: &str) -> Result<Vec<PathBuf>, SkillError> {
+    /// may lie deeper than one category, or in a folder with another name. The
+    /// flag is true when the listing gave the directories.
+    async fn skill_dirs(&self, name: &str) -> Result<(Vec<PathBuf>, bool), SkillError> {
         let by_folder = self.candidate_dirs(name).await;
         for dir in by_folder.iter().flatten() {
             if fs::try_exists(dir.join("SKILL.md")).await.unwrap_or(false) {
-                return by_folder;
+                return by_folder.map(|dirs| (dirs, false));
             }
         }
         let mut listed = Vec::new();
@@ -414,9 +421,9 @@ impl FileSkillStore {
         }
         listed.retain(|(_, meta)| meta.name == name);
         if listed.is_empty() {
-            return by_folder;
+            return by_folder.map(|dirs| (dirs, false));
         }
-        Ok(listed.into_iter().map(|(dir, _)| dir).collect())
+        Ok((listed.into_iter().map(|(dir, _)| dir).collect(), true))
     }
 
     /// Build a list of candidate directories where a skill named `name`
@@ -897,6 +904,20 @@ mod tests {
         assert!(renamed.exists());
         store.delete("ideation").await.unwrap();
         assert!(!renamed.exists());
+
+        // Two skills share a listed name: neither is the one to delete.
+        let twins = [dir.path().join("one"), dir.path().join("two")];
+        for twin in &twins {
+            write_skill(twin, "twin").await;
+        }
+        let refused = store.delete("twin").await.unwrap_err().to_string();
+        assert!(
+            refused.contains("2 skills are listed as 'twin'"),
+            "{refused}"
+        );
+        assert!(twins.iter().all(|twin| twin.exists()));
+        store.delete("one").await.unwrap();
+        assert!(!twins[0].exists() && twins[1].exists());
     }
 
     #[cfg(windows)]
