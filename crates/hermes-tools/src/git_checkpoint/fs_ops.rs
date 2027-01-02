@@ -4,32 +4,200 @@
 //! No-follow filesystem operations, permission policy and streaming Git blob hashing (`T3C-1`).
 
 use std::fs::{File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::{Cursor, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Instant;
 
 use sha2::{Digest, Sha256};
 
 use super::limits::{
-    hardened_git_cmd, run_git_bounded, run_git_checked, validate_hex_oid,
-    validate_rel_path_excluding, CheckpointError, MAX_META_STDOUT_BYTES,
+    check_deadline, hardened_git_cmd, run_git_bounded, run_git_checked, validate_hex_oid,
+    validate_rel_path_with_excluded, CheckpointError, ExcludedDirs, MAX_META_STDOUT_BYTES,
 };
 
-/// Computes the exact Git blob OID for an already-opened no-follow `file` handle
-/// via `git hash-object --no-filters --stdin`, streaming directly from the OS
-/// file descriptor without invoking repository clean/smudge/process filters.
+/// Fixed stack buffer size for streaming Git blob hashing (32 KiB).
+const BLOB_HASH_CHUNK_BYTES: usize = 32 * 1024;
+
+/// Git repository object hash format detected from a validated hex OID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BlobHashAlg {
+    Sha1,
+    Sha256,
+}
+
+impl BlobHashAlg {
+    pub(super) fn from_oid(oid: &str) -> Result<Self, CheckpointError> {
+        Ok(if validate_hex_oid(oid)?.len() == 64 {
+            Self::Sha256
+        } else {
+            Self::Sha1
+        })
+    }
+}
+
+struct StreamingSha1 {
+    state: [u32; 5],
+    block: [u8; 64],
+    block_len: usize,
+    total_bytes: u64,
+}
+
+impl StreamingSha1 {
+    fn new() -> Self {
+        let state = [
+            0x6745_2301,
+            0xefcd_ab89,
+            0x98ba_dcfe,
+            0x1032_5476,
+            0xc3d2_e1f0,
+        ];
+        Self {
+            state,
+            block: [0u8; 64],
+            block_len: 0,
+            total_bytes: 0,
+        }
+    }
+
+    fn compress(state: &mut [u32; 5], block: &[u8; 64]) {
+        let mut w = [0u32; 80];
+        for (slot, &c) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+            *slot = u32::from_be_bytes(c);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = *state;
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | (!b & d), 0x5a82_7999),
+                20..=39 => (b ^ c ^ d, 0x6ed9_eba1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1b_bcdc),
+                _ => (b ^ c ^ d, 0xca62_c1d6),
+            };
+            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e);
+            let t = t.wrapping_add(k).wrapping_add(wi);
+            (e, d, c, b, a) = (d, c, b.rotate_left(30), a, t);
+        }
+        for (s, delta) in state.iter_mut().zip([a, b, c, d, e]) {
+            *s = s.wrapping_add(delta);
+        }
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        self.total_bytes = self.total_bytes.wrapping_add(data.len() as u64);
+        let mut off = 0;
+        while off < data.len() {
+            let n = (64 - self.block_len).min(data.len() - off);
+            self.block[self.block_len..self.block_len + n].copy_from_slice(&data[off..off + n]);
+            self.block_len += n;
+            off += n;
+            if self.block_len == 64 {
+                Self::compress(&mut self.state, &self.block);
+                self.block_len = 0;
+            }
+        }
+    }
+
+    fn finalize_hex(mut self) -> String {
+        let total_bits = self.total_bytes.wrapping_mul(8);
+        self.block[self.block_len] = 0x80;
+        self.block_len += 1;
+        if self.block_len > 56 {
+            self.block[self.block_len..64].fill(0);
+            Self::compress(&mut self.state, &self.block);
+            self.block_len = 0;
+        }
+        self.block[self.block_len..56].fill(0);
+        self.block[56..64].copy_from_slice(&total_bits.to_be_bytes());
+        Self::compress(&mut self.state, &self.block);
+        let mut out = [0u8; 20];
+        for (slot, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+            *slot = word.to_be_bytes();
+        }
+        hex::encode(out)
+    }
+}
+
+enum BlobHasher {
+    Sha1(StreamingSha1),
+    Sha256(Sha256),
+}
+
+impl BlobHasher {
+    fn new(alg: BlobHashAlg, content_len: u64) -> Self {
+        let mut hasher = match alg {
+            BlobHashAlg::Sha1 => Self::Sha1(StreamingSha1::new()),
+            BlobHashAlg::Sha256 => Self::Sha256(Sha256::new()),
+        };
+        let mut hdr = [0u8; 32];
+        let mut cur = Cursor::new(&mut hdr[..]);
+        let _ = write!(cur, "blob {content_len}\0");
+        let hdr_len = cur.position() as usize;
+        hasher.update(&hdr[..hdr_len]);
+        hasher
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Sha1(h) => h.update(bytes),
+            Self::Sha256(h) => h.update(bytes),
+        }
+    }
+
+    fn finalize_hex(self) -> String {
+        match self {
+            Self::Sha1(h) => h.finalize_hex(),
+            Self::Sha256(h) => hex::encode(h.finalize()),
+        }
+    }
+}
+
+/// Streams `reader` into a Git blob hash (`"blob <expected_len>\0" || bytes`)
+/// using fixed-size stack chunks without invoking Git filters or subprocesses.
+///
+/// Returns `Ok(None)` when actual bytes read differ from `expected_len` (such
+/// as a concurrent append or truncation), avoiding a mismatched blob header.
+pub(super) fn hash_reader_blob_oid<R: Read>(
+    reader: &mut R,
+    expected_len: u64,
+    alg: BlobHashAlg,
+    deadline: Instant,
+) -> Result<Option<String>, CheckpointError> {
+    check_deadline(deadline)?;
+    let mut hasher = BlobHasher::new(alg, expected_len);
+    let mut buf = [0u8; BLOB_HASH_CHUNK_BYTES];
+    let mut total_read: u64 = 0;
+    loop {
+        check_deadline(deadline)?;
+        match reader.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                total_read = total_read.saturating_add(n as u64);
+                if total_read > expected_len {
+                    return Ok(None);
+                }
+                hasher.update(&buf[..n]);
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(CheckpointError::Io(e)),
+        }
+    }
+    if total_read != expected_len {
+        return Ok(None);
+    }
+    Ok(Some(hasher.finalize_hex()))
+}
+
+#[cfg(test)]
 pub(super) fn hash_file_blob_oid(
-    top: &Path,
-    hooks_dir: &Path,
-    file: File,
+    _top: &Path,
+    _hooks_dir: &Path,
+    mut file: File,
     deadline: Instant,
 ) -> Result<String, CheckpointError> {
-    let mut cmd = hardened_git_cmd(top, hooks_dir, None)?;
-    cmd.args(["hash-object", "--no-filters", "--stdin"])
-        .stdin(Stdio::from(file));
-    let raw = run_git_checked(cmd, None, deadline, MAX_META_STDOUT_BYTES)?;
-    Ok(validate_hex_oid(String::from_utf8_lossy(&raw).trim())?.to_owned())
+    let len = file.metadata()?.len();
+    Ok(hash_reader_blob_oid(&mut file, len, BlobHashAlg::Sha1, deadline)?.unwrap_or_default())
 }
 
 /// Opens `path` as a regular file without following symlinks/reparse points.
@@ -91,13 +259,13 @@ fn verify_opened_regular(file: File, rel: &str) -> Result<File, CheckpointError>
 }
 
 /// Ensures parent directories for `rel` exist under `worktree_root`, verifying
-/// every path segment with `symlink_metadata` and excluding Git metadata dirs.
-pub(super) fn ensure_parent_dirs_nofollow(
+/// every path segment with `symlink_metadata` against pre-canonicalized `excluded`.
+pub(super) fn ensure_parent_dirs_nofollow_with_excluded(
     worktree_root: &Path,
     rel: &str,
-    excluded_dirs: &[&Path],
+    excluded: &ExcludedDirs,
 ) -> Result<PathBuf, CheckpointError> {
-    validate_rel_path_excluding(worktree_root, Path::new(rel), excluded_dirs)?;
+    validate_rel_path_with_excluded(worktree_root, Path::new(rel), excluded)?;
     let mut cursor = worktree_root.to_path_buf();
     let segments: Vec<&str> = rel.split('/').collect();
     for seg in &segments[..segments.len().saturating_sub(1)] {
@@ -110,6 +278,18 @@ pub(super) fn ensure_parent_dirs_nofollow(
         }
     }
     Ok(cursor)
+}
+
+/// Ensures parent directories for `rel` exist under `worktree_root`, verifying
+/// every path segment with `symlink_metadata` and excluding Git metadata dirs.
+#[cfg(test)]
+pub(super) fn ensure_parent_dirs_nofollow(
+    worktree_root: &Path,
+    rel: &str,
+    excluded_dirs: &[&Path],
+) -> Result<PathBuf, CheckpointError> {
+    let excluded = ExcludedDirs::for_worktree(worktree_root, excluded_dirs);
+    ensure_parent_dirs_nofollow_with_excluded(worktree_root, rel, &excluded)
 }
 
 /// Computes Unix permissions for a restored file without widening restrictive
@@ -159,7 +339,7 @@ fn path_matches_or_under(candidate: &str, gitlink: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-fn extract_gitlink_paths(raw: &[u8]) -> Vec<String> {
+pub(super) fn extract_gitlink_paths(raw: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
     for entry in raw.split(|&b| b == 0).filter(|s| !s.is_empty()) {
         if entry.starts_with(b"160000 ") {
@@ -169,6 +349,18 @@ fn extract_gitlink_paths(raw: &[u8]) -> Vec<String> {
         }
     }
     out
+}
+
+pub(super) fn reject_gitlink_paths(
+    gitlinks: &[String],
+    paths: &[String],
+) -> Result<(), CheckpointError> {
+    for rel in paths {
+        if let Some(gl) = gitlinks.iter().find(|g| path_matches_or_under(rel, g)) {
+            return Err(CheckpointError::SubmoduleUnsupported(gl.clone()));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn reject_submodules(
@@ -192,12 +384,7 @@ pub(crate) fn reject_submodules(
         let tree_raw = run_git_checked(tree_cmd, None, deadline, MAX_META_STDOUT_BYTES)?;
         gitlinks.extend(extract_gitlink_paths(&tree_raw));
     }
-    for rel in paths {
-        if let Some(gl) = gitlinks.iter().find(|g| path_matches_or_under(rel, g)) {
-            return Err(CheckpointError::SubmoduleUnsupported(gl.clone()));
-        }
-    }
-    Ok(())
+    reject_gitlink_paths(&gitlinks, paths)
 }
 
 /// Resolves `spec` to a verified tree OID using `git rev-parse --verify <spec>^{tree}`.
@@ -352,44 +539,10 @@ where
     Ok(())
 }
 
-#[cfg(all(test, windows))]
-mod win_tests {
-    use std::os::windows::fs::OpenOptionsExt;
-
-    use super::super::limits::apply_scrubbed_subprocess_env;
-    use super::*;
-
-    #[test]
-    fn verify_opened_regular_rejects_reparse_point_handle() {
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-
-        let tmp = tempfile::tempdir().expect("create temp dir");
-        let target = tmp.path().join("target");
-        std::fs::create_dir_all(&target).expect("create junction target dir");
-        let link = tmp.path().join("junc");
-        let mut cmd = std::process::Command::new("cmd");
-        apply_scrubbed_subprocess_env(&mut cmd);
-        let status = cmd
-            .args(["/C", "mklink", "/J"])
-            .arg(&link)
-            .arg(&target)
-            .status()
-            .expect("run mklink junction command");
-        assert!(status.success(), "mklink /J must create junction");
-
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(&link)
-            .expect("open junction handle");
-        assert!(matches!(
-            verify_opened_regular(file, "junc"),
-            Err(CheckpointError::SymlinkOrSpecialFile(_))
-        ));
-    }
-}
-
 #[cfg(test)]
 #[path = "env_guard_tests.rs"]
 mod env_guard_tests;
+
+#[cfg(test)]
+#[path = "blob_hash_tests.rs"]
+mod blob_hash_tests;

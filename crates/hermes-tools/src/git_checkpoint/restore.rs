@@ -16,15 +16,23 @@ use std::time::Instant;
 
 use super::capture::CheckpointRecord;
 use super::fs_ops::{
-    apply_file_mode, cleanup_staged_temp, ensure_parent_dirs_nofollow, open_regular_nofollow,
-    reject_submodules, reject_symbolic_ref, require_regular_if_exists, sha256_bytes,
-    sync_dir_durable, verify_tree_oid, workspace_mode_matches, write_staged_atomic,
+    apply_file_mode, cleanup_staged_temp, ensure_parent_dirs_nofollow_with_excluded,
+    hash_reader_blob_oid, open_regular_nofollow, reject_submodules, reject_symbolic_ref,
+    require_regular_if_exists, sha256_bytes, sync_dir_durable, verify_tree_oid,
+    workspace_mode_matches, write_staged_atomic, BlobHashAlg,
 };
 use super::limits::{
     check_deadline, empty_hooks_dir, hardened_git_cmd, resolve_worktree_info, run_git_bounded,
-    run_git_checked, validate_hex_oid, validate_identifier, validate_rel_path_excluding,
-    CheckpointError, CheckpointLimits, CHECKPOINT_REF_PREFIX, MAX_META_STDOUT_BYTES,
+    run_git_checked, validate_hex_oid, validate_identifier, validate_rel_path_with_excluded,
+    CheckpointError, CheckpointLimits, ExcludedDirs, CHECKPOINT_REF_PREFIX, MAX_META_STDOUT_BYTES,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TreeBlobMeta {
+    mode: String,
+    blob_oid: String,
+    size: u64,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TreeBlob {
@@ -132,74 +140,271 @@ pub(crate) fn parse_ls_tree_entry(
     Ok((mode.to_owned(), blob_oid.to_owned()))
 }
 
-fn tree_entry_for_path(
-    top: &Path,
-    hooks_dir: &Path,
-    tree_oid: &str,
-    rel: &str,
-    limits: &CheckpointLimits,
+struct RestoreCtx<'a> {
+    top: &'a Path,
+    hooks_dir: &'a Path,
+    excluded: &'a ExcludedDirs,
+    limits: &'a CheckpointLimits,
     deadline: Instant,
-) -> Result<Option<TreeBlob>, CheckpointError> {
-    let mut ls = hardened_git_cmd(top, hooks_dir, None)?;
-    ls.args(["ls-tree", "-z", tree_oid, "--", rel]);
-    let raw = run_git_checked(ls, None, deadline, MAX_META_STDOUT_BYTES)?;
-    let Some(entry) = raw.split(|&b| b == 0).find(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    let (mode, blob_oid) = parse_ls_tree_entry(entry, rel)?;
-
-    let mut sz = hardened_git_cmd(top, hooks_dir, None)?;
-    sz.args(["cat-file", "-s", &blob_oid]);
-    let sz_raw = run_git_checked(sz, None, deadline, MAX_META_STDOUT_BYTES)?;
-    let size: u64 = String::from_utf8_lossy(&sz_raw)
-        .trim()
-        .parse()
-        .map_err(|_| CheckpointError::GitFailed("invalid blob size".into()))?;
-    if size > limits.max_file_bytes {
-        return Err(CheckpointError::FileTooLarge {
-            path: rel.to_owned(),
-            bytes: size,
-            limit: limits.max_file_bytes,
-        });
-    }
-    let mut read_cmd = hardened_git_cmd(top, hooks_dir, None)?;
-    read_cmd.args(["cat-file", "blob", &blob_oid]);
-    let bytes = run_git_checked(read_cmd, None, deadline, limits.max_file_bytes)?;
-    Ok(Some(TreeBlob { mode, bytes }))
 }
 
-fn check_divergence(
-    top: &Path,
-    hooks_dir: &Path,
-    paths: &[String],
-    verified_expected: &str,
-    limits: &CheckpointLimits,
-    deadline: Instant,
-) -> Result<(), CheckpointError> {
-    for rel in paths {
-        check_deadline(deadline)?;
-        let expected =
-            tree_entry_for_path(top, hooks_dir, verified_expected, rel, limits, deadline)?;
-        let abs = top.join(rel);
-        let opened = open_regular_nofollow(&abs, rel)?;
-        match (expected, opened) {
-            (Some(exp), Some(file)) => {
-                let meta = file.metadata()?;
-                if !workspace_mode_matches(&meta, &exp.mode) {
-                    return Err(CheckpointError::WorkspaceDiverged);
+impl RestoreCtx<'_> {
+    fn tree_blob_meta(
+        &self,
+        tree_oid: &str,
+        rel: &str,
+    ) -> Result<Option<TreeBlobMeta>, CheckpointError> {
+        let mut ls = hardened_git_cmd(self.top, self.hooks_dir, None)?;
+        ls.args(["ls-tree", "-l", "-z", tree_oid, "--", rel]);
+        let raw = run_git_checked(ls, None, self.deadline, MAX_META_STDOUT_BYTES)?;
+        let Some(entry) = raw.split(|&b| b == 0).find(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let (mode, blob_oid) = parse_ls_tree_entry(entry, rel)?;
+        let size = parse_ls_tree_blob_size(entry)?;
+        if size > self.limits.max_file_bytes {
+            return Err(CheckpointError::FileTooLarge {
+                path: rel.to_owned(),
+                bytes: size,
+                limit: self.limits.max_file_bytes,
+            });
+        }
+        Ok(Some(TreeBlobMeta {
+            mode,
+            blob_oid,
+            size,
+        }))
+    }
+
+    fn tree_blob(&self, tree_oid: &str, rel: &str) -> Result<Option<TreeBlob>, CheckpointError> {
+        let Some(meta) = self.tree_blob_meta(tree_oid, rel)? else {
+            return Ok(None);
+        };
+        let mut cmd = hardened_git_cmd(self.top, self.hooks_dir, None)?;
+        cmd.args(["cat-file", "blob", &meta.blob_oid]);
+        let bytes = run_git_checked(cmd, None, self.deadline, self.limits.max_file_bytes)?;
+        Ok(Some(TreeBlob {
+            mode: meta.mode,
+            bytes,
+        }))
+    }
+
+    fn check_divergence(
+        &self,
+        paths: &[String],
+        expected_tree: &str,
+    ) -> Result<(), CheckpointError> {
+        for rel in paths {
+            check_deadline(self.deadline)?;
+            let expected = self.tree_blob_meta(expected_tree, rel)?;
+            let opened = open_regular_nofollow(&self.top.join(rel), rel)?;
+            match (expected, opened) {
+                (Some(exp), Some(mut file)) => {
+                    let meta = file.metadata()?;
+                    if !workspace_mode_matches(&meta, &exp.mode) || meta.len() != exp.size {
+                        return Err(CheckpointError::WorkspaceDiverged);
+                    }
+                    let alg = BlobHashAlg::from_oid(&exp.blob_oid)?;
+                    if hash_reader_blob_oid(&mut file, exp.size, alg, self.deadline)?.as_deref()
+                        != Some(exp.blob_oid.as_str())
+                    {
+                        return Err(CheckpointError::WorkspaceDiverged);
+                    }
                 }
-                let mut buf = Vec::new();
-                file.take(limits.max_file_bytes.saturating_add(1))
-                    .read_to_end(&mut buf)?;
-                if buf != exp.bytes {
-                    return Err(CheckpointError::WorkspaceDiverged);
+                (None, None) => {}
+                _ => return Err(CheckpointError::WorkspaceDiverged),
+            }
+        }
+        Ok(())
+    }
+
+    fn check_max_files(&self, count: usize, kind: &str) -> Result<(), CheckpointError> {
+        if count > self.limits.max_files {
+            return Err(CheckpointError::BudgetExceeded {
+                detail: format!("{count} {kind} exceeds max_files {}", self.limits.max_files),
+            });
+        }
+        Ok(())
+    }
+
+    fn check_total_bytes(&self, total: u64, kind: &str) -> Result<(), CheckpointError> {
+        if total > self.limits.max_total_bytes {
+            return Err(CheckpointError::BudgetExceeded {
+                detail: format!(
+                    "{total} {kind} exceeds max_total_bytes {}",
+                    self.limits.max_total_bytes
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    fn write_blob_to_disk(
+        &self,
+        abs: &Path,
+        rel: &str,
+        b: &TreeBlob,
+    ) -> Result<(), CheckpointError> {
+        let parent = ensure_parent_dirs_nofollow_with_excluded(self.top, rel, self.excluded)?;
+        let _ = require_regular_if_exists(abs, rel)?;
+        write_staged_atomic(&parent, abs, rel, &b.bytes, |tmp| {
+            apply_file_mode(tmp, abs, &b.mode)
+        })
+    }
+
+    fn validate_restore_paths(
+        &self,
+        record: &CheckpointRecord,
+        restore_paths: Option<&[PathBuf]>,
+    ) -> Result<Vec<String>, CheckpointError> {
+        let raw_paths: Vec<PathBuf> = match restore_paths {
+            Some(custom) => custom.to_vec(),
+            None => record.captured_paths.iter().map(PathBuf::from).collect(),
+        };
+        self.check_max_files(raw_paths.len(), "restore paths")?;
+        let mut safe_paths = Vec::with_capacity(raw_paths.len());
+        for p in &raw_paths {
+            safe_paths.push(validate_rel_path_with_excluded(self.top, p, self.excluded)?);
+        }
+        Ok(safe_paths)
+    }
+
+    fn preflight_restore_plan(
+        &self,
+        verified_tree: &str,
+        safe_paths: &[String],
+    ) -> Result<Vec<(String, Option<TreeBlob>)>, CheckpointError> {
+        let mut plan = Vec::with_capacity(safe_paths.len());
+        let mut total_bytes: u64 = 0;
+        for rel in safe_paths {
+            check_deadline(self.deadline)?;
+            let _ = require_regular_if_exists(&self.top.join(rel), rel)?;
+            let blob = self.tree_blob(verified_tree, rel)?;
+            if let Some(ref b) = blob {
+                total_bytes = total_bytes.saturating_add(b.bytes.len() as u64);
+                self.check_total_bytes(total_bytes, "restore bytes")?;
+            }
+            plan.push((rel.clone(), blob));
+        }
+        Ok(plan)
+    }
+
+    fn apply_restore_plan(
+        &self,
+        plan: Vec<(String, Option<TreeBlob>)>,
+    ) -> Result<Vec<String>, CheckpointError> {
+        let mut restored = Vec::with_capacity(plan.len());
+        for (rel, blob) in plan {
+            check_deadline(self.deadline)?;
+            validate_rel_path_with_excluded(self.top, Path::new(&rel), self.excluded)?;
+            let abs = self.top.join(&rel);
+            match blob {
+                Some(b) => self.write_blob_to_disk(&abs, &rel, &b)?,
+                None => {
+                    if let Some(parent) = abs.parent().filter(|p| p.exists()) {
+                        cleanup_staged_temp(parent, &rel)?;
+                    }
+                    remove_regular_if_exists(&abs, &rel)?;
                 }
             }
-            (None, None) => {}
-            _ => return Err(CheckpointError::WorkspaceDiverged),
+            restored.push(rel);
         }
+        Ok(restored)
     }
-    Ok(())
+
+    fn dedup_rollback_paths(&self, paths: &[PathBuf]) -> Result<Vec<String>, CheckpointError> {
+        self.check_max_files(paths.len(), "rollback paths")?;
+        let mut seen = BTreeSet::new();
+        let mut safe_paths = Vec::with_capacity(paths.len());
+        for raw in paths {
+            let rel = validate_rel_path_with_excluded(self.top, raw, self.excluded)?;
+            if seen.insert(rel.clone()) {
+                safe_paths.push(rel);
+            }
+        }
+        Ok(safe_paths)
+    }
+
+    fn evaluate_rollback_entry(
+        &self,
+        backup_tree: &str,
+        target_tree: &str,
+        rel: String,
+    ) -> Result<Option<RollbackPlanItem>, CheckpointError> {
+        let abs = self.top.join(&rel);
+        if let Some(parent) = abs.parent().filter(|p| p.exists()) {
+            cleanup_staged_temp(parent, &rel)?;
+        }
+        let current = read_workspace_fingerprint(&abs, &rel, self.limits.max_file_bytes)?;
+        let b_backup = self.tree_blob(backup_tree, &rel)?;
+        let b_target = self.tree_blob(target_tree, &rel)?;
+        let backup_fp = b_backup.as_ref().map(|b| BlobFingerprint {
+            mode: b.mode.clone(),
+            sha256: sha256_bytes(&b.bytes),
+        });
+        let target_fp = b_target.map(|b| BlobFingerprint {
+            mode: b.mode,
+            sha256: sha256_bytes(&b.bytes),
+        });
+        let matches_backup =
+            workspace_file_matches_fingerprint(backup_fp.as_ref(), current.as_ref());
+        let matches_target =
+            workspace_file_matches_fingerprint(target_fp.as_ref(), current.as_ref());
+        if !matches_backup && !matches_target {
+            return Err(CheckpointError::WorkspaceDiverged);
+        }
+        Ok((!matches_backup).then_some((rel, b_backup, target_fp)))
+    }
+
+    fn preflight_rollback_plan(
+        &self,
+        backup_tree: &str,
+        target_tree: &str,
+        safe_paths: Vec<String>,
+    ) -> Result<Vec<RollbackPlanItem>, CheckpointError> {
+        let mut plan = Vec::new();
+        let mut total_bytes: u64 = 0;
+        for rel in safe_paths {
+            check_deadline(self.deadline)?;
+            let Some(item) = self.evaluate_rollback_entry(backup_tree, target_tree, rel)? else {
+                continue;
+            };
+            if let Some(ref b) = item.1 {
+                total_bytes = total_bytes.saturating_add(b.bytes.len() as u64);
+                self.check_total_bytes(total_bytes, "rollback bytes")?;
+            }
+            plan.push(item);
+        }
+        Ok(plan)
+    }
+
+    fn apply_rollback_plan(
+        &self,
+        plan: Vec<RollbackPlanItem>,
+    ) -> Result<Vec<String>, CheckpointError> {
+        let mut restored = Vec::with_capacity(plan.len());
+        for (rel, b_backup, target_fp) in plan {
+            check_deadline(self.deadline)?;
+            validate_rel_path_with_excluded(self.top, Path::new(&rel), self.excluded)?;
+            let abs = self.top.join(&rel);
+            verify_target_before_write(&abs, &rel, target_fp.as_ref(), self.limits.max_file_bytes)?;
+            match b_backup {
+                Some(b) => self.write_blob_to_disk(&abs, &rel, &b)?,
+                None => remove_regular_if_exists(&abs, &rel)?,
+            }
+            restored.push(rel);
+        }
+        Ok(restored)
+    }
+}
+
+pub(crate) fn parse_ls_tree_blob_size(entry: &[u8]) -> Result<u64, CheckpointError> {
+    let header = entry.split(|&b| b == b'\t').next().unwrap_or_default();
+    std::str::from_utf8(header)
+        .ok()
+        .and_then(|text| text.split_whitespace().nth(3))
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .ok_or_else(|| CheckpointError::GitFailed("invalid blob size".into()))
 }
 
 /// Restores the bounded target paths (`restore_paths`, or `record.captured_paths`
@@ -220,126 +425,37 @@ pub fn restore_checkpoint(
 ) -> Result<Vec<String>, CheckpointError> {
     let deadline = Instant::now() + limits.command_timeout;
     let hooks_dir = empty_hooks_dir()?;
-    // Only a rejected worktree at this stage is a pre-write provenance failure.
-    // Later path errors must still leave the recovery journal pending.
-    let info = match resolve_worktree_info(worktree_root, hooks_dir.path(), deadline) {
+    let hd = hooks_dir.path();
+    let info = match resolve_worktree_info(worktree_root, hd, deadline) {
         Err(CheckpointError::InvalidPath(reason)) => {
             return Err(CheckpointError::ProvenanceMismatch(reason));
         }
         other => other?,
     };
-    let excluded = [info.git_dir.as_path(), info.common_dir.as_path()];
-    let verified_tree = verify_provenance(
-        &info.top,
-        &info.common_dir,
-        hooks_dir.path(),
-        record,
+    let excluded = ExcludedDirs::from_worktree(&info);
+    let ctx = RestoreCtx {
+        top: &info.top,
+        hooks_dir: hd,
+        excluded: &excluded,
+        limits,
         deadline,
-    )?;
-
-    let raw_paths: Vec<PathBuf> = match restore_paths {
-        Some(custom) => custom.to_vec(),
-        None => record.captured_paths.iter().map(PathBuf::from).collect(),
     };
-    if raw_paths.len() > limits.max_files {
-        return Err(CheckpointError::BudgetExceeded {
-            detail: format!(
-                "{} restore paths exceeds max_files {}",
-                raw_paths.len(),
-                limits.max_files
-            ),
-        });
-    }
-    let mut safe_paths = Vec::with_capacity(raw_paths.len());
-    for p in &raw_paths {
-        safe_paths.push(validate_rel_path_excluding(&info.top, p, &excluded)?);
-    }
+    let verified_tree = verify_provenance(&info.top, &info.common_dir, hd, record, deadline)?;
+    let safe_paths = ctx.validate_restore_paths(record, restore_paths)?;
+    let verified_expected = expected_current_tree_oid
+        .map(|oid| verify_tree_oid(&info.top, hd, oid, deadline))
+        .transpose()?;
 
-    let verified_expected = match expected_current_tree_oid {
-        Some(oid) => Some(verify_tree_oid(&info.top, hooks_dir.path(), oid, deadline)?),
-        None => None,
-    };
-
-    // Enforce submodule boundary across index, HEAD, checkpoint tree and expected tree.
     let mut check_trees: Vec<&str> = vec![verified_tree.as_str()];
-    if let Some(ref head) = info.head_oid {
-        check_trees.push(head.as_str());
-    }
-    if let Some(ref exp) = verified_expected {
-        check_trees.push(exp.as_str());
-    }
-    reject_submodules(
-        &info.top,
-        hooks_dir.path(),
-        &check_trees,
-        &safe_paths,
-        deadline,
-    )?;
-
+    check_trees.extend(info.head_oid.as_deref());
+    check_trees.extend(verified_expected.as_deref());
+    reject_submodules(&info.top, hd, &check_trees, &safe_paths, deadline)?;
     if let Some(ref expected_oid) = verified_expected {
-        check_divergence(
-            &info.top,
-            hooks_dir.path(),
-            &safe_paths,
-            expected_oid,
-            limits,
-            deadline,
-        )?;
+        ctx.check_divergence(&safe_paths, expected_oid)?;
     }
 
-    // Preflight: fetch and budget-check ALL target blobs and destinations before mutating disk.
-    let mut plan: Vec<(String, Option<TreeBlob>)> = Vec::with_capacity(safe_paths.len());
-    let mut total_bytes: u64 = 0;
-    for rel in &safe_paths {
-        check_deadline(deadline)?;
-        let abs = info.top.join(rel);
-        let _ = require_regular_if_exists(&abs, rel)?;
-        let blob = tree_entry_for_path(
-            &info.top,
-            hooks_dir.path(),
-            &verified_tree,
-            rel,
-            limits,
-            deadline,
-        )?;
-        if let Some(ref b) = blob {
-            total_bytes = total_bytes.saturating_add(b.bytes.len() as u64);
-            if total_bytes > limits.max_total_bytes {
-                return Err(CheckpointError::BudgetExceeded {
-                    detail: format!(
-                        "{total_bytes} restore bytes exceeds max_total_bytes {}",
-                        limits.max_total_bytes
-                    ),
-                });
-            }
-        }
-        plan.push((rel.clone(), blob));
-    }
-
-    let mut restored = Vec::with_capacity(plan.len());
-    for (rel, blob) in plan {
-        check_deadline(deadline)?;
-        validate_rel_path_excluding(&info.top, Path::new(&rel), &excluded)?;
-        let abs = info.top.join(&rel);
-        match blob {
-            Some(b) => {
-                let parent = ensure_parent_dirs_nofollow(&info.top, &rel, &excluded)?;
-                let _ = require_regular_if_exists(&abs, &rel)?;
-                write_staged_atomic(&parent, &abs, &rel, &b.bytes, |tmp| {
-                    apply_file_mode(tmp, &abs, &b.mode)
-                })?;
-                restored.push(rel);
-            }
-            None => {
-                if let Some(parent) = abs.parent().filter(|p| p.exists()) {
-                    cleanup_staged_temp(parent, &rel)?;
-                }
-                remove_regular_if_exists(&abs, &rel)?;
-                restored.push(rel);
-            }
-        }
-    }
-    Ok(restored)
+    let plan = ctx.preflight_restore_plan(&verified_tree, &safe_paths)?;
+    ctx.apply_restore_plan(plan)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -393,6 +509,8 @@ pub(super) fn verify_target_before_write(
     Ok(())
 }
 
+type RollbackPlanItem = (String, Option<TreeBlob>, Option<BlobFingerprint>);
+
 /// Atomically rolls back an interrupted `Pending` revert to `backup` in a single unified
 /// preflight-and-restore pass.
 ///
@@ -409,131 +527,26 @@ pub fn rollback_pending_checkpoint(
 ) -> Result<Vec<String>, CheckpointError> {
     let deadline = Instant::now() + limits.command_timeout;
     let hooks_dir = empty_hooks_dir()?;
-    let info = resolve_worktree_info(worktree_root, hooks_dir.path(), deadline)?;
-    let excluded = [info.git_dir.as_path(), info.common_dir.as_path()];
-    let backup_tree = verify_provenance(
-        &info.top,
-        &info.common_dir,
-        hooks_dir.path(),
-        backup,
+    let hd = hooks_dir.path();
+    let info = resolve_worktree_info(worktree_root, hd, deadline)?;
+    let excluded = ExcludedDirs::from_worktree(&info);
+    let ctx = RestoreCtx {
+        top: &info.top,
+        hooks_dir: hd,
+        excluded: &excluded,
+        limits,
         deadline,
-    )?;
-    let target_tree = verify_provenance(
-        &info.top,
-        &info.common_dir,
-        hooks_dir.path(),
-        target,
-        deadline,
-    )?;
-
-    if paths.len() > limits.max_files {
-        return Err(CheckpointError::BudgetExceeded {
-            detail: format!(
-                "{} rollback paths exceeds max_files {}",
-                paths.len(),
-                limits.max_files
-            ),
-        });
-    }
-    let mut seen = BTreeSet::new();
-    let mut safe_paths = Vec::with_capacity(paths.len());
-    for raw in paths {
-        let rel = validate_rel_path_excluding(&info.top, raw, &excluded)?;
-        if seen.insert(rel.clone()) {
-            safe_paths.push(rel);
-        }
-    }
+    };
+    let backup_tree = verify_provenance(&info.top, &info.common_dir, hd, backup, deadline)?;
+    let target_tree = verify_provenance(&info.top, &info.common_dir, hd, target, deadline)?;
+    let safe_paths = ctx.dedup_rollback_paths(paths)?;
 
     let mut check_trees: Vec<&str> = vec![backup_tree.as_str(), target_tree.as_str()];
-    if let Some(ref head) = info.head_oid {
-        check_trees.push(head.as_str());
-    }
-    reject_submodules(
-        &info.top,
-        hooks_dir.path(),
-        &check_trees,
-        &safe_paths,
-        deadline,
-    )?;
+    check_trees.extend(info.head_oid.as_deref());
+    reject_submodules(&info.top, hd, &check_trees, &safe_paths, deadline)?;
 
-    let mut plan: Vec<(String, Option<TreeBlob>, Option<BlobFingerprint>)> = Vec::new();
-    let mut total_bytes: u64 = 0;
-    for rel in safe_paths {
-        check_deadline(deadline)?;
-        let abs = info.top.join(&rel);
-        if let Some(parent) = abs.parent().filter(|p| p.exists()) {
-            cleanup_staged_temp(parent, &rel)?;
-        }
-        let current = read_workspace_fingerprint(&abs, &rel, limits.max_file_bytes)?;
-        let b_backup = tree_entry_for_path(
-            &info.top,
-            hooks_dir.path(),
-            &backup_tree,
-            &rel,
-            limits,
-            deadline,
-        )?;
-        let b_target = tree_entry_for_path(
-            &info.top,
-            hooks_dir.path(),
-            &target_tree,
-            &rel,
-            limits,
-            deadline,
-        )?;
-        let backup_fp = b_backup.as_ref().map(|b| BlobFingerprint {
-            mode: b.mode.clone(),
-            sha256: sha256_bytes(&b.bytes),
-        });
-        let target_fp = b_target.map(|b| BlobFingerprint {
-            mode: b.mode,
-            sha256: sha256_bytes(&b.bytes),
-        });
-        let matches_backup =
-            workspace_file_matches_fingerprint(backup_fp.as_ref(), current.as_ref());
-        let matches_target =
-            workspace_file_matches_fingerprint(target_fp.as_ref(), current.as_ref());
-        if !matches_backup && !matches_target {
-            return Err(CheckpointError::WorkspaceDiverged);
-        }
-        if !matches_backup {
-            if let Some(ref b) = b_backup {
-                total_bytes = total_bytes.saturating_add(b.bytes.len() as u64);
-                if total_bytes > limits.max_total_bytes {
-                    return Err(CheckpointError::BudgetExceeded {
-                        detail: format!(
-                            "{total_bytes} rollback bytes exceeds max_total_bytes {}",
-                            limits.max_total_bytes
-                        ),
-                    });
-                }
-            }
-            plan.push((rel, b_backup, target_fp));
-        }
-    }
-
-    let mut restored = Vec::with_capacity(plan.len());
-    for (rel, b_backup, target_fp) in plan {
-        check_deadline(deadline)?;
-        validate_rel_path_excluding(&info.top, Path::new(&rel), &excluded)?;
-        let abs = info.top.join(&rel);
-        verify_target_before_write(&abs, &rel, target_fp.as_ref(), limits.max_file_bytes)?;
-        match b_backup {
-            Some(b) => {
-                let parent = ensure_parent_dirs_nofollow(&info.top, &rel, &excluded)?;
-                let _ = require_regular_if_exists(&abs, &rel)?;
-                write_staged_atomic(&parent, &abs, &rel, &b.bytes, |tmp| {
-                    apply_file_mode(tmp, &abs, &b.mode)
-                })?;
-                restored.push(rel);
-            }
-            None => {
-                remove_regular_if_exists(&abs, &rel)?;
-                restored.push(rel);
-            }
-        }
-    }
-    Ok(restored)
+    let plan = ctx.preflight_rollback_plan(&backup_tree, &target_tree, safe_paths)?;
+    ctx.apply_rollback_plan(plan)
 }
 
 pub(super) fn remove_regular_if_exists(abs: &Path, rel: &str) -> Result<(), CheckpointError> {

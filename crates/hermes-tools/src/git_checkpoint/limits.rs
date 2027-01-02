@@ -5,7 +5,7 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -208,6 +208,39 @@ pub(crate) fn recv_pipe_bounded(
         .map_err(|_| CheckpointError::TimedOut)
 }
 
+/// Pre-canonicalized excluded metadata directories (such as `git_dir` and
+/// `common_dir`), computed once per operation and reused across per-file checks.
+#[derive(Debug, Clone)]
+pub(crate) struct ExcludedDirs {
+    paths: Vec<PathBuf>,
+    can_skip_leaf_files: bool,
+}
+
+impl ExcludedDirs {
+    pub(crate) fn for_worktree(worktree_root: &Path, excluded_dirs: &[&Path]) -> Self {
+        let mut paths = Vec::with_capacity(excluded_dirs.len());
+        for dir in excluded_dirs {
+            let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+            if !paths.contains(&canon) {
+                paths.push(canon);
+            }
+        }
+        let can_skip_leaf_files =
+            paths.iter().all(|p| p.is_dir()) && !path_within_excluded(worktree_root, &paths);
+        Self {
+            paths,
+            can_skip_leaf_files,
+        }
+    }
+
+    pub(crate) fn from_worktree(info: &WorktreeInfo) -> Self {
+        Self::for_worktree(
+            &info.top,
+            &[info.git_dir.as_path(), info.common_dir.as_path()],
+        )
+    }
+}
+
 fn path_within_excluded(candidate: &Path, excluded: &[PathBuf]) -> bool {
     if excluded.is_empty() {
         return false;
@@ -218,21 +251,50 @@ fn path_within_excluded(candidate: &Path, excluded: &[PathBuf]) -> bool {
     })
 }
 
-/// Validates that `rel` is a safe relative workspace path without traversal,
-/// `.git` components, resolved Git metadata dirs, Windows reserved names/ADS,
-/// or symlink/special-file ancestors.
-pub(crate) fn validate_rel_path_excluding(
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn check_path_segment_meta(
+    cursor: &Path,
+    rel: &Path,
+    is_last: bool,
+) -> Result<bool, CheckpointError> {
+    match std::fs::symlink_metadata(cursor) {
+        Ok(meta) => {
+            let ft = meta.file_type();
+            if ft.is_symlink() || is_reparse_point(&meta) || (!is_last && !ft.is_dir()) {
+                return Err(CheckpointError::SymlinkOrSpecialFile(
+                    rel.display().to_string(),
+                ));
+            }
+            Ok(is_last && ft.is_file())
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(CheckpointError::Io(e)),
+    }
+}
+
+/// Validates that `rel` is a safe relative workspace path against pre-canonicalized
+/// `excluded` metadata directories without re-canonicalizing them per file.
+pub(crate) fn validate_rel_path_with_excluded(
     worktree_root: &Path,
     rel: &Path,
-    excluded_dirs: &[&Path],
+    excluded: &ExcludedDirs,
 ) -> Result<String, CheckpointError> {
     if rel.is_absolute() || rel.as_os_str().is_empty() {
         return Err(CheckpointError::InvalidPath(rel.display().to_string()));
     }
-    let canon_excluded: Vec<PathBuf> = excluded_dirs
-        .iter()
-        .map(|d| std::fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf()))
-        .collect();
     let comps: Vec<Component<'_>> = rel.components().collect();
     let mut parts: Vec<String> = Vec::with_capacity(comps.len());
     let mut cursor = worktree_root.to_path_buf();
@@ -247,25 +309,28 @@ pub(crate) fn validate_rel_path_excluding(
             return Err(CheckpointError::InvalidPath(rel.display().to_string()));
         }
         cursor.push(seg);
-        if path_within_excluded(&cursor, &canon_excluded) {
-            return Err(CheckpointError::InvalidPath(rel.display().to_string()));
-        }
         let is_last = idx + 1 == comps.len();
-        match std::fs::symlink_metadata(&cursor) {
-            Ok(meta) => {
-                let ft = meta.file_type();
-                if ft.is_symlink() || (!is_last && !ft.is_dir()) {
-                    return Err(CheckpointError::SymlinkOrSpecialFile(
-                        rel.display().to_string(),
-                    ));
-                }
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(CheckpointError::Io(e)),
+        let is_plain_leaf_file = check_path_segment_meta(&cursor, rel, is_last)?;
+        if !(is_plain_leaf_file && excluded.can_skip_leaf_files)
+            && path_within_excluded(&cursor, &excluded.paths)
+        {
+            return Err(CheckpointError::InvalidPath(rel.display().to_string()));
         }
         parts.push(s.to_owned());
     }
     Ok(parts.join("/"))
+}
+
+/// Validates that `rel` is a safe relative workspace path without traversal,
+/// `.git` components, resolved Git metadata dirs, Windows reserved names/ADS,
+/// or symlink/special-file ancestors.
+pub(crate) fn validate_rel_path_excluding(
+    worktree_root: &Path,
+    rel: &Path,
+    excluded_dirs: &[&Path],
+) -> Result<String, CheckpointError> {
+    let excluded = ExcludedDirs::for_worktree(worktree_root, excluded_dirs);
+    validate_rel_path_with_excluded(worktree_root, rel, &excluded)
 }
 
 /// Validates that `rel` is a safe relative workspace path without traversal,
@@ -320,6 +385,53 @@ pub(crate) fn hardened_git_cmd(
     Ok(cmd)
 }
 
+fn spawn_pipe_reader<R: Read + Send + 'static>(
+    pipe: Option<R>,
+    cap: u64,
+) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(p) = pipe {
+            let _ = p.take(cap).read_to_end(&mut buf);
+        }
+        let _ = tx.send(buf);
+    });
+    rx
+}
+
+fn kill_and_reap(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+pub(crate) fn wait_child_bounded(
+    child: &mut Child,
+    deadline: Instant,
+) -> Result<ExitStatus, CheckpointError> {
+    loop {
+        if let Some(st) = child.try_wait()? {
+            return Ok(st);
+        }
+        if Instant::now() >= deadline {
+            kill_and_reap(child);
+            return Err(CheckpointError::TimedOut);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn spawn_stdin_writer(
+    pipe: Option<std::process::ChildStdin>,
+    bytes: Vec<u8>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        if let Some(mut p) = pipe {
+            let _ = p.write_all(&bytes);
+        }
+    })
+}
+
 /// Runs `cmd` with an operation-wide `deadline`, optional stdin bytes and bounded
 /// stdout/stderr collection.
 pub(crate) fn run_git_bounded(
@@ -328,57 +440,28 @@ pub(crate) fn run_git_bounded(
     deadline: Instant,
     max_stdout: u64,
 ) -> Result<Output, CheckpointError> {
+    check_deadline(deadline)?;
     if stdin_bytes.is_some() {
         cmd.stdin(Stdio::piped());
     }
     let mut child = cmd.spawn()?;
-    let stdin_handle = stdin_bytes.map(|bytes| {
-        let mut pipe = child.stdin.take();
-        std::thread::spawn(move || {
-            if let Some(ref mut p) = pipe {
-                let _ = p.write_all(&bytes);
-            }
-        })
-    });
-    let mut stdout_pipe = child.stdout.take();
-    let mut stderr_pipe = child.stderr.take();
-    let out_cap = max_stdout.saturating_add(1);
-    let (out_tx, out_rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut p) = stdout_pipe {
-            let _ = p.take(out_cap).read_to_end(&mut buf);
-        }
-        let _ = out_tx.send(buf);
-    });
-    let (err_tx, err_rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(ref mut p) = stderr_pipe {
-            let _ = p.take(MAX_STDERR_BYTES).read_to_end(&mut buf);
-        }
-        let _ = err_tx.send(buf);
-    });
-    let status = loop {
-        if let Some(st) = child.try_wait()? {
-            break st;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(CheckpointError::TimedOut);
-        }
-        std::thread::sleep(Duration::from_millis(5));
+    let stdin_handle = stdin_bytes.map(|bytes| spawn_stdin_writer(child.stdin.take(), bytes));
+    let out_rx = spawn_pipe_reader(child.stdout.take(), max_stdout.saturating_add(1));
+    let err_rx = spawn_pipe_reader(child.stderr.take(), MAX_STDERR_BYTES);
+    let Ok(stdout) = recv_pipe_bounded(&out_rx, deadline) else {
+        kill_and_reap(&mut child);
+        return Err(CheckpointError::TimedOut);
     };
-    let stdout = recv_pipe_bounded(&out_rx, deadline)?;
-    let stderr = recv_pipe_bounded(&err_rx, deadline)?;
-    if let Some(h) = stdin_handle {
-        let _ = h.join();
-    }
     if stdout.len() as u64 > max_stdout {
+        kill_and_reap(&mut child);
         return Err(CheckpointError::BudgetExceeded {
             detail: format!("git stdout exceeded {max_stdout} bytes"),
         });
+    }
+    let status = wait_child_bounded(&mut child, deadline)?;
+    let stderr = recv_pipe_bounded(&err_rx, deadline)?;
+    if let Some(h) = stdin_handle {
+        let _ = h.join();
     }
     Ok(Output {
         status,
