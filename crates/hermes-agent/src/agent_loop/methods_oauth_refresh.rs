@@ -12,46 +12,46 @@ pub(crate) struct OAuthRefresher {
 }
 
 impl OAuthRefresher {
+    #[cfg(test)]
     async fn refresh_oauth_store_tokens_if_needed(&self) {
+        if oauth_store_cache::is_store_fresh_or_missing(self.tokens_path.clone()).await {
+            return;
+        }
+        self.refresh_oauth_store_tokens_if_needed_locked().await;
+    }
+
+    async fn refresh_oauth_store_tokens_if_needed_locked(&self) {
         let Some(store) = self.lock_oauth_store().await else {
             return;
         };
         AgentLoop::store_unsaved_oauth_credentials(&store).await;
-        // Keep this list explicit so behavior is deterministic and parity-scoped.
-        self.refresh_single_oauth_store_token_if_needed(&store, "openai")
-            .await;
-        self.refresh_single_oauth_store_token_if_needed(&store, "openai-codex")
-            .await;
-        self.refresh_single_oauth_store_token_if_needed(&store, "nous")
-            .await;
-        self.refresh_single_oauth_store_token_if_needed(&store, "qwen-oauth")
-            .await;
-        self.refresh_single_oauth_store_token_if_needed(&store, "anthropic")
-            .await;
-    }
-
-    async fn refresh_single_oauth_store_token_if_needed(
-        &self,
-        store: &LockedOAuthStore,
-        provider_key: &str,
-    ) {
-        if !self.can_attempt_oauth_refresh(provider_key) {
+        let Some((mut entries, mut snapshot)) =
+            AgentLoop::read_oauth_store_with_snapshot(&store.path).await
+        else {
             return;
+        };
+        for provider_key in oauth_store_cache::OAUTH_REFRESH_PROVIDERS {
+            if !self.can_attempt_oauth_refresh(provider_key) {
+                continue;
+            }
+            let Some(current) = entries.get(provider_key).cloned() else {
+                continue;
+            };
+            if current.expires_at.is_none_or(|exp| exp > Timestamp::now()) {
+                continue;
+            }
+            if self
+                .refresh_oauth_store_entry(&store, provider_key, &current)
+                .await
+                .is_some()
+            {
+                if let Some(updated) = AgentLoop::read_oauth_store_with_snapshot(&store.path).await
+                {
+                    (entries, snapshot) = updated;
+                }
+            }
         }
-        let Some(entries) = AgentLoop::read_oauth_store(&store.path).await else {
-            return;
-        };
-        let Some(current) = entries.get(provider_key) else {
-            return;
-        };
-        let Some(expires_at) = current.expires_at else {
-            return;
-        };
-        if expires_at > Timestamp::now() {
-            return;
-        }
-        self.refresh_oauth_store_entry(store, provider_key, current)
-            .await;
+        oauth_store_cache::record_freshness(&self.tokens_path, &store.path, snapshot, &entries);
     }
 
     /// After a 401 to a request from `provider` that sent `sent`: when `sent`
@@ -254,6 +254,7 @@ impl OAuthRefresher {
             }
         }
         self.mark_oauth_refresh_success(provider_key);
+        oauth_store_cache::invalidate_canonical_path(&store.path);
         AgentLoop::record_store_issued_oauth_token(&store.path, provider_key, &access_token);
         AgentLoop::store_unsaved_oauth_credentials(store).await;
         access_token
@@ -321,8 +322,9 @@ impl OAuthRefresher {
         match provider_key {
             "openai" => Self::non_empty_env_var("HERMES_OPENAI_CODEX_OAUTH_CLIENT_ID")
                 .or_else(|| Some("app_EMoamEEZ73f0CkXaXp7hrann".to_string())),
-            "nous" => Self::non_empty_env_var("NOUS_CLIENT_ID")
-                .or_else(|| Some("hermes-cli".to_string())),
+            "nous" => {
+                Self::non_empty_env_var("NOUS_CLIENT_ID").or_else(|| Some("hermes-cli".to_string()))
+            }
             "anthropic" => Some("9d1c250a-e61b-44d9-88ed-5944d1962f5e".to_string()),
             _ => None,
         }

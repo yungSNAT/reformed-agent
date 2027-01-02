@@ -468,6 +468,7 @@ impl AgentLoop {
             code_index,
             lsp_context,
             route_learning,
+            route_learning_io: Arc::new(route_learning_io::RouteLearningIoState::default()),
             session_spent_usd: std::sync::atomic::AtomicU64::new(0),
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
@@ -523,6 +524,7 @@ impl AgentLoop {
             code_index,
             lsp_context,
             route_learning,
+            route_learning_io: Arc::new(route_learning_io::RouteLearningIoState::default()),
             session_spent_usd: std::sync::atomic::AtomicU64::new(0),
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
@@ -609,32 +611,34 @@ impl AgentLoop {
     }
 
     fn save_route_learning_state(&self, entries: &HashMap<String, RouteLearningStats>) {
-        let path = route_learning_state_path(&self.config);
-        let parent = path.parent().expect("route learning path has parent");
-        if let Err(err) = std::fs::create_dir_all(parent) {
-            let parent_display = parent.display();
-            tracing::warn!(
-                path = %parent_display,
-                error = %err,
-                "failed to create route-learning state directory"
-            );
+        if self
+            .route_learning_io
+            .defer_if_in_run(self.config.smart_model_routing.enabled)
+        {
             return;
         }
-        let body = RouteLearningState {
-            schema_version: 1,
-            saved_at_unix_ms: now_unix_ms(),
-            entries: entries.clone(),
-        };
-        let serialized = serde_json::to_vec_pretty(&body)
-            .expect("RouteLearningState serialization is infallible");
-        if let Err(err) = hermes_config::atomic_write_bytes(&path, &serialized) {
-            let path_display = path.display();
-            tracing::warn!(
-                path = %path_display,
-                error = %err,
-                "failed to write route-learning state"
-            );
+        let path = route_learning_state_path(&self.config);
+        route_learning_io::persist_route_learning_state(&path, entries);
+    }
+
+    fn begin_route_learning_run(&self) -> route_learning_io::RouteLearningRunGuard {
+        self.route_learning_io.begin_run()
+    }
+
+    async fn flush_route_learning_if_dirty(&self) {
+        if !self.route_learning_io.take_dirty() {
+            return;
         }
+        let snapshot = self
+            .route_learning
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let path = route_learning_state_path(&self.config);
+        let _ = tokio::task::spawn_blocking(move || {
+            route_learning_io::persist_route_learning_state(&path, &snapshot);
+        })
+        .await;
     }
 
     fn route_learning_effective_stats(
@@ -811,6 +815,7 @@ impl AgentLoop {
             code_index: self.code_index.clone(),
             lsp_context: self.lsp_context.clone(),
             route_learning: self.route_learning.clone(),
+            route_learning_io: Arc::new(route_learning_io::RouteLearningIoState::default()),
             session_spent_usd: std::sync::atomic::AtomicU64::new(
                 self.session_spent_usd.load(Ordering::Relaxed),
             ),

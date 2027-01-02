@@ -166,20 +166,22 @@ impl AgentLoop {
             governor_consecutive_error_turns = runtime.consecutive_error_turns,
             "turn governor snapshot"
         );
-        state.replay.record(
-            "turn_start",
-            serde_json::json!({
-                "turn": state.total_turns,
-                "model": active_model,
-                "pressure": governor.pressure,
-                "max_tokens": governor.max_tokens,
-                "latency_degraded": governor.latency_degraded,
-                "error_degraded": governor.error_degraded,
-                "avg_llm_latency_ms": runtime.avg_llm_latency_ms,
-                "avg_tool_error_rate": runtime.avg_tool_error_rate,
-                "consecutive_error_turns": runtime.consecutive_error_turns,
-            }),
-        );
+        if state.replay.path.is_some() && state.replay.state.is_some() {
+            state.replay.record(
+                "turn_start",
+                serde_json::json!({
+                    "turn": state.total_turns,
+                    "model": active_model,
+                    "pressure": governor.pressure,
+                    "max_tokens": governor.max_tokens,
+                    "latency_degraded": governor.latency_degraded,
+                    "error_degraded": governor.error_degraded,
+                    "avg_llm_latency_ms": runtime.avg_llm_latency_ms,
+                    "avg_tool_error_rate": runtime.avg_tool_error_rate,
+                    "consecutive_error_turns": runtime.consecutive_error_turns,
+                }),
+            );
+        }
     }
 
     fn invoke_pre_llm_hook(&self, state: &mut RunLoopState, active_model: &str) {
@@ -360,12 +362,14 @@ impl AgentLoop {
         llm_span: otel_genai::LlmSpanRecorder,
     ) {
         state.total_api_time_ms += api_elapsed;
-        self.update_route_learning(
-            turn_runtime_route,
-            Some(response.model.as_str()),
-            api_elapsed,
-            true,
-        );
+        if self.config.smart_model_routing.enabled {
+            self.update_route_learning(
+                turn_runtime_route,
+                Some(response.model.as_str()),
+                api_elapsed,
+                true,
+            );
+        }
         push_window_u64(
             &mut state.governor_llm_latency_window,
             api_elapsed,
@@ -417,21 +421,23 @@ impl AgentLoop {
             );
         });
         drop(llm_span);
-        state.replay.record(
-            "llm_response",
-            serde_json::json!({
-                "turn": state.total_turns,
-                "model": response.model,
-                "finish_reason": response.finish_reason,
-                "api_time_ms": api_elapsed,
-                "tool_call_count": response_tool_call_count,
-                "has_visible_text": Self::assistant_visible_text(&response.message),
-                "route_learning": self.route_learning_snapshot(
-                    turn_runtime_route,
-                    Some(response.model.as_str()),
-                ),
-            }),
-        );
+        if state.replay.path.is_some() && state.replay.state.is_some() {
+            state.replay.record(
+                "llm_response",
+                serde_json::json!({
+                    "turn": state.total_turns,
+                    "model": response.model,
+                    "finish_reason": response.finish_reason,
+                    "api_time_ms": api_elapsed,
+                    "tool_call_count": response_tool_call_count,
+                    "has_visible_text": Self::assistant_visible_text(&response.message),
+                    "route_learning": self.route_learning_snapshot(
+                        turn_runtime_route,
+                        Some(response.model.as_str()),
+                    ),
+                }),
+            );
+        }
     }
 
     fn apply_post_llm_hooks_and_usage(

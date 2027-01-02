@@ -86,8 +86,11 @@ impl AgentLoop {
     }
 
     async fn refresh_oauth_store_tokens_if_needed(&self) {
+        if oauth_store_cache::is_store_fresh_or_missing(self.auth_tokens_path()).await {
+            return;
+        }
         self.oauth_refresher()
-            .refresh_oauth_store_tokens_if_needed()
+            .refresh_oauth_store_tokens_if_needed_locked()
             .await;
     }
 
@@ -113,6 +116,26 @@ impl AgentLoop {
         .ok()?
         .ok()?;
         Self::oauth_store_entries(path, &raw)
+    }
+
+    /// Reads `tokens.json` together with its file fingerprint and content
+    /// digest in one blocking pass so the caller can populate the freshness cache.
+    async fn read_oauth_store_with_snapshot(
+        path: &Path,
+    ) -> Option<(
+        HashMap<String, OAuthStoreCredential>,
+        oauth_store_cache::OAuthStoreSnapshot,
+    )> {
+        let read_path = path.to_path_buf();
+        let (raw, snapshot) = tokio::task::spawn_blocking(move || {
+            let raw = hermes_config::managed_gateway::auth::read_store_text(&read_path).ok()?;
+            let snapshot = oauth_store_cache::snapshot_from_path_and_text(&read_path, &raw)?;
+            Some((raw, snapshot))
+        })
+        .await
+        .ok()??;
+        let entries = Self::oauth_store_entries(path, &raw)?;
+        Some((entries, snapshot))
     }
 
     fn oauth_token_digest(token: &str) -> [u8; 32] {
@@ -235,7 +258,10 @@ impl AgentLoop {
             None => Err(AgentError::Io(format!("{} is unreadable", path.display()))),
         };
         match stored {
-            Ok(entries) => Self::forget_written_unsaved_oauth_credentials(path, pending, &entries),
+            Ok(entries) => {
+                oauth_store_cache::invalidate_canonical_path(path);
+                Self::forget_written_unsaved_oauth_credentials(path, pending, &entries);
+            }
             Err(e) => tracing::error!(
                 providers = ?pending,
                 error = %e,

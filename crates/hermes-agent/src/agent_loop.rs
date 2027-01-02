@@ -80,10 +80,13 @@ use crate::steer::{format_steer_marker, TurnSteers, STEER_CHANNEL_NOTE};
 use crate::tool_call_args::{repair_tool_call_arguments, ToolArgumentRepair};
 
 mod compaction_gate;
+mod contextlattice_checkpoint;
 pub(crate) mod cut_reply;
 mod delegation_origin;
+mod oauth_store_cache;
 mod otel_genai;
 mod repo_report_intent;
+mod route_learning_io;
 
 // Keep these includes in original item order. This split preserves the public
 // `agent_loop` module namespace while separating config, runtime state, loop
@@ -162,3 +165,11 @@ mod delegation_origin_r3_tests;
 
 #[cfg(test)]
 mod delegation_origin_e2e_tests;
+
+#[cfg(test)]
+#[path = "agent_loop/tests/turn_io_perf.rs"]
+mod turn_io_perf_tests;
+
+#[cfg(test)]
+#[path = "agent_loop/tests/oauth_cache_perf.rs"]
+mod oauth_cache_perf_tests;

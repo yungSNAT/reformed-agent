@@ -8,9 +8,12 @@ impl AgentLoop {
         tools: Option<Vec<ToolSchema>>,
         mode: RunMode,
     ) -> Result<AgentResult, AgentError> {
+        let route_learning_guard = self.begin_route_learning_run();
         let mut state = self.init_run_state(messages, tools, &mode).await;
         let result = self.run_unified_loop(&mut state, &mode).await;
         mode.unmute_if_muted();
+        drop(route_learning_guard);
+        self.flush_route_learning_if_dirty().await;
         result
     }
 

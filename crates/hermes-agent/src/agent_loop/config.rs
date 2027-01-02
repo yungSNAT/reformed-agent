@@ -215,11 +215,7 @@ impl CompactionGovernanceMode {
 }
 
 fn compaction_governance_mode_runtime() -> CompactionGovernanceMode {
-    std::env::var("HERMES_CONTEXTLATTICE_COMPACTION_GOVERNANCE")
-        .ok()
-        .as_deref()
-        .and_then(CompactionGovernanceMode::parse)
-        .unwrap_or(CompactionGovernanceMode::Advisory)
+    contextlattice_checkpoint::compaction_governance_mode()
 }
 
 fn contextlattice_orchestrator_url_runtime() -> String {
@@ -245,31 +241,7 @@ fn write_contextlattice_checkpoint(
     file_name: &str,
     content: &str,
 ) -> Result<(), String> {
-    let url = format!("{}/memory/write", contextlattice_orchestrator_url_runtime());
-    let payload = json!({
-        "projectName": hermes_config::contextlattice_checkpoint_project(),
-        "fileName": file_name,
-        "topicPath": topic_path,
-        "content": content,
-    });
-    let client = reqwest::blocking::Client::builder()
-        .timeout(contextlattice_timeout_runtime())
-        .build()
-        .map_err(|err| err.to_string())?;
-    let mut request = client.post(&url).json(&payload);
-    if let Ok(api_key) = std::env::var("CONTEXTLATTICE_API_KEY") {
-        if !api_key.trim().is_empty() {
-            request = request.bearer_auth(api_key);
-        }
-    }
-    let response = request.send().map_err(|e| e.without_url().to_string())?;
-    let status = response.status();
-    if status.is_success() {
-        return Ok(());
-    }
-    let body = response.text().unwrap_or_default();
-    let preview: String = body.chars().take(240).collect();
-    Err(format!("HTTP {status}: {}", preview.trim()))
+    contextlattice_checkpoint::write_checkpoint(topic_path, file_name, content)
 }
 
 fn should_inject_tool_enforcement_for_model(_model: &str) -> bool {
