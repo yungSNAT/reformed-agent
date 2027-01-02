@@ -394,6 +394,10 @@ impl PlatformAdapter for WebhookAdapter {
     fn is_running(&self) -> bool {
         self.base.is_running()
     }
+    /// The queue has no length limit, and its reader cannot read a file on this host.
+    fn splits_long_messages(&self) -> bool {
+        true
+    }
     fn platform_name(&self) -> &str {
         "webhook"
     }
@@ -2096,6 +2100,13 @@ mod tests {
             marker,
             "[image] https://cdn.example.com/a.png | caption=Diagram"
         );
+    }
+
+    #[test]
+    fn a_long_reply_is_queued_whole() {
+        let config = config_with_route_secret("127.0.0.1", "route-fixture");
+        let (_dir, adapter) = make_adapter(config);
+        assert!(PlatformAdapter::splits_long_messages(&adapter));
     }
 
     #[tokio::test]
