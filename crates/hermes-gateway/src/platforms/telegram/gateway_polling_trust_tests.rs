@@ -65,6 +65,129 @@ async fn setup_gateway_with_capture(
     (adapter, gateway, captured)
 }
 
+fn text_update(id: i64, text: &str) -> Update {
+    serde_json::from_value(json!({"update_id":id, "message":{
+        "message_id":id, "chat":{"id":42, "type":"private"},
+        "from":{"id":42, "is_bot":false}, "text":text
+    }}))
+    .expect("text fixture")
+}
+
+#[tokio::test]
+async fn a_turn_cut_off_by_a_restart_is_not_run_when_its_updates_come_again() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/sendMessage"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"ok":true,"result":{"message_id":99}})),
+        )
+        .mount(&server)
+        .await;
+    let delay = Duration::from_millis(5);
+    let home = tempfile::tempdir().expect("fixture home");
+    let records = crate::reply_recovery::records_dir(home.path());
+
+    let (adapter, gateway, _) = setup_gateway_with_capture(&server.uri()).await;
+    gateway.enable_reply_recovery(home.path(), |_| false);
+    let started = Arc::new(tokio::sync::Notify::new());
+    let on_start = started.clone();
+    gateway
+        .set_message_handler_with_context(Arc::new(move |_, _| {
+            on_start.notify_one();
+            Box::pin(std::future::pending())
+        }))
+        .await;
+    let batch = vec![text_update(10, "part one"), text_update(11, "part two")];
+    let mut batcher = TelegramTextBatcher::new(delay);
+    tokio::select! {
+        () = adapter.dispatch_polled_batch(&gateway, batch, delay, &mut batcher) => {
+            panic!("the turn never ends")
+        }
+        () = started.notified() => {}
+        () = tokio::time::sleep(Duration::from_secs(10)) => panic!("the turn must start"),
+    }
+    // The record as another process would have left it.
+    let mut files = tokio::fs::read_dir(&records).await.expect("records");
+    let path = loop {
+        let file = files.next_entry().await.expect("records");
+        let path = file.expect("a record of the turn").path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            break path;
+        }
+    };
+    let mut record: crate::reply_recovery::PendingReply =
+        serde_json::from_slice(&tokio::fs::read(&path).await.expect("record"))
+            .expect("record JSON");
+    assert_eq!(record.message_id.as_deref(), Some("11"));
+    record.process = "4242-1".into();
+    tokio::fs::write(&path, serde_json::to_vec(&record).expect("JSON"))
+        .await
+        .expect("write record");
+
+    let (adapter, gateway, captured) = setup_gateway_with_capture(&server.uri()).await;
+    gateway.enable_reply_recovery(home.path(), |_| false);
+    let button: Update = serde_json::from_value(json!({"update_id":14, "callback_query":{
+        "id":"press", "from":{"id":42, "is_bot":false}, "data":"button",
+        "message":{"message_id":11, "chat":{"id":42, "type":"private"}}
+    }}))
+    .expect("button fixture");
+    let batch = vec![
+        text_update(10, "part one"),
+        text_update(11, "part two"),
+        text_update(12, "sent whilst it was down"),
+        text_update(13, "and this"),
+        button,
+    ];
+    let mut batcher = TelegramTextBatcher::new(delay);
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        adapter.dispatch_polled_batch(&gateway, batch, delay, &mut batcher),
+    )
+    .await
+    .expect("dispatch ends");
+    assert_eq!(
+        *captured.lock().expect("capture lock"),
+        ["button", "sent whilst it was down\nand this"]
+    );
+}
+
+#[tokio::test]
+async fn text_that_a_cut_off_photo_overtook_still_runs() {
+    let server = MockServer::start().await;
+    let home = tempfile::tempdir().expect("fixture home");
+    let record = crate::reply_recovery::PendingReply {
+        session_key: "telegram:42".into(),
+        platform: "telegram".into(),
+        chat_id: "42".into(),
+        thread_id: None,
+        message_id: Some("11".into()),
+        process: "4242-1".into(),
+        reply: None,
+        attempts: 0,
+    };
+    let records = crate::reply_recovery::records_dir(home.path());
+    crate::reply_recovery::write(&records, &record).expect("a record of the photo's turn");
+    let (adapter, gateway, captured) = setup_gateway_with_capture(&server.uri()).await;
+    gateway.enable_reply_recovery(home.path(), |_| false);
+
+    let photo: Update = serde_json::from_value(json!({"update_id":11, "message":{
+        "message_id":11, "chat":{"id":42, "type":"private"}, "from":{"id":42, "is_bot":false},
+        "photo":[{"file_id":"fixture", "file_unique_id":"fixture", "width":1, "height":1}]
+    }}))
+    .expect("photo fixture");
+    let delay = Duration::from_millis(5);
+    let mut batcher = TelegramTextBatcher::new(delay);
+    adapter
+        .dispatch_polled_batch(
+            &gateway,
+            vec![text_update(10, "what is this?"), photo],
+            delay,
+            &mut batcher,
+        )
+        .await;
+    assert_eq!(*captured.lock().expect("capture lock"), ["what is this?"]);
+}
+
 #[tokio::test]
 async fn unreadable_checkpoint_retries_before_an_empty_poll_can_overwrite_it() {
     let dir = tempfile::tempdir().expect("fixture directory");

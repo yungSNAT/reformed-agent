@@ -13,7 +13,8 @@
 //! so turns of this process never overwrite them. It then handles each: a
 //! stored reply is sent, and a turn that never answered gets one notice asking
 //! the user to send the message again. The turn is not run again, as that could
-//! repeat its tool calls (commands, file writes, messages).
+//! repeat its tool calls (commands, file writes, messages). A platform that
+//! delivers its message again is why the record names that message.
 //!
 //! Each send attempt is recorded under a cross-process lock before the send is
 //! made (starting with the live turn's own send; crashes after recording an
@@ -81,6 +82,9 @@ pub struct PendingReply {
     pub chat_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    /// The platform's id of the message that started the turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
     /// The process that wrote the record; a running gateway leaves its own
     /// records to the turns that own them.
     pub process: String,

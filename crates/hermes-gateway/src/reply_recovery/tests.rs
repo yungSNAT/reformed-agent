@@ -9,6 +9,7 @@ fn record(session: &str, process: &str) -> PendingReply {
         platform: "telegram".to_string(),
         chat_id: "42".to_string(),
         thread_id: Some("7".to_string()),
+        message_id: None,
         process: process.to_string(),
         reply: None,
         attempts: 0,

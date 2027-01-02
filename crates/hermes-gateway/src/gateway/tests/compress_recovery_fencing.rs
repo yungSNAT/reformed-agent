@@ -13,6 +13,7 @@ fn pending_record(session_key: &str, process: &str) -> PendingReply {
         platform: "test".to_string(),
         chat_id: "chat1".to_string(),
         thread_id: None,
+        message_id: None,
         process: process.to_string(),
         reply: Some("unsent".to_string()),
         attempts: 0,

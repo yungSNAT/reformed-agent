@@ -169,6 +169,17 @@ impl TelegramAdapter {
         let Some(mut msg) = self.parse_update_with_quote_trust(&update) else {
             return;
         };
+        // Telegram sends the batch of a cut-off turn again. Joined texts go by the id of the
+        // last one, so text that waits here belongs to that turn. A photo or file overtakes
+        // waiting text, which then never ran. A button has no id of its own.
+        if msg.callback_query_id.is_none()
+            && gateway.was_cut_off(&telegram_gateway_message(msg.clone()))
+        {
+            if telegram_should_batch_text(&msg) {
+                text_batcher.take_from_sender_of(&msg);
+            }
+            return;
+        }
         // Joined to earlier text, a command such as `/stop` would reach the agent as words.
         let is_command = telegram_is_command(&msg);
         if is_command {
