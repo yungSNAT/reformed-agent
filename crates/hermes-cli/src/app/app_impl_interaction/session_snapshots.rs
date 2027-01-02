@@ -251,6 +251,16 @@ impl App {
             personality: self.current_personality.clone(),
             message_count: self.messages.len(),
             created_at: hermes_core::time::now_rfc3339(),
+            usage: self.recorded_usage(),
+        }
+    }
+
+    /// The session's usage here and, for a resumed one, before.
+    fn recorded_usage(&self) -> Option<UsageStats> {
+        let here = usage_with_cost(self.session_usage.clone(), Some(self.session_cost_usd));
+        match here {
+            Some(here) => Some(merge_usage_stats(self.resumed_usage.clone(), &here)),
+            None => self.resumed_usage.clone(),
         }
     }
 
@@ -345,6 +355,22 @@ impl App {
     }
 }
 
+/// Providers report tokens; the run works out the cost.
+fn usage_with_cost(usage: Option<UsageStats>, cost_usd: Option<f64>) -> Option<UsageStats> {
+    usage.map(|usage| UsageStats {
+        estimated_cost: cost_usd.filter(|cost| *cost > 0.0),
+        ..usage
+    })
+}
+
+/// The usage in the snapshot of `session_id`, if it has one.
+fn saved_session_usage(state_root: &Path, session_id: &str) -> Option<UsageStats> {
+    let path = state_root.join("sessions").join(format!("{session_id}.json"));
+    let raw = std::fs::read_to_string(path).ok()?;
+    let data: Value = serde_json::from_str(&raw).ok()?;
+    serde_json::from_value(data["session_info"]["usage"].clone()).ok()
+}
+
 const ONESHOT_SESSION_ID_PREFIX: &str = "oneshot-";
 
 /// Whether `id` names a one-shot run (`hermes -z`, `chat "<q>"`): the
@@ -436,16 +462,15 @@ pub fn save_oneshot_session(
     state_root: &Path,
     model: &str,
     personality: Option<String>,
-    messages: &[hermes_core::Message],
-    compressed: &[Vec<hermes_core::Message>],
+    result: &hermes_core::AgentResult,
 ) -> Result<bool, AgentError> {
     let session_id = format!("{ONESHOT_SESSION_ID_PREFIX}{}", Uuid::new_v4());
     let store = SessionPersistence::new(state_root);
     let _saving = store.lock_for_snapshot_save()?;
     store.persist_session_after_compression(
         &session_id,
-        compressed,
-        messages,
+        &result.compressed_transcripts,
+        &result.messages,
         Some(model),
         Some("oneshot"),
         None,
@@ -454,15 +479,16 @@ pub fn save_oneshot_session(
         session_id: session_id.clone(),
         model: model.to_string(),
         personality,
-        message_count: messages.len(),
+        message_count: result.messages.len(),
         created_at: hermes_core::time::now_rfc3339(),
+        usage: usage_with_cost(result.usage.clone(), result.session_cost_usd),
     };
     let path = write_session_snapshot(
         state_root,
         &session_id,
         &session_info,
         Some("oneshot"),
-        messages,
+        &result.messages,
     )?;
     Ok(path.exists())
 }

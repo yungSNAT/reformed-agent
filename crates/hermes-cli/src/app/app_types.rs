@@ -276,6 +276,9 @@ pub struct App {
     /// Aggregated provider-reported or estimated cost for the current session.
     pub session_cost_usd: f64,
 
+    /// What the resumed session had used before, from its snapshot.
+    pub(crate) resumed_usage: Option<UsageStats>,
+
     /// Currently active personality name.
     pub current_personality: Option<String>,
 
@@ -389,6 +392,7 @@ impl Clone for App {
             last_usage: self.last_usage.clone(),
             session_usage: self.session_usage.clone(),
             session_cost_usd: self.session_cost_usd,
+            resumed_usage: self.resumed_usage.clone(),
             current_personality: self.current_personality.clone(),
             input_history: self.input_history.clone(),
             history_index: self.history_index,
@@ -447,6 +451,9 @@ pub struct SessionInfo {
     pub personality: Option<String>,
     pub message_count: usize,
     pub created_at: String,
+    /// Tokens and cost of the session so far, in every process that ran it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageStats>,
 }
 
 /// A TUI-local transcript message anchored to a conversation position.

@@ -146,6 +146,7 @@ impl App {
             last_usage: None,
             session_usage: None,
             session_cost_usd: 0.0,
+            resumed_usage: None,
             current_personality,
             input_history: Vec::new(),
             history_index: 0,

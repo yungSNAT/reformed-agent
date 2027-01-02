@@ -371,8 +371,7 @@ pub async fn handle_cli_chat_with_output(
                 &hermes_config::hermes_home(),
                 &outcome.active_model,
                 config.personality.clone(),
-                &outcome.result.messages,
-                &outcome.result.compressed_transcripts,
+                &outcome.result,
             ) {
                 Ok(true) => None,
                 Ok(false) => Some(
