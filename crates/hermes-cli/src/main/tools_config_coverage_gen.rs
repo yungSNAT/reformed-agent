@@ -147,8 +147,8 @@ fn tools_summary_and_toggles_reflect_persisted_state() {
     assert_line(&initial, "  enabled: (none)");
     assert_line(&initial, "  disabled: (none)");
 
-    let enabled = invoke_ok(root, &["tools", "enable", "terminal", "fixture"]);
-    assert_line(&enabled, "Enabled tool 'terminal' for platform 'fixture'.");
+    let enabled = invoke_ok(root, &["tools", "enable", "terminal"]);
+    assert_line(&enabled, "Enabled tool 'terminal' in global settings.");
     invoke_ok(root, &["tools", "enable", "terminal"]);
 
     let summary = invoke_ok(root, &["tools", "list", "", "fixture", "true"]);
@@ -157,8 +157,8 @@ fn tools_summary_and_toggles_reflect_persisted_state() {
     assert_line(&summary, "  disabled: (none)");
 
     let disabled = invoke_ok(root, &["tools", "disable", "terminal"]);
-    assert_line(&disabled, "Disabled tool 'terminal' for platform 'cli'.");
-    invoke_ok(root, &["tools", "disable", "terminal", "fixture"]);
+    assert_line(&disabled, "Disabled tool 'terminal' in global settings.");
+    invoke_ok(root, &["tools", "disable", "terminal"]);
 
     let summary = invoke_ok(root, &["tools", "list", "", "", "true"]);
     assert_line(&summary, "  enabled: (none)");

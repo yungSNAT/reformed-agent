@@ -245,6 +245,12 @@ fn resolve_toolset_token(
         })
 }
 
+/// Whether enabling this token adds a known toolset to the command line.
+pub fn is_cli_toolset(token: &str, registry: &Arc<ToolRegistry>) -> bool {
+    let manager = ToolsetManager::new(Arc::clone(registry));
+    resolve_toolset_token(token, &manager, registry).is_some_and(|tools| !tools.is_empty())
+}
+
 /// `platform_toolsets` entries that name no toolset or tool in `registry`, as
 /// sorted `(platform, token)` pairs. The runtime skips these with only a log
 /// line, so `hermes config check` reports them.
@@ -310,7 +316,7 @@ fn resolve_tool_names(
 ) -> HashSet<String> {
     let manager = ToolsetManager::new(Arc::clone(registry));
     let (mut names, _) = requested_tool_names(config, platform, registry, &manager, gateway);
-    remove_disabled_tools(config, &mut names, &manager);
+    remove_disabled_tools(config, platform, &mut names, &manager);
     names
 }
 
@@ -354,15 +360,7 @@ fn requested_tool_names(
         }
     }
 
-    // Merge explicit tool toggles from config:
-    // - `enabled` acts as additive allow-list entries, except on a platform
-    //   whose saved list is empty, which offers no tool.
-    // - `disabled` always removes entries.
-    let enabled: &[String] = match config.platform_toolsets.get(&key) {
-        Some(saved) if saved.is_empty() => &[],
-        _ => &config.tools_config.enabled,
-    };
-    for tool_name in enabled {
+    for tool_name in config.enabled_tools_for(&key) {
         let trimmed = tool_name.trim();
         if trimmed.is_empty() {
             continue;
@@ -414,11 +412,12 @@ fn token_names_registered_tool(
 /// Removes `agent.disabled_toolsets` and `tools_config.disabled` from `names`.
 fn remove_disabled_tools(
     config: &GatewayConfig,
+    platform: &str,
     names: &mut HashSet<String>,
     manager: &ToolsetManager,
 ) {
     apply_disabled_toolsets(names, &config.agent.disabled_toolsets, manager);
-    for tool_name in &config.tools_config.disabled {
+    for tool_name in config.disabled_tools_for(&normalize_platform_key(platform)) {
         let trimmed = tool_name.trim();
         if trimmed.is_empty() {
             continue;
@@ -473,11 +472,11 @@ pub fn resolve_platform_tool_schemas(
             all_defs.retain(|schema| !is_mcp_server_tool(registry, &schema.name));
         }
         allowed = all_defs.iter().map(|schema| schema.name.clone()).collect();
-        remove_disabled_tools(config, &mut allowed, &manager);
+        remove_disabled_tools(config, platform, &mut allowed, &manager);
         all_defs.retain(|schema| allowed.contains(&schema.name));
         all_defs
     } else {
-        remove_disabled_tools(config, &mut allowed, &manager);
+        remove_disabled_tools(config, platform, &mut allowed, &manager);
         registry.get_definitions_for_names(&allowed)
     };
     // The registry is a hash map, whose order can change as tools come and
@@ -841,6 +840,8 @@ mod tests {
     fn tools_config_enabled_accepts_a_toolset_name() {
         let mut cfg = GatewayConfig::default();
         let reg = registry_with_minimal_tools();
+        assert!(is_cli_toolset("browser", &reg));
+        assert!(!is_cli_toolset("browsre", &reg));
         let before = resolve_platform_tool_names(&cfg, "cli", &reg);
         assert!(!before.contains(&"browser_navigate".to_string()));
 
@@ -880,6 +881,35 @@ mod tests {
         let reg = registry_with_minimal_tools();
         let names = resolve_platform_tool_names(&cfg, "cli", &reg);
         assert!(!names.contains(&"terminal".to_string()));
+    }
+
+    #[test]
+    fn scoped_tool_names_and_schemas_obey_the_same_denials() {
+        let reg = registry_with_minimal_tools();
+        let mut cfg = GatewayConfig::default();
+        for platform in ["cli", "telegram"] {
+            cfg.platform_toolsets
+                .insert(platform.into(), vec!["web".into()]);
+        }
+        cfg.tools_config.platform_overrides.insert(
+            "telegram".into(),
+            [
+                ("web_search".into(), false),
+                ("read_file".into(), true),
+                ("terminal".into(), true),
+            ]
+            .into(),
+        );
+        cfg.tools_config.disabled = vec!["terminal".into()];
+        for (platform, expected) in [
+            ("tg", ["read_file", "web_crawl", "web_extract"]),
+            ("cli", ["web_crawl", "web_extract", "web_search"]),
+        ] {
+            let names = resolve_platform_tool_names(&cfg, platform, &reg);
+            let schemas = resolve_platform_tool_schemas(&cfg, platform, &reg);
+            assert_eq!(names, expected);
+            assert!(schemas.iter().map(|schema| &schema.name).eq(&names));
+        }
     }
 
     #[test]

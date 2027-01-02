@@ -1627,6 +1627,119 @@ async fn offline_legacy_migration_preserves_existing_files_and_allows_cleanup_to
     );
 }
 
+async fn tool_command(root: &Path, args: &[&str]) -> std::process::Output {
+    tokio::time::timeout(
+        QUERY_TIMEOUT,
+        isolated_hermes(root).arg("tools").args(args).output(),
+    )
+    .await
+    .expect("tools timed out")
+    .expect("run tools")
+}
+
+#[tokio::test]
+async fn tool_toggles_reject_unmatched_names_without_saving() {
+    let root = tempfile::tempdir().expect("sandbox");
+    let home = root.path().join("hermes");
+    std::fs::create_dir(&home).expect("home");
+    let path = home.join("config.yaml");
+    let saved = b"tools_config:\n  disabled: [todo]\nplatform_toolsets:\n  discord: []\n";
+    std::fs::write(&path, saved).expect("config");
+    for args in [
+        &["disable", "web"][..],
+        &["disable", "web_searhc"],
+        &["enable", "web_searhc"],
+        &["disable", "todo", "--platform", "telegrma"],
+        &["enable", "todo", "--platform", "telegram"],
+        &["enable", "read_file", "--platform", "discord"],
+        &["enable", "clarify", "--platform", "cron"],
+    ] {
+        let output = tool_command(root.path(), args).await;
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+        assert!(!output.stderr.is_empty());
+        assert_eq!(std::fs::read(&path).expect("saved config"), saved);
+    }
+}
+
+#[tokio::test]
+async fn tool_toggles_on_cron_apply_to_new_jobs() {
+    let root = tempfile::tempdir().expect("sandbox");
+    let home = root.path().join("hermes");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(
+        home.join("config.yaml"),
+        "platform_toolsets:\n  cron: [web]\n",
+    )
+    .unwrap();
+    for args in [
+        ["enable", "read_file", "--platform", "cron"],
+        ["disable", "web_search", "--platform", "cron"],
+    ] {
+        let result = tool_command(root.path(), &args).await;
+        assert!(result.status.success(), "{result:?}");
+    }
+    let listing = tool_command(root.path(), &["list", "--platform", "cron"]).await;
+    assert!(listing.status.success());
+    let listing = String::from_utf8_lossy(&listing.stdout);
+    assert!(listing.contains("read_file [enabled]"));
+    assert!(listing.contains("web_search [disabled]"));
+    let result = isolated_hermes(root.path())
+        .args(["cron", "create", "--prompt", "offline"])
+        .output()
+        .await
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let entry = std::fs::read_dir(home.join("cron"))
+        .unwrap()
+        .flatten()
+        .find(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+        .expect("saved job");
+    let job: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap();
+    assert_eq!(
+        job["owner"]["tool_scope"],
+        serde_json::json!(["read_file", "web_crawl", "web_extract"])
+    );
+}
+
+#[tokio::test]
+async fn tool_toggles_affect_only_the_requested_platform() {
+    let root = tempfile::tempdir().expect("sandbox");
+    let home = root.path().join("hermes");
+    std::fs::create_dir(&home).expect("home");
+    std::fs::write(
+        home.join("config.yaml"),
+        "platform_toolsets:\n  cli: [core]\n  telegram: [core]\n",
+    )
+    .expect("config");
+    for (args, expected) in [
+        (&["disable", "todo", "--platform", "tg"][..], "telegram"),
+        (&["list", "--platform", "telegram"], "todo [disabled]"),
+        (&["list", "--platform", "tg", "--summary"], "disabled: todo"),
+        (&["enable", "todo"], "in global settings"),
+        (&["list", "--platform", "tg"], "todo [disabled]"),
+        (&["list"], "todo [enabled]"),
+        (&["enable", "todo", "--platform", "telegram"], "telegram"),
+        (&["list", "--platform", "tg"], "todo [enabled]"),
+        (
+            &["enable", "browser"],
+            "toolset 'browser' in global settings",
+        ),
+        (&["list"], "browser_navigate [enabled]"),
+        (
+            &["list", "--platform", "telegram"],
+            "browser_navigate [disabled]",
+        ),
+        (&["disable", "todo"], "in global settings"),
+        (&["list", "--platform", "tg"], "todo [disabled]"),
+    ] {
+        let out = tool_command(root.path(), args).await;
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains(expected), "{args:?}: {text}");
+    }
+}
+
 #[tokio::test]
 async fn offline_tool_toggles_persist_without_duplicate_config_entries() {
     let root = tempfile::tempdir().unwrap();

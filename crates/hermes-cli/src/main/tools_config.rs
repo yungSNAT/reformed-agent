@@ -24,42 +24,34 @@ async fn run_tools(
         .map(PathBuf::from)
         .unwrap_or_else(hermes_home);
     let cfg_path = base.join("config.yaml");
-    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path).map_err(|e| AgentError::Config(e.to_string()))?;
+    let (mut disk, edit) = hermes_config::UserConfigEdit::open(&cfg_path)
+        .map_err(|e| AgentError::Config(e.to_string()))?;
 
     match action.as_deref() {
         None | Some("list") => {
-            let enabled = &disk.tools_config.enabled;
-            let disabled = &disk.tools_config.disabled;
+            let scope =
+                hermes_tool_planning::normalize_platform_key(platform.as_deref().unwrap_or("cli"));
             if summary {
-                println!(
-                    "Tool summary (platform={}):",
-                    platform.as_deref().unwrap_or("cli")
-                );
-                println!(
-                    "  enabled: {}",
-                    if enabled.is_empty() {
-                        "(none)".to_string()
-                    } else {
-                        enabled.join(", ")
+                let disabled: Vec<_> = runtime_config.disabled_tools_for(&scope).collect();
+                let enabled: Vec<_> = runtime_config
+                    .enabled_tools_for(&scope)
+                    .filter(|name| !disabled.contains(name))
+                    .collect();
+                println!("Tool summary (platform={scope}):");
+                for (key, names) in [("enabled", enabled), ("disabled", disabled)] {
+                    let mut names: Vec<_> = names.into_iter().map(String::as_str).collect();
+                    names.sort_unstable();
+                    names.dedup();
+                    if names.is_empty() {
+                        names.push("(none)");
                     }
-                );
-                println!(
-                    "  disabled: {}",
-                    if disabled.is_empty() {
-                        "(none)".to_string()
-                    } else {
-                        disabled.join(", ")
-                    }
-                );
+                    println!("  {key}: {}", names.join(", "));
+                }
                 return Ok(());
             }
 
             println!("Registered tools ({}):", tools.len());
-            let offered = hermes_tool_planning::resolve_platform_tool_names(
-                &runtime_config,
-                platform.as_deref().unwrap_or("cli"),
-                &registry,
-            );
+            let offered = offered_tool_names(&runtime_config, &scope, &registry);
             for tool in &tools {
                 let state = if offered.contains(&tool.name) {
                     "enabled"
@@ -70,35 +62,42 @@ async fn run_tools(
             }
             println!("\nScope: {}", platform.as_deref().unwrap_or("cli"));
         }
-        Some("enable") => {
-            let tool_name = name.ok_or_else(|| {
-                AgentError::Config("tools enable: usage `reformed tools enable <name>`".into())
+        Some(action @ ("enable" | "disable")) => {
+            let name = name.ok_or_else(|| {
+                AgentError::Config(format!(
+                    "tools {action}: usage `reformed tools {action} <name>`"
+                ))
             })?;
-            if !disk.tools_config.enabled.iter().any(|t| t == &tool_name) {
-                disk.tools_config.enabled.push(tool_name.clone());
+            let name = name.trim();
+            let enable = action == "enable";
+            let toolset = registry.get_tool(name).is_none();
+            if toolset
+                && !(enable
+                    && platform.is_none()
+                    && hermes_tool_planning::is_cli_toolset(name, &registry))
+            {
+                return Err(AgentError::Config(format!(
+                    "tools {action}: expected a registered tool name, got '{name}'. See `reformed tools list`."
+                )));
             }
-            disk.tools_config.disabled.retain(|t| t != &tool_name);
-            edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-            println!(
-                "Enabled tool '{}' for platform '{}'.",
-                tool_name,
-                platform.as_deref().unwrap_or("cli")
-            );
-        }
-        Some("disable") => {
-            let tool_name = name.ok_or_else(|| {
-                AgentError::Config("tools disable: usage `reformed tools disable <name>`".into())
-            })?;
-            if !disk.tools_config.disabled.iter().any(|t| t == &tool_name) {
-                disk.tools_config.disabled.push(tool_name.clone());
-            }
-            disk.tools_config.enabled.retain(|t| t != &tool_name);
-            edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;
-            println!(
-                "Disabled tool '{}' for platform '{}'.",
-                tool_name,
-                platform.as_deref().unwrap_or("cli")
-            );
+            let scope = if let Some(platform) = platform {
+                let key = hermes_tool_planning::normalize_platform_key(&platform);
+                check_tool_platform(runtime_config, &key, name, enable, &registry)?;
+                disk.tools_config
+                    .platform_overrides
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(name.to_string(), enable);
+                format!("for platform '{key}'")
+            } else {
+                set_global_tool(&mut disk.tools_config, name, enable);
+                "in global settings".to_string()
+            };
+            edit.save(&disk)
+                .map_err(|e| AgentError::Config(e.to_string()))?;
+            let state = if enable { "Enabled" } else { "Disabled" };
+            let kind = if toolset { "toolset" } else { "tool" };
+            println!("{state} {kind} '{name}' {scope}.");
         }
         Some(other) => {
             println!(
@@ -108,6 +107,64 @@ async fn run_tools(
         }
     }
     Ok(())
+}
+
+fn offered_tool_names(
+    config: &hermes_config::GatewayConfig,
+    key: &str,
+    registry: &Arc<hermes_tools::ToolRegistry>,
+) -> Vec<String> {
+    let mut names = hermes_tool_planning::resolve_platform_tool_names(config, key, registry);
+    if key == "cron" {
+        let scope = hermes_cron::configured_cron_tool_scope(config);
+        names.retain(|name| scope.binary_search(name).is_ok());
+    }
+    names
+}
+
+fn check_tool_platform(
+    mut config: hermes_config::GatewayConfig,
+    key: &str,
+    name: &str,
+    enable: bool,
+    registry: &Arc<hermes_tools::ToolRegistry>,
+) -> Result<(), AgentError> {
+    if key.is_empty()
+        || !(hermes_tool_planning::default_platform_toolsets().contains_key(key)
+            || config.platform_toolsets.contains_key(key)
+            || config.platforms.contains_key(key))
+    {
+        return Err(AgentError::Config(format!("Unknown platform '{key}'")));
+    }
+    if enable {
+        config
+            .tools_config
+            .platform_overrides
+            .entry(key.to_string())
+            .or_default()
+            .insert(name.to_string(), true);
+        if !offered_tool_names(&config, key, registry)
+            .iter()
+            .any(|tool| tool == name)
+        {
+            return Err(AgentError::Config(format!(
+                "Cannot enable '{name}' on '{key}' under the current tool restrictions."
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn set_global_tool(config: &mut hermes_config::config::ToolsSettings, name: &str, enabled: bool) {
+    let (add, remove) = if enabled {
+        (&mut config.enabled, &mut config.disabled)
+    } else {
+        (&mut config.disabled, &mut config.enabled)
+    };
+    remove.retain(|tool| tool.trim() != name);
+    if !add.iter().any(|tool| tool.trim() == name) {
+        add.push(name.to_string());
+    }
 }
 
 async fn run_tools_setup_wizard(cli: &Cli) -> Result<(), AgentError> {
@@ -187,15 +244,7 @@ async fn run_tools_setup_wizard(cli: &Cli) -> Result<(), AgentError> {
         if selected == pre_selected.contains(&idx) {
             continue;
         }
-        let (add, remove) = if selected {
-            (&mut tools_config.enabled, &mut tools_config.disabled)
-        } else {
-            (&mut tools_config.disabled, &mut tools_config.enabled)
-        };
-        remove.retain(|name| name != &tool.name);
-        if !add.contains(&tool.name) {
-            add.push(tool.name.clone());
-        }
+        set_global_tool(tools_config, &tool.name, selected);
     }
 
     edit.save(&disk).map_err(|e| AgentError::Config(e.to_string()))?;

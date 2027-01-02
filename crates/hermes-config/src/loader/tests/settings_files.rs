@@ -287,6 +287,10 @@ fn every_setting() -> GatewayConfig {
         tools_config: ToolsSettings {
             enabled: list("on"),
             disabled: list("off"),
+            platform_overrides: std::collections::BTreeMap::from([(
+                "telegram".into(),
+                std::collections::BTreeMap::from([("todo".into(), false)]),
+            )]),
             per_tool: HashMap::from([("read".to_string(), json!({"limit": 40}))]),
             hashline_edit: true,
             mcp_query_max_tools: Some(41),

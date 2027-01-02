@@ -415,6 +415,9 @@ pub struct ToolsSettings {
     pub disabled: Vec<String>,
     #[serde(default)]
     pub per_tool: HashMap<String, serde_json::Value>,
+    /// Exact tool names by platform. A global denial always wins.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub platform_overrides: BTreeMap<String, BTreeMap<String, bool>>,
     /// Opt-in hashline addressing for `read_file` and `patch` (`false` by default).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hashline_edit: bool,
@@ -424,6 +427,39 @@ pub struct ToolsSettings {
     /// Soft JSON byte budget for direct MCP schemas on one-shot CLI queries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_query_max_bytes: Option<usize>,
+}
+
+impl GatewayConfig {
+    /// Additions cannot reopen a platform deliberately configured with no tools.
+    pub fn enabled_tools_for(&self, platform: &str) -> impl Iterator<Item = &String> {
+        let empty = self
+            .platform_toolsets
+            .get(platform)
+            .is_some_and(Vec::is_empty);
+        self.tools_config
+            .enabled
+            .iter()
+            .chain(self.tools_config.scoped_tools(platform, true))
+            .filter(move |_| !empty)
+    }
+
+    /// Exclusions apply after the platform's toolsets and additions are resolved.
+    pub fn disabled_tools_for(&self, platform: &str) -> impl Iterator<Item = &String> {
+        self.tools_config
+            .disabled
+            .iter()
+            .chain(self.tools_config.scoped_tools(platform, false))
+    }
+}
+
+impl ToolsSettings {
+    fn scoped_tools(&self, platform: &str, enabled: bool) -> impl Iterator<Item = &String> {
+        self.platform_overrides
+            .get(platform)
+            .into_iter()
+            .flatten()
+            .filter_map(move |(name, &value)| (value == enabled).then_some(name))
+    }
 }
 
 /// System prompt verbosity profile (`[prompt] profile = "standard" | "minimal"`).

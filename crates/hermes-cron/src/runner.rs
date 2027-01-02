@@ -1269,18 +1269,13 @@ fn resolve_cron_platform_tool_names(
         }
     }
 
-    // A saved empty cron list offers no tool, whatever the global allow-list says.
-    let enabled: &[String] = match config.platform_toolsets.get(CRON_PLATFORM) {
-        Some(saved) if saved.is_empty() => &[],
-        _ => &config.tools_config.enabled,
-    };
-    for tool_name in enabled {
+    for tool_name in config.enabled_tools_for(CRON_PLATFORM) {
         let trimmed = tool_name.trim();
         if !trimmed.is_empty() && live_names.contains(trimmed) {
             names.insert(trimmed.to_string());
         }
     }
-    for tool_name in &config.tools_config.disabled {
+    for tool_name in config.disabled_tools_for(CRON_PLATFORM) {
         names.remove(tool_name.trim());
     }
     for denied in CRON_HARD_DISABLED_TOOLS {
@@ -1293,7 +1288,14 @@ fn resolve_cron_platform_tool_names(
 /// Resolve the sorted concrete tool names authorised by the current cron
 /// platform configuration for recording on newly created local CLI jobs.
 pub fn configured_cron_tool_scope(config: &GatewayConfig) -> Vec<String> {
-    let mut names: Vec<String> = resolve_cron_platform_tool_names(config, &HashSet::new())
+    // Job creation has no live registry. Only recognise concrete built-ins here.
+    // A name that a plugin might register later cannot give an old job new access.
+    let builtins = ToolsetManager::new(Arc::new(ToolsetRegistry::new()))
+        .resolve_toolset_unfiltered("all")
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let mut names: Vec<String> = resolve_cron_platform_tool_names(config, &builtins)
         .into_iter()
         .collect();
     names.sort();
@@ -1457,6 +1459,36 @@ tools_config:
         assert!(!names.contains("cronjob"));
         assert!(!names.contains("send_message"));
         assert!(!names.contains("clarify"));
+    }
+
+    #[test]
+    fn scheduled_jobs_only_inherit_the_cron_overrides() {
+        let mut cfg = GatewayConfig::default();
+        cfg.platform_toolsets
+            .insert("cron".into(), vec!["web".into()]);
+        cfg.tools_config.platform_overrides.insert(
+            "cron".into(),
+            [
+                ("web_search".into(), false),
+                ("read_file".into(), true),
+                ("clarify".into(), true),
+                ("unknown_plugin_tool".into(), true),
+            ]
+            .into(),
+        );
+        cfg.tools_config
+            .platform_overrides
+            .insert("cli".into(), [("web_extract".into(), false)].into());
+        let live = HashSet::from(["read_file".into(), "clarify".into()]);
+        let names = resolve_cron_platform_tool_names(&cfg, &live);
+        let saved = configured_cron_tool_scope(&cfg);
+        assert_eq!(saved, ["read_file", "web_crawl", "web_extract"]);
+        assert_eq!(names, saved.into_iter().collect());
+        cfg.tools_config.disabled.push("read_file".into());
+        assert_eq!(
+            configured_cron_tool_scope(&cfg),
+            ["web_crawl", "web_extract"]
+        );
     }
 
     #[test]

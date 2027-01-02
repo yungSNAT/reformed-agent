@@ -35,7 +35,7 @@ pub enum CliCommand {
     /// Examples:
     ///   reformed tools                    — list all registered tools
     ///   reformed tools enable web_search  — enable a specific tool
-    ///   reformed tools disable bash       — disable a specific tool
+    ///   reformed tools disable terminal   — disable a specific tool
     Tools(ToolsArgs),
 
     /// Manage the Computer Use cua-driver backend.
@@ -287,9 +287,9 @@ pub struct ModelArgs {
 pub struct ToolsArgs {
     /// Action: "list", "enable <name>", or "disable <name>".
     pub action: Option<String>,
-    /// Tool name used by enable/disable actions.
+    /// Registered tool name. Enable also accepts a CLI toolset without --platform.
     pub name: Option<String>,
-    /// Optional platform scope for tool toggles.
+    /// Limit a tool toggle or listing to one platform. Single-tool toggles otherwise apply globally.
     #[arg(long)]
     pub platform: Option<String>,
     /// Print compact per-platform summary (upstream parity alias).
