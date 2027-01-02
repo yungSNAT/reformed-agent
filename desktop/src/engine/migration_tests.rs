@@ -296,15 +296,17 @@ fn the_engine_previews_then_copies_once_without_replacing_the_profile() {
     fs::create_dir(&from).expect("source");
     fs::create_dir(&to).expect("destination");
     let exe = std::env::current_exe().expect("test path");
-    let engine = exe
-        .parent()
-        .and_then(Path::parent)
-        .expect("test target")
-        .join(format!("reformed{}", std::env::consts::EXE_SUFFIX));
-    if !engine.is_file() {
+    let name = format!("reformed{}", std::env::consts::EXE_SUFFIX);
+    let Some(engine) = exe
+        .ancestors()
+        .skip(1)
+        .take(6)
+        .map(|dir| dir.join(&name))
+        .find(|candidate| candidate.is_file())
+    else {
         assert!(std::env::var_os("REFORMED_TEST_REQUIRE_ENGINE").is_none());
         return;
-    }
+    };
     let mut config = Config::new(engine, to.clone());
     for key in [
         "HOME",

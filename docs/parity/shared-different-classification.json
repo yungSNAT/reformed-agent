@@ -199,6 +199,13 @@
     },
     {
       "classification": "intentional_divergence",
+      "owner": "yungSNAT",
+      "path": "flake.lock",
+      "rationale": "Nix flake lockfile intentionally pins the Rust workspace toolchain and inputs rather than upstream's Python flake-parts lockfile.",
+      "ticket": 305
+    },
+    {
+      "classification": "intentional_divergence",
       "owner": "sheawinkler",
       "path": "flake.nix",
       "rationale": "Nix packaging intentionally builds the Rust workspace with the Reformed Agent release version rather than upstream's Python flake-parts packaging stack.",

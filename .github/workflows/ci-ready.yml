@@ -341,7 +341,7 @@ jobs:
         if: steps.reuse.outputs.reused != 'true'
         uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
-          tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
+          tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.150
           fallback: none
       - name: Cache cargo
         if: steps.reuse.outputs.reused != 'true'
@@ -506,7 +506,7 @@ jobs:
       - name: Install cargo-llvm-cov and cargo-nextest
         uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
-          tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
+          tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.150
           fallback: none
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -1206,7 +1206,7 @@ jobs:
         if: runner.os == 'macOS'
         uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
-          tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.150
+          tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.150
           fallback: none
       - name: Cache cargo
         if: runner.os == 'macOS'
