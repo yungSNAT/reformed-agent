@@ -61,6 +61,67 @@ fn each_store_has_its_own_credential_store_entry() {
     assert_eq!(store_key::entry_name(Path::new("")).len(), 64);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_symlinked_store_reuses_the_real_stores_credential_store_key() {
+    let dir = tempdir().unwrap();
+    let real = sealed_store(dir.path(), &key(1));
+    let linked = dir.path().join("linked.json");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let vault = FakeVault::holding(&store_key::entry_name(&real), &b64(&key(1)));
+
+    let via_real = resolve(&real, &vault).unwrap();
+    let via_link = resolve(&linked, &vault).unwrap();
+
+    assert_eq!(via_real.key, key(1));
+    assert_eq!(via_link.key, key(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_store_migrates_legacy_key_file_and_credential_entry() {
+    for legacy_in_vault in [false, true] {
+        let dir = tempdir().unwrap();
+        let real = sealed_store(dir.path(), &key(1));
+        let linked = dir.path().join("linked.json");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        let legacy_entry = store_key::legacy_entry_name(&linked);
+        let vault = FakeVault::default();
+        if legacy_in_vault {
+            vault.put(&legacy_entry, &b64(&key(1)));
+        } else {
+            write_key_file(&linked, &key(1));
+        }
+
+        let resolved = resolve(&linked, &vault).unwrap();
+
+        assert_eq!(resolved.key, key(1));
+        assert_eq!(
+            vault.value(&store_key::entry_name(&real)),
+            Some(b64(&key(1)))
+        );
+        assert_eq!(vault.value(&legacy_entry), None);
+        assert_eq!(key_file(&linked), None);
+        assert!(opens(&real, &resolved.key));
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlinked_store_reads_a_legacy_key_file_without_a_vault() {
+    let dir = tempdir().unwrap();
+    let real = sealed_store(dir.path(), &key(1));
+    let linked = dir.path().join("linked.json");
+    tokio::fs::symlink(&real, &linked).await.unwrap();
+    write_key_file(&linked, &key(1));
+
+    let resolved = store_key::load(&linked, None).await.unwrap();
+
+    assert_eq!(resolved, key(1));
+    assert_eq!(key_file(&linked), Some(b64(&key(1))));
+    assert_eq!(key_file(&real), None);
+}
+
 #[test]
 fn two_profiles_sharing_one_credential_store_keep_separate_keys() {
     let dir = tempdir().unwrap();

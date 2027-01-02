@@ -122,19 +122,46 @@ async fn store_lock_preserves_a_file_in_place_of_the_directory() {
     assert_eq!(tokio::fs::read(blocked).await.unwrap(), b"keep");
 }
 
-#[tokio::test]
-async fn auth_manager_refreshes_an_expired_credential_and_persists_the_result() {
-    let dir = tempdir().expect("isolated credential store");
-    let path = dir.path().join("synthetic-credentials.json");
-    let fixture_key = [17; TOKEN_STORE_KEY_BYTES];
-    let store = FileTokenStore {
-        path: path.clone(),
-        key: Arc::new(fixture_key),
-        cache: Arc::new(RwLock::new(HashMap::new())),
-    };
-    let manager = AuthManager::new(store);
-    assert!(manager.get_access_token("absent").await.unwrap().is_none());
+fn store_lock_is_held(path: &Path) -> bool {
+    let probe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.with_extension("json.lock"))
+        .unwrap();
+    matches!(probe.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
 
+#[tokio::test]
+async fn a_cancelled_save_keeps_the_lock_until_it_publishes_the_saved_cache() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("tokens.json");
+    let store = FileTokenStore::open(&path, None).await.unwrap();
+    let reader = store.cache.read().await;
+    let writer = store.clone();
+    let save =
+        tokio::spawn(async move { writer.upsert(sample_credential("saved", "fixture")).await });
+
+    // Pause cache publication after the atomic write, then cancel the caller.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !tokio::fs::metadata(&path)
+            .await
+            .is_ok_and(|meta| meta.is_file())
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap();
+    save.abort();
+    assert!(save.await.unwrap_err().is_cancelled());
+    let held = store_lock_is_held(&path);
+    drop(reader);
+    let _lock = lock_store_file(&path).await.unwrap();
+    assert!(held);
+    assert_eq!(store.list_providers().await, ["saved"]);
+}
+
+async fn save_expired_credentials(manager: &AuthManager) {
     let mut expired = sample_credential("refresh-fixture", "expired-placeholder");
     expired.expires_at = Some("2000-01-01T00:00:00Z".parse().unwrap());
     assert!(expired.is_expired(0));
@@ -153,6 +180,18 @@ async fn auth_manager_refreshes_an_expired_credential_and_persists_the_result() 
         manager.get_access_token("refresh-fixture").await,
         Err(AgentError::AuthFailed(message)) if message.contains("no refresh handler")
     ));
+}
+
+#[tokio::test]
+async fn auth_manager_refreshes_an_expired_credential_and_persists_the_result() {
+    let dir = tempdir().expect("isolated credential store");
+    let path = dir.path().join("synthetic-credentials.json");
+    let fixture_key = [17; TOKEN_STORE_KEY_BYTES];
+    super::store_key_tests::write_key_file(&path, &fixture_key);
+    let store = FileTokenStore::new(&path).await.unwrap();
+    let manager = AuthManager::new(store);
+    assert!(manager.get_access_token("absent").await.unwrap().is_none());
+    save_expired_credentials(&manager).await;
 
     manager
         .register_refresh_handler(
@@ -174,8 +213,8 @@ async fn auth_manager_refreshes_an_expired_credential_and_persists_the_result() 
             .as_deref(),
         Some("refreshed-placeholder")
     );
-    let (persisted, migrated) = load_token_cache(&path, &fixture_key).await.unwrap();
-    assert!(!migrated);
+    let (persisted, format) = load_token_cache(&path, &fixture_key).await.unwrap();
+    assert!(matches!(format, CacheFormat::Sealed));
     let restored = &persisted["refresh-fixture"];
     assert_eq!(restored.access_token, "refreshed-placeholder");
     assert!(!restored.is_expired(30));
@@ -194,12 +233,12 @@ async fn stored_credentials_distinguish_empty_and_malformed_inputs() {
     let dir = tempdir().expect("isolated credential store");
     let path = dir.path().join("synthetic-credentials.json");
     let fixture_key = [5; TOKEN_STORE_KEY_BYTES];
-    std::fs::write(&path, b" \n").unwrap();
-    let (cache, migrated) = load_token_cache(&path, &fixture_key).await.unwrap();
+    tokio::fs::write(&path, b" \n").await.unwrap();
+    let (cache, format) = load_token_cache(&path, &fixture_key).await.unwrap();
     assert!(cache.is_empty());
-    assert!(!migrated);
+    assert!(matches!(format, CacheFormat::Empty(_)));
 
-    std::fs::write(&path, b"{broken").unwrap();
+    tokio::fs::write(&path, b"{broken").await.unwrap();
     assert!(matches!(
         load_token_cache(&path, &fixture_key).await,
         Err(AgentError::Config(_))
@@ -208,7 +247,13 @@ async fn stored_credentials_distinguish_empty_and_malformed_inputs() {
         load_token_cache(dir.path(), &fixture_key).await,
         Err(AgentError::Io(_))
     ));
+}
 
+#[tokio::test]
+async fn malformed_envelopes_and_wrong_keys_are_rejected() {
+    let dir = tempdir().expect("isolated credential store");
+    let path = dir.path().join("synthetic-credentials.json");
+    let fixture_key = [5; TOKEN_STORE_KEY_BYTES];
     let base = encrypt_token_cache(&fixture_key, &HashMap::new()).unwrap();
     let mut unknown_version = base.clone();
     unknown_version.version = TOKEN_STORE_ENVELOPE_VERSION + 1;
@@ -224,7 +269,9 @@ async fn stored_credentials_distinguish_empty_and_malformed_inputs() {
         (short_nonce, "invalid token store nonce length"),
         (bad_payload, "invalid token store payload"),
     ] {
-        std::fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        tokio::fs::write(&path, serde_json::to_vec(&envelope).unwrap())
+            .await
+            .unwrap();
         assert!(
             matches!(
                 load_token_cache(&path, &fixture_key).await,
@@ -233,7 +280,9 @@ async fn stored_credentials_distinguish_empty_and_malformed_inputs() {
             "{expected}"
         );
     }
-    std::fs::write(&path, serde_json::to_vec(&base).unwrap()).unwrap();
+    tokio::fs::write(&path, serde_json::to_vec(&base).unwrap())
+        .await
+        .unwrap();
     assert!(matches!(
         load_token_cache(&path, &[9; TOKEN_STORE_KEY_BYTES]).await,
         Err(AgentError::AuthFailed(message)) if message == "failed to decrypt token store"

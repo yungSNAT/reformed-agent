@@ -25,6 +25,10 @@ pub(super) struct FakeVault {
     pub(super) slow: bool,
     /// Every read waits here until the test lets it go.
     pub(super) hold: std::sync::atomic::AtomicBool,
+    pub(super) lock_started: tokio::sync::Notify,
+    /// Replace the store directory on the specified vault read.
+    pub(super) move_on_read: Option<(usize, PathBuf, PathBuf)>,
+    pub(super) first_read: std::sync::OnceLock<std::thread::ThreadId>,
     pub(super) gets: AtomicUsize,
     pub(super) sets: AtomicUsize,
     pub(super) deletes: AtomicUsize,
@@ -51,7 +55,14 @@ impl FakeVault {
 
 impl KeyVault for FakeVault {
     fn get(&self, entry: &str) -> Result<Option<String>, String> {
-        self.gets.fetch_add(1, Ordering::SeqCst);
+        self.first_read.get_or_init(|| std::thread::current().id());
+        let read = self.gets.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some((at, active, replacement)) = &self.move_on_read {
+            if read == *at {
+                std::fs::rename(active, active.with_extension("moved")).unwrap();
+                std::fs::rename(replacement, active).unwrap();
+            }
+        }
         while self.hold.load(Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
@@ -91,6 +102,10 @@ impl KeyVault for FakeVault {
 
     fn on_by_default(&self) -> bool {
         !self.off_by_default
+    }
+
+    fn before_lock(&self) {
+        self.lock_started.notify_one();
     }
 }
 
@@ -140,6 +155,104 @@ pub(super) fn resolve(
     vault: &FakeVault,
 ) -> Result<store_key::ResolvedKey, AgentError> {
     store_key::resolve(store, Some(vault), true)
+}
+
+#[tokio::test]
+async fn an_existing_key_file_is_checked_off_the_runtime_thread() {
+    let dir = tempdir().unwrap();
+    let store = sealed_store(dir.path(), &key(1));
+    write_key_file(&store, &key(1));
+    let vault = Arc::new(FakeVault {
+        off_by_default: true,
+        ..Default::default()
+    });
+
+    let runtime = std::thread::current().id();
+    let opened = FileTokenStore::open(&store, Some(vault.clone()))
+        .await
+        .unwrap();
+    assert_eq!(opened.list_providers().await, ["openai"]);
+    assert_ne!(*vault.first_read.get().expect("checked the vault"), runtime);
+}
+
+#[test]
+fn replacing_the_directory_during_lookup_does_not_move_the_vault_key() {
+    let dir = tempdir().unwrap();
+    let active = dir.path().join("active");
+    let replacement = dir.path().join("replacement");
+    std::fs::create_dir(&replacement).unwrap();
+    let store = sealed_store(&active, &key(1));
+    let entry = store_key::entry_name(&store);
+    let vault = FakeVault {
+        move_on_read: Some((1, active.clone(), replacement)),
+        ..FakeVault::holding(&entry, &b64(&key(1)))
+    };
+
+    let result = store_key::resolve(&store, Some(&vault), false);
+    assert_eq!(vault.value(&entry), Some(b64(&key(1))));
+    assert_eq!(vault.deletes.load(Ordering::SeqCst), 0);
+    assert!(std::fs::read_dir(&active).unwrap().next().is_none());
+    assert!(opens(
+        &active.with_extension("moved").join("tokens.json"),
+        &key(1)
+    ));
+    assert!(result.is_err());
+}
+
+#[test]
+fn replacing_the_directory_during_confirmation_keeps_both_key_files() {
+    let dir = tempdir().unwrap();
+    let active = dir.path().join("active");
+    let replacement = dir.path().join("replacement");
+    let store = sealed_store(&active, &key(1));
+    write_key_file(&store, &key(1));
+    let other = sealed_store(&replacement, &key(2));
+    write_key_file(&other, &key(2));
+    let vault = FakeVault {
+        move_on_read: Some((2, active.clone(), replacement)),
+        ..Default::default()
+    };
+
+    let result = store_key::resolve(&store, Some(&vault), true);
+    assert_eq!(key_file(&store), Some(b64(&key(2))));
+    assert_eq!(
+        key_file(&active.with_extension("moved").join("tokens.json")),
+        Some(b64(&key(1)))
+    );
+    assert!(opens(&store, &key(2)));
+    assert!(result.is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_moved_store_can_reopen_after_an_interrupted_vault_migration() {
+    let dir = tempdir().unwrap();
+    let active = dir.path().join("active");
+    let replacement = dir.path().join("replacement");
+    tokio::fs::create_dir(&replacement).await.unwrap();
+    let store = sealed_store(&active, &key(1));
+    let entry = store_key::entry_name(&store);
+    let vault = Arc::new(FakeVault {
+        off_by_default: true,
+        move_on_read: Some((1, active.clone(), replacement.clone())),
+        ..FakeVault::holding(&entry, &b64(&key(1)))
+    });
+
+    let interrupted = FileTokenStore::open(&store, Some(vault.clone())).await;
+    assert!(matches!(interrupted, Err(AgentError::Config(_))));
+    assert_eq!(vault.value(&entry), Some(b64(&key(1))));
+    assert_eq!(key_file(&store), None);
+    tokio::fs::rename(&active, &replacement).await.unwrap();
+    tokio::fs::rename(active.with_extension("moved"), &active)
+        .await
+        .unwrap();
+
+    let reopened = FileTokenStore::open(&store, Some(vault.clone()))
+        .await
+        .unwrap();
+    assert_eq!(reopened.list_providers().await, ["openai"]);
+    assert_eq!(key_file(&store), Some(b64(&key(1))));
+    assert_eq!(vault.value(&entry), None);
 }
 
 // 1. Moving an existing key file into the credential store.
@@ -242,6 +355,22 @@ fn an_old_key_file_that_cannot_be_removed_is_reported() {
 }
 
 // 2. A credential store that cannot be used.
+
+#[test]
+fn a_requested_but_absent_vault_keeps_the_working_key_file() {
+    let dir = tempdir().unwrap();
+    let store = sealed_store(dir.path(), &key(1));
+    write_key_file(&store, &key(1));
+
+    let opened = store_key::resolve(&store, None, true).unwrap();
+    assert_eq!(opened.key, key(1));
+    assert_eq!(
+        opened.notices,
+        [Notice::Fallback("no credential store".into())]
+    );
+    assert_eq!(key_file(&store), Some(b64(&key(1))));
+    assert!(opens(&store, &opened.key));
+}
 
 #[test]
 fn an_unusable_credential_store_falls_back_to_the_key_file() {

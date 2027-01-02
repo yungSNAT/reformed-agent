@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use aes_gcm::aead::{Aead, KeyInit};
@@ -44,6 +44,13 @@ const TOKEN_STORE_NONCE_BYTES: usize = 12;
 const TOKEN_STORE_KEY_ENV: &str = "HERMES_TOKEN_STORE_KEY_B64";
 
 type TokenCache = HashMap<String, OAuthCredential>;
+
+enum CacheFormat {
+    Missing,
+    Empty(String),
+    Plaintext(String),
+    Sealed,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OAuthCredential {
@@ -91,7 +98,7 @@ pub fn generate_pkce_pair() -> PkcePair {
 
 #[derive(Clone)]
 pub struct FileTokenStore {
-    path: PathBuf,
+    path: Arc<store_key::StorePath>,
     key: Arc<[u8; TOKEN_STORE_KEY_BYTES]>,
     cache: Arc<RwLock<TokenCache>>,
 }
@@ -107,16 +114,15 @@ impl FileTokenStore {
         path: &Path,
         vault: Option<Arc<dyn store_key::KeyVault>>,
     ) -> Result<Self, AgentError> {
-        let path = path.to_path_buf();
-        let key = store_key::load(&path, vault).await?;
-        let (initial, migrate_legacy) = load_token_cache(&path, &key).await?;
+        let (path, key) = store_key::open(path, vault).await?;
+        let (initial, format) = load_token_cache(&path.target, &key).await?;
         register_secrets(&initial);
         let store = Self {
             path,
             key: Arc::new(key),
             cache: Arc::new(RwLock::new(initial)),
         };
-        if migrate_legacy {
+        if matches!(format, CacheFormat::Plaintext(_)) {
             // Rewrite legacy plaintext content to encrypted envelope format.
             store.update(|_| {}).await?;
         }
@@ -145,12 +151,11 @@ impl FileTokenStore {
     /// the agent's OAuth refresh takes (`tokens.json.lock` beside the resolved store), so a token
     /// another process saved since this store was opened is kept.
     async fn update(&self, change: impl FnOnce(&mut TokenCache)) -> Result<(), AgentError> {
-        let _lock = lock_store_file(&self.path).await?;
-        let (mut current, _) = load_token_cache(&self.path, &self.key).await?;
+        let lock = self.path.lock().await?;
+        let (mut current, format) = load_token_cache(&self.path.target, &self.key).await?;
         change(&mut current);
         register_secrets(&current);
-        *self.cache.write().await = current;
-        self.flush().await
+        self.flush(current, format, lock).await
     }
 
     pub async fn list_providers(&self) -> Vec<String> {
@@ -159,13 +164,27 @@ impl FileTokenStore {
         providers
     }
 
-    async fn flush(&self) -> Result<(), AgentError> {
-        let content = {
-            let cache = self.cache.read().await;
-            let envelope = encrypt_token_cache(&self.key, &cache)?;
-            serde_json::to_vec_pretty(&envelope).map_err(|e| AgentError::Config(e.to_string()))?
-        };
-        write_file_private(&self.path, &content).await
+    async fn flush(
+        &self,
+        cache: TokenCache,
+        format: CacheFormat,
+        lock: std::fs::File,
+    ) -> Result<(), AgentError> {
+        let envelope = encrypt_token_cache(&self.key, &cache)?;
+        let content =
+            serde_json::to_vec_pretty(&envelope).map_err(|e| AgentError::Config(e.to_string()))?;
+        let path = Arc::clone(&self.path);
+        let key = Arc::clone(&self.key);
+        let saved = self.cache.clone();
+        // The write continues if the caller is cancelled. Keep the lock through publication.
+        tokio::task::spawn_blocking(move || {
+            let _lock = lock;
+            path.save(&content, &key, format)?;
+            *saved.blocking_write() = cache;
+            Ok(())
+        })
+        .await
+        .map_err(|e| AgentError::Io(e.to_string()))?
     }
 }
 
@@ -258,23 +277,21 @@ pub fn probe_auth_store_write(path: &Path) -> Result<(), AgentError> {
 async fn load_token_cache(
     path: &Path,
     key: &[u8; TOKEN_STORE_KEY_BYTES],
-) -> Result<(TokenCache, bool), AgentError> {
-    if !tokio::fs::try_exists(path)
-        .await
-        .map_err(|e| AgentError::Io(e.to_string()))?
-    {
-        return Ok((HashMap::new(), false));
-    }
-    let raw = tokio::fs::read_to_string(path)
-        .await
-        .map_err(|e| AgentError::Io(e.to_string()))?;
+) -> Result<(TokenCache, CacheFormat), AgentError> {
+    let raw = match tokio::fs::read_to_string(path).await {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((HashMap::new(), CacheFormat::Missing))
+        }
+        Err(e) => return Err(AgentError::Io(e.to_string())),
+    };
     if raw.trim().is_empty() {
-        return Ok((HashMap::new(), false));
+        return Ok((HashMap::new(), CacheFormat::Empty(raw)));
     }
 
     if let Ok(envelope) = serde_json::from_str::<TokenStoreEnvelope>(&raw) {
         let cache = decrypt_token_cache(key, &envelope)?;
-        return Ok((cache, false));
+        return Ok((cache, CacheFormat::Sealed));
     }
 
     // serde's own message would quote a token it could not use.
@@ -282,7 +299,7 @@ async fn load_token_cache(
         .map_err(|e| AgentError::Config(hermes_core::secret_values::json_error_at(&e)))?;
     let display_path = path.display();
     tracing::warn!(path = %display_path, "Legacy plaintext token store detected; migrating to encrypted format");
-    Ok((legacy, true))
+    Ok((legacy, CacheFormat::Plaintext(raw)))
 }
 
 fn encrypt_token_cache(
@@ -687,6 +704,7 @@ pub async fn exchange_refresh_token(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use tempfile::tempdir;
 
     #[test]
@@ -797,6 +815,10 @@ mod tests {
     mod store_key_setting_tests;
 
     #[cfg(unix)]
+    #[path = "linked_store_tests.rs"]
+    mod linked_store_tests;
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn file_token_store_writes_through_a_symlink_and_keeps_it() {
         use std::os::unix::fs::PermissionsExt;
@@ -817,6 +839,67 @@ mod tests {
         assert!(serde_json::from_str::<TokenStoreEnvelope>(&raw).is_ok());
         let mode = std::fs::metadata(&real).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn file_token_store_reopens_a_symlinked_store_with_the_same_key() {
+        let dir = tempdir().unwrap();
+        let real = dir.path().join("vault").join("tokens.json");
+        tokio::fs::create_dir_all(real.parent().unwrap())
+            .await
+            .unwrap();
+        let link = dir.path().join("tokens.json");
+        tokio::fs::symlink(&real, &link).await.unwrap();
+
+        let store = FileTokenStore::open(&link, None).await.unwrap();
+        store
+            .upsert(sample_credential("openai", "super-secret-token"))
+            .await
+            .unwrap();
+        drop(store);
+
+        for path in [&real, &link] {
+            let reopened = FileTokenStore::open(path, None).await.unwrap();
+            assert_eq!(
+                reopened.get("openai").await.map(|c| c.access_token),
+                Some("super-secret-token".to_string())
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn file_token_store_rechecks_linked_target_before_saving() {
+        let dir = tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let real = vault.join("tokens.json");
+        tokio::fs::create_dir_all(&vault).await.unwrap();
+        let link = dir.path().join("tokens.json");
+        tokio::fs::symlink(&real, &link).await.unwrap();
+
+        let store = FileTokenStore::open(&link, None).await.unwrap();
+        store
+            .upsert(sample_credential("openai", "before-unmount"))
+            .await
+            .unwrap();
+        tokio::fs::remove_dir_all(&vault).await.unwrap();
+
+        let result = store
+            .upsert(sample_credential("anthropic", "after-unmount"))
+            .await;
+        assert!(result.is_err());
+        assert!(
+            !tokio::fs::try_exists(&vault).await.unwrap(),
+            "the target folder was recreated"
+        );
+        assert!(
+            tokio::fs::symlink_metadata(&link)
+                .await
+                .unwrap()
+                .is_symlink(),
+            "the token store link was replaced"
+        );
     }
 
     #[cfg(unix)]
