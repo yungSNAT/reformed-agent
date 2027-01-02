@@ -49,7 +49,7 @@ fn load_image_gen_config() -> Option<serde_yaml::Value> {
 
 pub(crate) fn load_config_yaml_root() -> Option<serde_yaml::Value> {
     let raw = std::fs::read_to_string(hermes_config::paths::config_path()).ok()?;
-    serde_yaml::from_str(&raw).ok()
+    serde_yaml::from_str(hermes_config::loader::skip_byte_order_mark(&raw)).ok()
 }
 
 fn yaml_get<'a>(value: &'a serde_yaml::Value, key: &str) -> Option<&'a serde_yaml::Value> {

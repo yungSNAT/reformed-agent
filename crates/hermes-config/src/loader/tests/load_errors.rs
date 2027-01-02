@@ -157,6 +157,25 @@ fn a_value_of_the_wrong_type_is_named_by_key_and_expected_type() {
 }
 
 #[test]
+fn a_config_yaml_behind_a_byte_order_mark_loads_and_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(&path, "\u{feff}model: custom:mock\nmax_turns: 12\n").unwrap();
+    assert_eq!(load_from_yaml(&path).unwrap().max_turns, 12);
+    let (keys, values) = read_config_views(&path).unwrap().unwrap();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(values["model"], "custom:mock");
+
+    set_user_config_value(dir.path(), "max_turns", "9").unwrap();
+    let saved = load_from_yaml(&path).unwrap();
+    assert_eq!(saved.model.as_deref(), Some("custom:mock"));
+    assert_eq!(saved.max_turns, 9);
+
+    std::fs::write(&path, "\u{feff}").unwrap();
+    assert!(read_config_views(&path).unwrap().is_none());
+}
+
+#[test]
 fn the_warning_for_a_skipped_file_leaves_the_value_out() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_managed_scope_test_env();

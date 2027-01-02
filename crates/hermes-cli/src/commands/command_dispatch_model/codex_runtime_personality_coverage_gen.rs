@@ -91,9 +91,11 @@ fn a_missing_config_stays_absent_until_the_runtime_is_written() {
     write_codex_runtime_config(&path, &root).expect("write config and create its parent");
 
     assert!(path.is_file());
+    let saved = std::fs::read_to_string(&path).expect("read saved text");
+    std::fs::write(&path, format!("\u{feff}name: x\n{saved}")).expect("add a byte order mark");
     assert_eq!(
         read_codex_runtime_config(&path).expect("read persisted config"),
-        parse_yaml("model: {openai_runtime: codex_app_server}")
+        parse_yaml("{name: x, model: {openai_runtime: codex_app_server}}")
     );
 }
 

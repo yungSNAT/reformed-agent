@@ -588,6 +588,11 @@ fn a_config_file_naming_a_backend_that_cannot_load_stops_loading() {
             "docker",
         ),
         (
+            "config.yaml",
+            "\u{feff}name: x\nterminal:\n  backend: docker\n  timeout: soon\n",
+            "docker",
+        ),
+        (
             "cli-config.yaml",
             "terminal:\n  backend: vercel_sandbox\n",
             "vercel_sandbox",

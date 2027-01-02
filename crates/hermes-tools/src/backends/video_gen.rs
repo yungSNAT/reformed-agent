@@ -1006,7 +1006,9 @@ fn collect_video_model_candidates(path: &Path, out: &mut Vec<String>) {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return;
     };
-    let Ok(root) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
+    let Ok(root) = serde_yaml::from_str::<serde_yaml::Value>(
+        hermes_config::loader::skip_byte_order_mark(&raw),
+    ) else {
         return;
     };
     let Some(video_gen) = root.get("video_gen") else {
@@ -1028,7 +1030,9 @@ fn collect_video_provider_candidates(path: &Path, out: &mut Vec<String>) {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return;
     };
-    let Ok(root) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
+    let Ok(root) = serde_yaml::from_str::<serde_yaml::Value>(
+        hermes_config::loader::skip_byte_order_mark(&raw),
+    ) else {
         return;
     };
     let Some(video_gen) = root.get("video_gen") else {

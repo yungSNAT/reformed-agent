@@ -516,7 +516,8 @@ fn configured_browser_cloud_provider() -> Option<&'static str> {
 
 fn browser_provider_from_yaml_path(path: &Path) -> Option<&'static str> {
     let text = std::fs::read_to_string(path).ok()?;
-    let value: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
+    let value: serde_yaml::Value =
+        serde_yaml::from_str(hermes_config::loader::skip_byte_order_mark(&text)).ok()?;
     let provider = value
         .get("browser")
         .and_then(|browser| browser.get("cloud_provider"))
@@ -535,7 +536,8 @@ fn browser_use_prefers_gateway_from_config() -> bool {
 
 fn browser_use_gateway_preference_from_yaml_path(path: &Path) -> Option<bool> {
     let text = std::fs::read_to_string(path).ok()?;
-    let value: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
+    let value: serde_yaml::Value =
+        serde_yaml::from_str(hermes_config::loader::skip_byte_order_mark(&text)).ok()?;
     value
         .get("browser")
         .and_then(|browser| browser.get("use_gateway"))

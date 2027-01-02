@@ -908,6 +908,19 @@ fn rejected_hermes_history_never_publishes_partial_snapshots() {
     }
 }
 
+#[test]
+fn a_config_problem_behind_a_byte_order_mark_keeps_its_place() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("config.yaml");
+    for text in ["model: x\nmax_turns: soon\n", "model: x\na: [\n"] {
+        std::fs::write(&path, text).unwrap();
+        let problem = config_yaml_problem(&path);
+        assert!(problem.is_some());
+        std::fs::write(&path, format!("\u{feff}{text}")).unwrap();
+        assert_eq!(config_yaml_problem(&path), problem);
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn hermes_history_rejects_windows_profile_leaf_with_path_syntax() {

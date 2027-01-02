@@ -79,10 +79,17 @@ where
         .map_err(|err| config_parse_error(&err.path().to_string(), &err.inner().to_string()))
 }
 
+/// `text` without the byte order mark Windows PowerShell 5.1 puts before UTF-8. The YAML parser
+/// counts the mark as a column, so it takes the second top-level key for a new document.
+pub fn skip_byte_order_mark(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 /// Reads a raw YAML document. Libyaml syntax errors use static parser text and keep their reason
 /// and location; value-level faults still go through [`safe_parse_fault`] so oversized scalars or
 /// duplicate keys cannot echo secrets.
 fn read_yaml_root(contents: &str) -> Result<serde_yaml::Value, ConfigError> {
+    let contents = skip_byte_order_mark(contents);
     serde_path_to_error::deserialize(serde_yaml::Deserializer::from_str(contents)).map_err(|err| {
         let path = err.path().to_string();
         let message = err.inner().to_string();
@@ -2159,6 +2166,7 @@ fn parse_config_views(
     path: &Path,
     text: &str,
 ) -> Result<Option<(serde_yaml::Mapping, serde_json::Value)>, String> {
+    let text = skip_byte_order_mark(text);
     let Some(map) = config_mapping(path, text)? else {
         return Ok(None);
     };
@@ -2419,7 +2427,7 @@ fn skip_unloadable_config_file(path: &Path, err: ConfigError) -> Result<(), Conf
     // terminal backend must still prevent falling back to local execution.
     let root = std::fs::read_to_string(path)
         .ok()
-        .and_then(|text| serde_yaml::from_str(&text).ok());
+        .and_then(|text| serde_yaml::from_str(skip_byte_order_mark(&text)).ok());
     skip_unloadable_config(&path.display().to_string(), root.as_ref(), &err)
 }
 

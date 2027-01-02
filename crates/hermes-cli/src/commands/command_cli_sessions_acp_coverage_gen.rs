@@ -325,6 +325,23 @@ fn recursive_file_counts() {
     assert_eq!(count_files_recursive(&child), 1);
 }
 
+#[tokio::test]
+async fn whatsapp_settings_behind_a_byte_order_mark_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let marked_cfg = dir.path().join("marked.yaml");
+    std::fs::write(
+        &marked_cfg,
+        "\u{feff}name: x\nplatforms: {whatsapp: {bridge_url: 'http://127.0.0.1:9'}}\n",
+    )
+    .unwrap();
+    let marked = load_or_empty_yaml_config(&marked_cfg).await.unwrap();
+    assert!(marked.get("platforms").is_some());
+    assert_eq!(
+        whatsapp_bridge_url_from_config(&marked_cfg).await,
+        "http://127.0.0.1:9"
+    );
+}
+
 // Run handlers that consult process-wide paths or stdio in a fresh test process.
 #[cfg(unix)]
 mod isolated_cli {

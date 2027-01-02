@@ -41,6 +41,14 @@ fn gateway_json_is_read_as_json() {
 }
 
 #[test]
+fn a_config_yaml_behind_a_byte_order_mark_keeps_its_rule() {
+    let never = "\u{feff}name: x\nsafety: {cloud_escalation: never}\n";
+    assert_eq!(rule(&[("config.yaml", never)], None), Ok(false));
+    assert_eq!(rule(&[("config.yaml", "\u{feff}")], None), Ok(true));
+    assert!(rule(&[("gateway.json", "\u{feff}{}")], None).is_err());
+}
+
+#[test]
 fn a_rule_from_a_merge_key_refuses() {
     const BASE: &str = "base: &base {cloud_escalation: never}\nall: &all {safety: *base}\n";
     for (text, expected) in [

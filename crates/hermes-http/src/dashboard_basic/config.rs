@@ -125,7 +125,9 @@ pub(super) fn load_config_section(hermes_home: &Path) -> BasicAuthYamlSection {
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return BasicAuthYamlSection::default();
     };
-    let Ok(mut root) = serde_yaml::from_str::<serde_yaml::Value>(&raw) else {
+    let Ok(mut root) = serde_yaml::from_str::<serde_yaml::Value>(
+        hermes_config::loader::skip_byte_order_mark(&raw),
+    ) else {
         return BasicAuthYamlSection::default();
     };
     hermes_config::loader::expand_env_vars_in_yaml(&mut root);

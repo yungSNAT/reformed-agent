@@ -222,7 +222,10 @@ fn effective_model_hint(model: Option<&str>) -> Option<String> {
 fn read_config_model_hint() -> Option<String> {
     let path = hermes_config::config_path();
     let raw = std::fs::read_to_string(path).ok()?;
-    let yaml = serde_yaml::from_str::<serde_yaml::Value>(&raw).ok()?;
+    let yaml = serde_yaml::from_str::<serde_yaml::Value>(
+        hermes_config::loader::skip_byte_order_mark(&raw),
+    )
+    .ok()?;
     yaml.get("model")
         .and_then(serde_yaml::Value::as_str)
         .map(str::trim)
@@ -671,7 +674,7 @@ mod tests {
         // Model hint read from config.yaml.
         std::fs::write(
             temp.path().join("config.yaml"),
-            "model: anthropic:claude-sonnet-4\n",
+            "\u{feff}name: x\nmodel: anthropic:claude-sonnet-4\n",
         )
         .expect("write config");
         assert_eq!(

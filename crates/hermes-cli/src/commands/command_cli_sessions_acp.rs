@@ -1871,7 +1871,8 @@ async fn whatsapp_status() -> Result<(), hermes_core::AgentError> {
         .await
         .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
     let config: serde_yaml::Value =
-        serde_yaml::from_str(&content).unwrap_or(serde_yaml::Value::Mapping(Default::default()));
+        serde_yaml::from_str(hermes_config::loader::skip_byte_order_mark(&content))
+            .unwrap_or(serde_yaml::Value::Mapping(Default::default()));
 
     let wa = config.get("platforms").and_then(|p| p.get("whatsapp"));
 
@@ -2284,7 +2285,7 @@ async fn load_or_empty_yaml_config(
             .await
             .map_err(|e| hermes_core::AgentError::Io(format!("Read error: {}", e)))?;
         Ok(
-            serde_yaml::from_str(&content)
+            serde_yaml::from_str(hermes_config::loader::skip_byte_order_mark(&content))
                 .unwrap_or(serde_yaml::Value::Mapping(Default::default())),
         )
     } else {
@@ -2297,8 +2298,9 @@ async fn whatsapp_bridge_url_from_config(config_path: &Path) -> String {
         let content = tokio::fs::read_to_string(config_path)
             .await
             .unwrap_or_default();
-        let config: serde_yaml::Value = serde_yaml::from_str(&content)
-            .unwrap_or(serde_yaml::Value::Mapping(Default::default()));
+        let config: serde_yaml::Value =
+            serde_yaml::from_str(hermes_config::loader::skip_byte_order_mark(&content))
+                .unwrap_or(serde_yaml::Value::Mapping(Default::default()));
         config
             .get("platforms")
             .and_then(|p| p.get("whatsapp"))
