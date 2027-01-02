@@ -325,7 +325,6 @@ fn recursive_file_counts() {
     assert_eq!(count_files_recursive(&child), 1);
 }
 
-// Run handlers that consult process-wide paths or stdio in a fresh test process.
 #[tokio::test]
 async fn whatsapp_settings_behind_a_byte_order_mark_are_kept() {
     let dir = tempfile::tempdir().unwrap();
@@ -343,6 +342,7 @@ async fn whatsapp_settings_behind_a_byte_order_mark_are_kept() {
     );
 }
 
+// Run handlers that consult process-wide paths or stdio in a fresh test process.
 #[cfg(unix)]
 mod isolated_cli {
     use super::*;
