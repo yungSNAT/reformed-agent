@@ -29,8 +29,16 @@ fn has_disallowed_chars(value: &str) -> bool {
 }
 
 fn has_allowed_scheme(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")
+    starts_with_ascii_ci(value, b"https://")
+        || starts_with_ascii_ci(value, b"http://")
+        || starts_with_ascii_ci(value, b"mailto:")
+}
+
+fn starts_with_ascii_ci(value: &str, prefix: &[u8]) -> bool {
+    value
+        .as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
 fn is_safe_relative(value: &str) -> bool {

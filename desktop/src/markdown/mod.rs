@@ -9,6 +9,8 @@ mod inline;
 mod url;
 
 #[cfg(test)]
+mod parser_tests;
+#[cfg(test)]
 mod tests;
 
 use serde::Deserialize;

@@ -8,12 +8,23 @@ use std::collections::HashMap;
 use super::InlineNode;
 use super::url::sanitize_url;
 
+/// Strategy for matching `(` to `)` without building an eager map over unrelated parentheses.
+enum ParenMatcher {
+    /// Scan forward on demand with zero allocations while parentheses stay balanced.
+    Scan,
+    /// An unclosed `(` had no `)` anywhere after it, so no later `(` can close either.
+    Exhausted,
+    /// An unclosed `(` had `)` bytes after it; exact match table for that remaining suffix.
+    SuffixMap(HashMap<usize, usize>),
+}
+
 /// Monotonic failure/position cursors so unclosed delimiters never cause `O(n^2)` rescans.
 struct Cursors {
     next_rbracket: Option<usize>,
     rbracket_exhausted: bool,
-    paren_matches: Option<HashMap<usize, usize>>,
+    paren_matcher: ParenMatcher,
     single_star_eof: bool,
+    double_star_eof: bool,
 }
 
 impl Cursors {
@@ -21,29 +32,29 @@ impl Cursors {
         Self {
             next_rbracket: None,
             rbracket_exhausted: false,
-            paren_matches: None,
+            paren_matcher: ParenMatcher::Scan,
             single_star_eof: false,
+            double_star_eof: false,
         }
     }
 
     fn matching_paren(&mut self, input: &str, open_paren: usize) -> Option<usize> {
-        let matches = self.paren_matches.get_or_insert_with(|| {
-            let mut stack = Vec::new();
-            let mut map = HashMap::new();
-            for (idx, byte) in input.bytes().enumerate() {
-                match byte {
-                    b'(' => stack.push(idx),
-                    b')' => {
-                        if let Some(open) = stack.pop() {
-                            map.insert(open, idx);
-                        }
-                    }
-                    _ => {}
+        match &self.paren_matcher {
+            ParenMatcher::Exhausted => None,
+            ParenMatcher::SuffixMap(matches) => matches.get(&open_paren).copied(),
+            ParenMatcher::Scan => {
+                let (matched, saw_close) = scan_matching_paren(input.as_bytes(), open_paren);
+                if matched.is_some() {
+                    return matched;
                 }
+                self.paren_matcher = if saw_close {
+                    ParenMatcher::SuffixMap(build_paren_map(input.as_bytes(), open_paren))
+                } else {
+                    ParenMatcher::Exhausted
+                };
+                None
             }
-            map
-        });
-        matches.get(&open_paren).copied()
+        }
     }
 
     fn find_rbracket(&mut self, input: &str, from: usize) -> Option<usize> {
@@ -69,24 +80,66 @@ impl Cursors {
     }
 }
 
+fn scan_matching_paren(bytes: &[u8], open_paren: usize) -> (Option<usize>, bool) {
+    let mut depth = 0usize;
+    let mut saw_close = false;
+    for (offset, &byte) in bytes[open_paren..].iter().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                saw_close = true;
+                depth -= 1;
+                if depth == 0 {
+                    return (Some(open_paren + offset), true);
+                }
+            }
+            _ => {}
+        }
+    }
+    (None, saw_close)
+}
+
+fn build_paren_map(bytes: &[u8], from: usize) -> HashMap<usize, usize> {
+    let mut stack = Vec::new();
+    let mut map = HashMap::new();
+    for (offset, &byte) in bytes[from..].iter().enumerate() {
+        match byte {
+            b'(' => stack.push(from + offset),
+            b')' => {
+                let open = stack.pop().expect("unclosed opener keeps stack non-empty");
+                map.insert(open, from + offset);
+            }
+            _ => {}
+        }
+    }
+    map
+}
+
 /// Parses inline Markdown constructs whilst keeping raw HTML as literal text.
 pub(super) fn parse_inline(input: &str) -> Vec<InlineNode> {
+    let bytes = input.as_bytes();
     let mut nodes = Vec::new();
     let mut cursors = Cursors::new();
     let mut pos = 0;
 
-    while pos < input.len() {
-        let rest = &input[pos..];
-        if let Some((node, consumed)) = try_parse_special(input, pos, rest, &mut cursors) {
+    while pos < bytes.len() {
+        let plain_len = bytes[pos..]
+            .iter()
+            .position(|&byte| matches!(byte, b'`' | b'*' | b'['))
+            .unwrap_or(bytes.len() - pos);
+        if plain_len > 0 {
+            push_text_str(&mut nodes, &input[pos..pos + plain_len]);
+            pos += plain_len;
+            if pos >= bytes.len() {
+                break;
+            }
+        }
+        if let Some((node, consumed)) = try_parse_special(input, pos, &mut cursors) {
             push_node(&mut nodes, node);
             pos += consumed;
         } else {
-            let ch = rest
-                .chars()
-                .next()
-                .expect("pos is strictly below input.len()");
-            push_text_char(&mut nodes, ch);
-            pos += ch.len_utf8();
+            push_text_str(&mut nodes, &input[pos..pos + 1]);
+            pos += 1;
         }
     }
     nodes
@@ -95,24 +148,22 @@ pub(super) fn parse_inline(input: &str) -> Vec<InlineNode> {
 fn try_parse_special(
     input: &str,
     pos: usize,
-    rest: &str,
     cursors: &mut Cursors,
 ) -> Option<(InlineNode, usize)> {
-    if rest.starts_with('`') {
-        return parse_code_span(rest);
-    }
-    if rest.starts_with("**") {
-        return parse_delimited(rest, "**", None, |children| InlineNode::Strong { children });
-    }
-    if rest.starts_with('*') {
-        return parse_delimited(rest, "*", Some(&mut cursors.single_star_eof), |children| {
+    let rest = &input[pos..];
+    // Caller stops only on ASCII trigger bytes: '`', '*', or '['.
+    match rest.as_bytes()[0] {
+        b'`' => parse_code_span(rest),
+        b'*' if rest.as_bytes().get(1) == Some(&b'*') => {
+            parse_delimited(rest, "**", &mut cursors.double_star_eof, |children| {
+                InlineNode::Strong { children }
+            })
+        }
+        b'*' => parse_delimited(rest, "*", &mut cursors.single_star_eof, |children| {
             InlineNode::Emphasis { children }
-        });
+        }),
+        _ => parse_link(input, pos, cursors),
     }
-    if rest.starts_with('[') {
-        return parse_link(input, pos, cursors);
-    }
-    None
 }
 
 fn parse_code_span(rest: &str) -> Option<(InlineNode, usize)> {
@@ -130,13 +181,13 @@ fn parse_code_span(rest: &str) -> Option<(InlineNode, usize)> {
 fn parse_delimited<F>(
     rest: &str,
     marker: &str,
-    eof_flag: Option<&mut bool>,
+    eof_flag: &mut bool,
     build: F,
 ) -> Option<(InlineNode, usize)>
 where
     F: FnOnce(Vec<InlineNode>) -> InlineNode,
 {
-    if eof_flag.as_deref().copied().unwrap_or(false) {
+    if *eof_flag {
         return None;
     }
     let mlen = marker.len();
@@ -148,18 +199,19 @@ where
 
 /// Finds the end of the emphasis that starts at `body`. As in `CommonMark`, a marker cannot open
 /// before white space or close after it, so multiplication signs and wildcards stay as text.
-fn find_closing_marker(body: &str, marker: &str, eof_flag: Option<&mut bool>) -> Option<usize> {
+fn find_closing_marker(body: &str, marker: &str, eof_flag: &mut bool) -> Option<usize> {
     if body.starts_with(marker) || body.starts_with(char::is_whitespace) {
         return None;
     }
-    let mut stars = body.match_indices('*');
-    while let Some((at, _)) = stars.next() {
-        let pair = body[at..].starts_with("**");
-        if pair {
-            stars.next();
-        }
+    let want_pair = marker.len() == 2;
+    let bytes = body.as_bytes();
+    let mut offset = 0;
+    while let Some(rel) = body[offset..].find('*') {
+        let at = offset + rel;
+        let pair = bytes.get(at + 1) == Some(&b'*');
+        offset = at + if pair { 2 } else { 1 };
         // Bold text inside italic text has its own markers, and the reverse.
-        if pair != (marker == "**") {
+        if pair != want_pair {
             continue;
         }
         if !body[..at].ends_with(char::is_whitespace) {
@@ -170,9 +222,7 @@ fn find_closing_marker(body: &str, marker: &str, eof_flag: Option<&mut bool>) ->
             return None;
         }
     }
-    if let Some(flag) = eof_flag {
-        *flag = true;
-    }
+    *eof_flag = true;
     None
 }
 
@@ -201,20 +251,11 @@ fn parse_link(input: &str, pos: usize, cursors: &mut Cursors) -> Option<(InlineN
 }
 
 fn push_node(nodes: &mut Vec<InlineNode>, node: InlineNode) {
-    if let InlineNode::Text { text } = node {
-        push_text_str(nodes, &text);
-    } else {
-        nodes.push(node);
-    }
-}
-
-fn push_text_char(nodes: &mut Vec<InlineNode>, ch: char) {
-    if let Some(InlineNode::Text { text }) = nodes.last_mut() {
-        text.push(ch);
-    } else {
-        nodes.push(InlineNode::Text {
-            text: ch.to_string(),
-        });
+    match (nodes.last_mut(), node) {
+        (Some(InlineNode::Text { text: existing }), InlineNode::Text { text }) => {
+            existing.push_str(&text);
+        }
+        (_, other) => nodes.push(other),
     }
 }
 

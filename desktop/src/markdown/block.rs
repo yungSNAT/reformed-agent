@@ -3,13 +3,20 @@
 
 //! Block-level Markdown parser: headings, fenced code, lists, quotes, GFM tables and paragraphs.
 
+use std::borrow::Cow;
+
 use super::InlineNode;
 use super::MarkdownBlock;
 use super::inline::parse_inline;
 
 /// Splits normalised Markdown lines into structured blocks.
 pub(super) fn parse_blocks(input: &str) -> Vec<MarkdownBlock> {
-    let normalised = input.replace("\r\n", "\n");
+    // `str::lines` handles `\n` and `\r\n` zero-copy; only `\r\r\n` needs eager `\r\n` folding.
+    let normalised: Cow<'_, str> = if input.contains('\r') && input.contains("\r\r\n") {
+        Cow::Owned(input.replace("\r\n", "\n"))
+    } else {
+        Cow::Borrowed(input)
+    };
     let lines: Vec<&str> = normalised.lines().collect();
     let mut blocks = Vec::new();
     let mut idx = 0;
@@ -53,40 +60,37 @@ fn try_parse_code_fence(lines: &[&str], idx: usize) -> Option<(MarkdownBlock, us
     let trimmed = lines[idx].trim_start();
     let info = trimmed.strip_prefix("```")?;
     let language = sanitize_language(info.trim());
-    let mut code_lines = Vec::new();
-    let mut cursor = idx + 1;
+    let start = idx + 1;
+    let mut cursor = start;
 
-    while cursor < lines.len() {
-        if lines[cursor].trim_start().starts_with("```") {
-            cursor += 1;
-            break;
-        }
-        code_lines.push(lines[cursor]);
+    while cursor < lines.len() && !lines[cursor].trim_start().starts_with("```") {
         cursor += 1;
     }
-    let block = MarkdownBlock::CodeBlock {
-        language,
-        code: code_lines.join("\n"),
-    };
-    Some((block, cursor))
+    let code = lines[start..cursor].join("\n");
+    let next_idx = (cursor + 1).min(lines.len());
+    Some((MarkdownBlock::CodeBlock { language, code }, next_idx))
 }
 
 fn sanitize_language(raw: &str) -> Option<String> {
-    let token: String = raw
-        .chars()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
-        .collect();
-    if token.is_empty() { None } else { Some(token) }
+    let len = raw
+        .bytes()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        .count();
+    (len > 0).then(|| raw[..len].to_owned())
 }
 
-fn try_parse_heading(line: &str) -> Option<MarkdownBlock> {
-    let trimmed = line.trim_start();
+fn split_heading(trimmed: &str) -> Option<(u8, &str)> {
     let hashes = trimmed.bytes().take_while(|byte| *byte == b'#').count();
     if !(1..=6).contains(&hashes) {
         return None;
     }
     let rest = trimmed[hashes..].strip_prefix(' ')?;
     let level = u8::try_from(hashes).expect("heading depth is in 1..=6");
+    Some((level, rest))
+}
+
+fn try_parse_heading(line: &str) -> Option<MarkdownBlock> {
+    let (level, rest) = split_heading(line.trim_start())?;
     Some(MarkdownBlock::Heading {
         level,
         children: parse_inline(rest.trim()),
@@ -94,28 +98,41 @@ fn try_parse_heading(line: &str) -> Option<MarkdownBlock> {
 }
 
 fn is_thematic_break(line: &str) -> bool {
-    let compact: String = line.chars().filter(|ch| !ch.is_whitespace()).collect();
-    if compact.len() < 3 {
-        return false;
+    let mut marker = None;
+    let mut count = 0usize;
+    for ch in line.chars().filter(|ch| !ch.is_whitespace()) {
+        if !matches!(ch, '-' | '*' | '_') || *marker.get_or_insert(ch) != ch {
+            return false;
+        }
+        count += 1;
     }
-    let first = compact.as_bytes()[0];
-    matches!(first, b'-' | b'*' | b'_') && compact.bytes().all(|byte| byte == first)
+    count >= 3
 }
 
 fn try_parse_blockquote(lines: &[&str], idx: usize) -> Option<(MarkdownBlock, usize)> {
-    let mut parts = Vec::new();
-    let mut cursor = idx;
-    while cursor < lines.len() {
-        let Some(rest) = strip_blockquote_prefix(lines[cursor]) else {
-            break;
-        };
-        parts.push(rest.trim());
+    let first = strip_blockquote_prefix(lines[idx])?;
+    let mut cursor = idx + 1;
+    if lines
+        .get(cursor)
+        .and_then(|line| strip_blockquote_prefix(line))
+        .is_none()
+    {
+        return Some((
+            MarkdownBlock::Blockquote {
+                children: parse_inline(first.trim()),
+            },
+            cursor,
+        ));
+    }
+    let mut joined = String::from(first.trim());
+    while let Some(rest) = lines
+        .get(cursor)
+        .and_then(|line| strip_blockquote_prefix(line))
+    {
+        joined.push(' ');
+        joined.push_str(rest.trim());
         cursor += 1;
     }
-    if parts.is_empty() {
-        return None;
-    }
-    let joined = parts.join(" ");
     Some((
         MarkdownBlock::Blockquote {
             children: parse_inline(&joined),
@@ -138,45 +155,37 @@ fn try_parse_table(lines: &[&str], idx: usize) -> Option<(MarkdownBlock, usize)>
     if !header_line.contains('|') || !is_table_separator(sep_line) {
         return None;
     }
-    let headers = parse_table_row(header_line);
+    let headers = parse_table_row(header_line, 0);
+    let width = headers.len();
     let mut rows = Vec::new();
     let mut cursor = idx + 2;
-    while cursor < lines.len() && is_table_body_row(lines[cursor]) {
-        rows.push(parse_table_row(lines[cursor]));
+    while cursor < lines.len() && lines[cursor].contains('|') {
+        rows.push(parse_table_row(lines[cursor], width));
         cursor += 1;
     }
     Some((MarkdownBlock::Table { headers, rows }, cursor))
 }
 
 fn is_table_separator(line: &str) -> bool {
-    if !line.contains('|') {
-        return false;
-    }
-    let cells = split_table_cells(line);
-    !cells.is_empty() && cells.iter().all(|cell| is_separator_cell(cell))
+    line.contains('|') && table_cells(line).all(is_separator_cell)
 }
 
 fn is_separator_cell(cell: &str) -> bool {
-    let stripped = cell.trim().trim_start_matches(':').trim_end_matches(':');
+    let stripped = cell.trim_start_matches(':').trim_end_matches(':');
     stripped.len() >= 3 && stripped.bytes().all(|byte| byte == b'-')
 }
 
-fn is_table_body_row(line: &str) -> bool {
-    !line.trim().is_empty() && line.contains('|')
-}
-
-fn split_table_cells(line: &str) -> Vec<&str> {
+fn table_cells(line: &str) -> impl Iterator<Item = &str> {
     let trimmed = line.trim();
     let inner = trimmed.strip_prefix('|').unwrap_or(trimmed);
     let inner = inner.strip_suffix('|').unwrap_or(inner);
-    inner.split('|').map(str::trim).collect()
+    inner.split('|').map(str::trim)
 }
 
-fn parse_table_row(line: &str) -> Vec<Vec<InlineNode>> {
-    split_table_cells(line)
-        .into_iter()
-        .map(parse_inline)
-        .collect()
+fn parse_table_row(line: &str, expected_cols: usize) -> Vec<Vec<InlineNode>> {
+    let mut cells = Vec::with_capacity(expected_cols);
+    cells.extend(table_cells(line).map(parse_inline));
+    cells
 }
 
 fn try_parse_list(lines: &[&str], idx: usize) -> Option<(MarkdownBlock, usize)> {
@@ -197,6 +206,7 @@ fn collect_list(
     stripper: fn(&str) -> Option<&str>,
 ) -> (MarkdownBlock, usize) {
     let indent = |line: &str| line.find(|ch: char| !ch.is_whitespace());
+    let first_indent = indent(lines[idx]);
     let mut items = Vec::new();
     let mut cursor = idx;
     while cursor < lines.len() {
@@ -206,7 +216,7 @@ fn collect_list(
         items.push(parse_inline(item_text.trim()));
         cursor += 1;
         // Steps inside a step have numbers of their own.
-        let same_level = |next: &&str| indent(next) == indent(lines[idx]);
+        let same_level = |next: &&str| indent(next) == first_indent;
         if ordered && !lines.get(cursor).is_some_and(same_level) {
             break;
         }
@@ -233,33 +243,52 @@ fn strip_ordered_marker(line: &str) -> Option<(i32, &str)> {
         .bytes()
         .take_while(|byte| byte.is_ascii_digit())
         .count();
+    if digits == 0 {
+        return None;
+    }
     let (number, rest) = trimmed.split_at(digits);
     Some((number.parse().ok()?, rest.strip_prefix(". ")?))
 }
 
 fn parse_paragraph(lines: &[&str], idx: usize) -> (MarkdownBlock, usize) {
-    let mut parts = vec![lines[idx].trim()];
     let mut cursor = idx + 1;
     while cursor < lines.len() && !is_block_boundary(lines, cursor) {
-        parts.push(lines[cursor].trim());
         cursor += 1;
     }
-    let joined = parts.join(" ");
-    (
-        MarkdownBlock::Paragraph {
-            children: parse_inline(&joined),
-        },
-        cursor,
-    )
+    let children = if cursor == idx + 1 {
+        parse_inline(lines[idx].trim())
+    } else {
+        let joined = join_trimmed_lines(&lines[idx..cursor]);
+        parse_inline(&joined)
+    };
+    (MarkdownBlock::Paragraph { children }, cursor)
+}
+
+fn join_trimmed_lines(lines: &[&str]) -> String {
+    let capacity =
+        lines.iter().map(|line| line.trim().len()).sum::<usize>() + lines.len().saturating_sub(1);
+    let mut joined = String::with_capacity(capacity);
+    for (offset, line) in lines.iter().enumerate() {
+        if offset > 0 {
+            joined.push(' ');
+        }
+        joined.push_str(line.trim());
+    }
+    joined
 }
 
 fn is_block_boundary(lines: &[&str], idx: usize) -> bool {
-    let line = lines[idx];
-    line.trim().is_empty()
-        || line.trim_start().starts_with("```")
-        || try_parse_heading(line).is_some()
-        || is_thematic_break(line)
-        || strip_blockquote_prefix(line).is_some()
-        || strip_unordered_marker(line).is_some()
-        || strip_ordered_marker(line).is_some()
+    let trimmed = lines[idx].trim_start();
+    let Some(&first) = trimmed.as_bytes().first() else {
+        return true;
+    };
+    match first {
+        b'`' => trimmed.starts_with("```"),
+        b'#' => split_heading(trimmed).is_some(),
+        b'-' | b'*' => strip_unordered_marker(trimmed).is_some() || is_thematic_break(trimmed),
+        b'_' => is_thematic_break(trimmed),
+        b'>' => true,
+        b'0'..=b'9' => strip_ordered_marker(trimmed).is_some(),
+        _ => false,
+    }
 }
