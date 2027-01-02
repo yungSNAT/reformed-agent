@@ -25,7 +25,7 @@ pub(super) fn with_line_endings_of(content: &str, text: &str) -> String {
 /// endings and a marked file its mark, which Windows PowerShell 5.1 needs.
 pub(crate) fn kept_format(existing: &str, content: &str) -> String {
     const MARK: char = '\u{feff}';
-    let text = if existing.contains("\r\n") {
+    let text = if with_line_endings_of(existing, "\n") == "\r\n" {
         with_line_endings_of(existing, content)
     } else {
         content.to_string()
@@ -195,8 +195,10 @@ mod tests {
                 ("\u{feff}one\r\ntwo\r\n", "one\n2\n", "\u{feff}one\r\n2\r\n"),
                 ("\u{feff}one\n", "\u{feff}1\n", "\u{feff}1\n"),
                 ("one\r\ntwo\r\n", "one\r\n2\n", "one\r\n2\r\n"),
-                // Endings are only added: a model may turn an LF file into CRLF.
+                // Endings are only added: a model may turn an LF file into CRLF,
+                // and a CRLF line in a mostly LF file stays as it was sent.
                 ("one\ntwo\n", "one\r\n2\r\n", "one\r\n2\r\n"),
+                ("one\r\n2\n3\n", "one\r\n2\n4\n", "one\r\n2\n4\n"),
                 ("one\ntwo\n", "one\n2\n", "one\n2\n"),
             ] {
                 let _ = std::fs::remove_file(&path);
