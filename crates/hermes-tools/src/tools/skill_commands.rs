@@ -638,6 +638,23 @@ mod tests {
     }
 
     #[test]
+    fn the_first_folder_wins_when_two_hold_the_same_skill() {
+        let dir = tempdir().unwrap();
+        // The older home sorts before the current one.
+        let (current, older) = (dir.path().join("b"), dir.path().join("a"));
+        for (root, body) in [(&current, "current copy"), (&older, "older copy")] {
+            write_skill(root, "plan", "name: plan\ndescription: fixture", body);
+        }
+        let config = SkillCommandResolverConfig {
+            roots: vec![current, older],
+            ..SkillCommandResolverConfig::default()
+        };
+        let found = resolve_installed_skill_slash_command("plan", "", &config);
+        let message = found.unwrap().unwrap().message;
+        assert!(message.contains("current copy"), "{message}");
+    }
+
+    #[test]
     fn test_register_skill_commands() {
         let skills = vec![make_skill_with_commands(), make_skill_no_commands()];
         let registry = register_skill_commands(&skills);
