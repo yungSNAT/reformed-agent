@@ -253,7 +253,7 @@ static HTTP_REQUEST_TARGET_QUERY_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static FORM_BODY_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"^[A-Za-z_][A-Za-z0-9_.%\[\]-]*=[^&\s]*(?:&[A-Za-z_][A-Za-z0-9_.%\[\]-]*=[^&\s]*)+$"#,
+        r#"^(?:[A-Za-z_]|%[0-9A-Fa-f]{2})[A-Za-z0-9_.%\[\]-]*=[^&\s]*(?:&(?:[A-Za-z_]|%[0-9A-Fa-f]{2})[A-Za-z0-9_.%\[\]-]*=[^&\s]*)+$"#,
     )
     .unwrap()
 });

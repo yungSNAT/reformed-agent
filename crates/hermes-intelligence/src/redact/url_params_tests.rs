@@ -64,13 +64,42 @@ fn redacts_html_entity_and_semicolon_separated_params() {
             "GET /oauth/cb?a=1&amp;access_token[]=secret-j HTTP/1.1",
             "GET /oauth/cb?a=1&amp;access_token[]=*** HTTP/1.1",
         ),
+    ];
+
+    for (input, expected) in cases {
+        assert!(holds_credential(input), "expected credential in {input}");
+        let redacted = redact_sensitive_text(input);
+        assert_eq!(redacted, expected);
+        assert_eq!(redact_sensitive_text(&redacted), expected);
+    }
+}
+
+#[test]
+fn redacts_semicolon_secret_suffixes_without_leaking() {
+    let cases = [
         (
-            "access_token[]=secret-k&username=alex",
-            "access_token[]=***&username=alex",
+            "https://example.test/cb?access_token=alpha;bravo",
+            "https://example.test/cb?access_token=***",
         ),
         (
-            "access_token%5B%5D=secret-l&username=alex",
-            "access_token%5B%5D=***&username=alex",
+            "https://example.test/cb?access_token=alpha;bravo&state=ok",
+            "https://example.test/cb?access_token=***&state=ok",
+        ),
+        (
+            "https://example.test/cb?access_token=alpha;=bravo&state=ok",
+            "https://example.test/cb?access_token=***&state=ok",
+        ),
+        (
+            "https://example.test/cb?access_token=alpha;bravo;state=ok",
+            "https://example.test/cb?access_token=***;state=ok",
+        ),
+        (
+            "https://example.test/cb?access_token=alpha;base64==",
+            "https://example.test/cb?access_token=***",
+        ),
+        (
+            "https://example.test/cb?access_token=alpha;tok/2=x",
+            "https://example.test/cb?access_token=***",
         ),
     ];
 
@@ -79,6 +108,37 @@ fn redacts_html_entity_and_semicolon_separated_params() {
         let redacted = redact_sensitive_text(input);
         assert_eq!(redacted, expected);
         assert_eq!(redact_sensitive_text(&redacted), expected);
+        assert!(!holds_credential(&redacted));
+    }
+}
+
+#[test]
+fn redacts_bracketed_and_percent_encoded_form_bodies() {
+    let cases = [
+        (
+            "access_token[]=secret-k&username=alex",
+            "access_token[]=***&username=alex",
+        ),
+        (
+            "access_token%5B%5D=secret-l&username=alex",
+            "access_token%5B%5D=***&username=alex",
+        ),
+        (
+            "%61ccess_token=opaque-cobalt&username=alex",
+            "%61ccess_token=***&username=alex",
+        ),
+        (
+            "username=alex&%61ccess_token=opaque-cobalt",
+            "username=alex&%61ccess_token=***",
+        ),
+    ];
+
+    for (input, expected) in cases {
+        assert!(holds_credential(input), "expected credential in {input}");
+        let redacted = redact_sensitive_text(input);
+        assert_eq!(redacted, expected);
+        assert_eq!(redact_sensitive_text(&redacted), expected);
+        assert!(!holds_credential(&redacted));
     }
 }
 
@@ -96,6 +156,14 @@ fn redacts_url_fragments_whilst_preserving_benign_hashes() {
         (
             "https://example.test/#/oauth/cb?access_token=secret-p&state=ok",
             "https://example.test/#/oauth/cb?access_token=***&state=ok",
+        ),
+        (
+            "https://example.test/#client_secret=opaque-cobalt?mode=ok",
+            "https://example.test/#client_secret=***",
+        ),
+        (
+            "https://example.test/#foo=1&client_secret=opaque-cobalt?mode=ok&state=1",
+            "https://example.test/#foo=1&client_secret=***&state=1",
         ),
     ];
     for (input, expected) in secret_cases {

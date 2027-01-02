@@ -40,10 +40,28 @@ pub(super) fn is_sensitive_key(key: &str, set: &[&str]) -> bool {
         .any(|part| set.iter().any(|entry| entry.eq_ignore_ascii_case(part)))
 }
 
+fn is_param_key_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'%' | b'[' | b']')
+}
+
+fn next_segment_has_eq(after_semi: &[u8]) -> bool {
+    for (idx, &b) in after_semi.iter().enumerate() {
+        if b == b'=' {
+            return idx > 0 && after_semi.get(idx + 1) != Some(&b'=');
+        }
+        if !is_param_key_byte(b) {
+            return false;
+        }
+    }
+    false
+}
+
 fn separator_len(rest: &[u8]) -> usize {
     if rest.len() >= 5 && rest[..5].eq_ignore_ascii_case(b"&amp;") {
         5
-    } else if matches!(rest.first(), Some(b'&' | b';')) {
+    } else if matches!(rest.first(), Some(b'&'))
+        || (matches!(rest.first(), Some(b';')) && next_segment_has_eq(&rest[1..]))
+    {
         1
     } else {
         0
@@ -83,7 +101,12 @@ pub(super) fn redact_query_string(query: &str, sensitive_keys: &[&str]) -> Strin
 
 pub(super) fn redact_fragment(fragment: &str, sensitive_keys: &[&str]) -> String {
     if let Some((prefix, query)) = fragment.split_once('?') {
-        format!("{prefix}?{}", redact_query_string(query, sensitive_keys))
+        let redacted_prefix = redact_query_string(prefix, sensitive_keys);
+        if redacted_prefix != prefix {
+            redact_query_string(fragment, sensitive_keys)
+        } else {
+            format!("{prefix}?{}", redact_query_string(query, sensitive_keys))
+        }
     } else {
         redact_query_string(fragment, sensitive_keys)
     }
