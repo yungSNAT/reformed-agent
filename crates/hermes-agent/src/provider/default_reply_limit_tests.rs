@@ -7,7 +7,7 @@ use super::redirect_test_helpers::{openai_ok_body, openai_sse_body, poll_stream_
 use super::*;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
-const TOO_LARGE: &str = "the limit is too large";
+const TOO_LARGE: &str = "max_tokens is too large";
 
 /// Answers only requests that leave the limit to the server; `refusal` answers the others.
 async fn strict_server(refusal: u16, reason: &'static str) -> MockServer {
@@ -95,21 +95,26 @@ async fn other_failures_keep_the_default_limit() {
     assert!(complete(&provider, None, None).await.is_err());
     assert_eq!(limits(&server).await, [Some(65_536)]);
 
-    // A request that is refused for another reason says nothing about the limit.
-    let server = MockServer::start().await;
-    Mock::given(wiremock::matchers::any())
-        .respond_with(ResponseTemplate::new(400).set_body_string("no such model"))
-        .mount(&server)
-        .await;
-    let provider = vllm(&server);
-    for _ in 0..2 {
+    // A request that is refused for another reason is not sent again, and its error is kept.
+    let server = strict_server(400, "no such model for fixture-key-0123456789").await;
+    let provider = GenericProvider::new(server.uri(), "fixture-key-0123456789", "fixture-model")
+        .with_provider_profile("vllm");
+    let bounded = provider.clone().with_completion_response_limit(4_096);
+    for (provider, expected) in [
+        (provider, "API error 400 Bad Request: no such model for ***"),
+        (bounded, "API error 400 Bad Request"),
+    ] {
         let error = complete(&provider, None, None).await.unwrap_err();
-        assert!(error.to_string().contains("no such model"));
+        assert!(error.to_string().ends_with(expected), "{error}");
     }
-    assert_eq!(
-        limits(&server).await,
-        [Some(65_536), None, Some(65_536), None]
-    );
+    assert_eq!(limits(&server).await, [Some(65_536), Some(65_536)]);
+}
+
+#[tokio::test]
+async fn a_refusal_that_names_the_context_drops_the_limit() {
+    let server = strict_server(400, "Context size exceeded").await;
+    complete(&vllm(&server), None, None).await.unwrap();
+    assert_eq!(limits(&server).await, [Some(65_536), None]);
 }
 
 #[tokio::test]

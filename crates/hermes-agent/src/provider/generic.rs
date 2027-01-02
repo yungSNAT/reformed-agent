@@ -634,8 +634,9 @@ impl GenericProvider {
         ));
     }
 
-    /// Sends a chat request. If a custom or local server refuses one that carries the default
-    /// `max_tokens`, sends it again without: a window no larger than that limit can never fit it.
+    /// Sends a chat request. If a custom or local server finds one that carries the default
+    /// `max_tokens` too long, sends it again without: a window no larger than that limit can
+    /// never fit it.
     async fn send_chat_request(
         &self,
         url: &str,
@@ -657,8 +658,17 @@ impl GenericProvider {
             if !matches!(resp.status().as_u16(), 400 | 422) {
                 return Ok(resp);
             }
-            // A larger window takes the limit again once the conversation is shorter.
+            let status = resp.status();
             let refusal = read_bounded_error_body(resp, MAX_ERROR_BODY_BYTES).await;
+            if !blames_length(&refusal) {
+                // A caller that bounds the reply does not want the server's text either.
+                let detail = match self.completion_response_limit {
+                    Some(_) => String::new(),
+                    None => format!(": {}", mask_with(&refusal, api_key)),
+                };
+                return Err(AgentError::LlmApi(format!("API error {status}{detail}")));
+            }
+            // A larger window takes the limit again once the conversation is shorter.
             never_fits =
                 parse_context_limit_from_error(&refusal).is_none_or(|window| window <= limit);
         }
@@ -956,6 +966,15 @@ fn infer_moonshot_schema_type(obj: &serde_json::Map<String, Value>) -> &'static 
         }
     }
     "string"
+}
+
+/// Whether a refusal is about how long the request or its reply may be. Servers word it in many
+/// ways, but name the tokens or the context.
+fn blames_length(refusal: &str) -> bool {
+    let refusal = refusal.to_ascii_lowercase();
+    ["token", "context"]
+        .iter()
+        .any(|word| refusal.contains(word))
 }
 
 async fn bounded_completion_response(
