@@ -50,7 +50,7 @@ impl Gateway {
     ) -> bool {
         let denial = if policy.is_channel_ignored(&incoming.chat_id) {
             Some("Group message denied: channel is ignored by platform policy")
-        } else if !policy.is_channel_allowed(&incoming.chat_id) {
+        } else if !policy.is_channel_allowed(incoming) {
             Some("Group message denied: channel not in platform allowlist")
         } else if matches!(policy.group_mode, GroupAccessMode::Disabled) {
             Some("Group traffic denied by platform policy")

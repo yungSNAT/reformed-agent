@@ -76,9 +76,18 @@ impl PlatformAccessPolicy {
         })
     }
 
-    pub(super) fn is_channel_allowed(&self, channel_id: &str) -> bool {
+    /// Whether the message's chat is listed. Listing a Telegram chat covers its topics too, whose
+    /// messages name the chat as `<chat>:<topic>`.
+    pub(super) fn is_channel_allowed(&self, incoming: &IncomingMessage) -> bool {
+        let topic = incoming.thread_id.as_deref();
+        let topic = topic.filter(|_| incoming.platform.eq_ignore_ascii_case("telegram"));
+        let topic_chat = topic
+            .and_then(|topic| incoming.chat_id.strip_suffix(topic))
+            .and_then(|chat| chat.strip_suffix(':'));
         self.allowed_channels.is_empty()
-            || Self::channel_matches_any(channel_id, &self.allowed_channels)
+            || Self::channel_matches_any(&incoming.chat_id, &self.allowed_channels)
+            || topic_chat
+                .is_some_and(|chat| Self::channel_matches_any(chat, &self.allowed_channels))
     }
 
     pub(super) fn is_channel_ignored(&self, channel_id: &str) -> bool {
