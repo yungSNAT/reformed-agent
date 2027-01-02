@@ -366,6 +366,33 @@ impl AgentLoop {
         ))
     }
 
+    /// Persist one completed request's token and prompt-cache usage for the session.
+    fn record_request_usage(&self, provider: &str, model: &str, usage: Option<&UsageStats>) {
+        let Some(usage) = usage else {
+            return;
+        };
+        let Some(session_id) = self
+            .config
+            .session_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+        else {
+            return;
+        };
+        let root = self.session_budget_root.clone().unwrap_or_else(|| {
+            crate::context::resolve_hermes_home(self.config.hermes_home.as_deref())
+        });
+        let (_, model_name) = Self::provider_and_model(Some(provider), model);
+        if let Err(error) = crate::SessionPersistence::new(&root).record_request_usage(
+            session_id,
+            provider,
+            model_name,
+            usage,
+        ) {
+            tracing::warn!(%error, "failed to record request usage");
+        }
+    }
+
     fn restore_session_budget(
         &self,
     ) -> Result<Option<crate::session_persistence::BudgetLock>, AgentError> {
@@ -463,6 +490,7 @@ impl AgentLoop {
             cost = requested_cost;
             response.model = requested.to_string();
         }
+        self.record_request_usage(provider, &response.model, response.usage.as_ref());
         reservation.settle(cost.unwrap_or(0.0))?;
         Ok(response)
     }

@@ -154,6 +154,44 @@ pub fn build_lsp_context_note(
     Some(truncate(&out, cfg.max_chars))
 }
 
+const FILE_TOOL_NAMES: [&str; 4] = ["read_file", "write_file", "patch_file", "edit_file"];
+
+fn is_file_tool_name(name: &str) -> bool {
+    FILE_TOOL_NAMES.contains(&name)
+}
+
+/// Append the context note built from `tool_calls` and `results` to the last
+/// successful file-tool result, keeping diagnostics and hints in the
+/// append-only tool-result tail instead of a system message.
+pub fn append_lsp_context_note(
+    tool_calls: &[ToolCall],
+    results: &mut [ToolResult],
+    code_index: &mut CodeIndex,
+    cfg: &LspContextConfig,
+) -> bool {
+    let Some(note) = build_lsp_context_note(tool_calls, results, code_index, cfg) else {
+        return false;
+    };
+    let target = results
+        .iter()
+        .rposition(|result| {
+            !result.is_error
+                && tool_calls.iter().any(|call| {
+                    call.id == result.tool_call_id && is_file_tool_name(&call.function.name)
+                })
+        })
+        .or_else(|| results.iter().rposition(|result| !result.is_error));
+    let Some(index) = target else {
+        return false;
+    };
+    let result = &mut results[index];
+    if !result.content.is_empty() {
+        result.content.push_str("\n\n");
+    }
+    result.content.push_str(&note);
+    true
+}
+
 fn parse_path_arg(args: &Value) -> Option<PathBuf> {
     args.get("path").and_then(|v| v.as_str()).map(PathBuf::from)
 }
@@ -544,5 +582,45 @@ mod tests {
         let note = build_lsp_context_note(&calls, &results, &mut index, &opt_in).unwrap();
         assert!(note.contains("## LSP Context Injection"));
         assert!(note.contains("- Hover ["));
+    }
+
+    #[test]
+    fn context_note_is_appended_to_the_last_successful_tool_result() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("written.rs");
+        std::fs::write(&file, "fn written() {}\n").unwrap();
+        let mut index = CodeIndex::new(tmp.path(), CodeIndexConfig::default());
+        let call = ToolCall {
+            id: "w1".into(),
+            function: FunctionCall {
+                name: "write_file".into(),
+                arguments: json!({"path": file}).to_string(),
+            },
+            extra_content: None,
+        };
+        let mut results = vec![
+            ToolResult::ok("w1", "saved"),
+            ToolResult::err("bad", "failed"),
+            ToolResult::ok("tail", "tail output"),
+        ];
+        let cfg = LspContextConfig::default();
+        assert!(append_lsp_context_note(
+            &[call],
+            &mut results,
+            &mut index,
+            &cfg
+        ));
+        assert!(results[0]
+            .content
+            .starts_with("saved\n\n## LSP Context Injection"));
+        assert!(results[0].content.contains("rust syntax: ok"));
+        assert_eq!(results[1].content, "failed");
+        assert_eq!(results[2].content, "tail output");
+        assert!(!append_lsp_context_note(
+            &[],
+            &mut results,
+            &mut index,
+            &cfg
+        ));
     }
 }

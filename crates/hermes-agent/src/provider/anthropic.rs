@@ -791,19 +791,143 @@ impl AnthropicProvider {
         content_arr: &[Value],
         tool_calls: &[ToolCall],
     ) -> Option<Vec<Value>> {
-        let has_signed_thinking = !tool_calls.is_empty()
-            && content_arr.iter().any(|block| {
-                matches!(
-                    block.get("type").and_then(Value::as_str),
-                    Some("thinking" | "redacted_thinking")
-                ) && (block.get("signature").is_some() || block.get("data").is_some())
-            });
+        let has_signed_thinking =
+            !tool_calls.is_empty() && content_arr.iter().any(is_signed_thinking_block);
         has_signed_thinking.then(|| {
             let mut blocks = content_arr.to_vec();
             sync_anthropic_tool_use_blocks(&mut blocks, tool_calls);
             blocks
         })
     }
+}
+
+fn is_signed_thinking_block(block: &Value) -> bool {
+    matches!(
+        block.get("type").and_then(Value::as_str),
+        Some("thinking" | "redacted_thinking")
+    ) && (block.get("signature").is_some() || block.get("data").is_some())
+}
+
+/// `StreamDelta.extra` key carrying the ordered content blocks of one streamed
+/// Anthropic message so signed thinking can be replayed with its tool calls.
+pub(crate) const STREAM_ANTHROPIC_BLOCKS_KEY: &str = "anthropic_content_blocks";
+
+/// Ordered content blocks of one Anthropic streamed message, rebuilt from its
+/// `content_block_*` events.
+#[derive(Default)]
+struct AnthropicStreamBlocks {
+    blocks: Vec<Value>,
+    tool_inputs: HashMap<u32, String>,
+}
+
+impl AnthropicStreamBlocks {
+    fn start(&mut self, index: u32, block: &Value) {
+        if !block.is_object() {
+            return;
+        }
+        let idx = index as usize;
+        if self.blocks.len() <= idx {
+            self.blocks.resize(idx + 1, Value::Null);
+        }
+        self.blocks[idx] = block.clone();
+        if block.get("type").and_then(Value::as_str) == Some("tool_use") {
+            self.tool_inputs.entry(index).or_default();
+        }
+    }
+
+    fn delta(&mut self, index: u32, delta: &Value) {
+        let kind = delta.get("type").and_then(Value::as_str).unwrap_or("");
+        if kind == "input_json_delta" {
+            if let Some(partial) = delta.get("partial_json").and_then(Value::as_str) {
+                self.tool_inputs.entry(index).or_default().push_str(partial);
+            }
+            return;
+        }
+        let Some(block) = self.blocks.get_mut(index as usize) else {
+            return;
+        };
+        match kind {
+            "text_delta" => append_block_field(block, "text", delta.get("text")),
+            "thinking_delta" => append_block_field(block, "thinking", delta.get("thinking")),
+            "signature_delta" => {
+                if let Some(signature) = delta.get("signature").and_then(Value::as_str) {
+                    if let Some(obj) = block.as_object_mut() {
+                        obj.insert("signature".to_string(), Value::String(signature.to_string()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn stop(&mut self, index: u32) {
+        let Some(block) = self.blocks.get_mut(index as usize) else {
+            return;
+        };
+        if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+            return;
+        }
+        let raw = self.tool_inputs.remove(&index).unwrap_or_default();
+        if let Some(obj) = block.as_object_mut() {
+            obj.insert(
+                "input".to_string(),
+                serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({})),
+            );
+        }
+    }
+
+    fn has_signed_thinking(&self) -> bool {
+        self.blocks.iter().any(is_signed_thinking_block)
+    }
+
+    fn finish(&mut self) -> Vec<Value> {
+        let indices: Vec<u32> = self.tool_inputs.keys().copied().collect();
+        for index in indices {
+            self.stop(index);
+        }
+        self.blocks
+            .iter()
+            .filter(|block| block.is_object())
+            .cloned()
+            .collect()
+    }
+}
+
+fn append_block_field(block: &mut Value, field: &str, value: Option<&Value>) {
+    let Some(text) = value.and_then(Value::as_str) else {
+        return;
+    };
+    let Some(obj) = block.as_object_mut() else {
+        return;
+    };
+    let existing = obj.get(field).and_then(Value::as_str).unwrap_or("");
+    obj.insert(
+        field.to_string(),
+        Value::String(format!("{existing}{text}")),
+    );
+}
+
+fn stream_blocks_chunk(blocks: Vec<Value>) -> StreamChunk {
+    StreamChunk {
+        delta: Some(StreamDelta {
+            content: None,
+            tool_calls: None,
+            extra: Some(serde_json::json!({ STREAM_ANTHROPIC_BLOCKS_KEY: blocks })),
+        }),
+        finish_reason: None,
+        usage: None,
+    }
+}
+
+/// Keep signed thinking blocks from a streamed Anthropic reply on the stored
+/// assistant message so the next request can replay them with its tool calls.
+pub(crate) fn attach_stream_anthropic_blocks(message: &mut Message, mut blocks: Vec<Value>) {
+    let tool_calls = message.tool_calls.as_deref().unwrap_or_default();
+    if tool_calls.is_empty() || !blocks.iter().any(is_signed_thinking_block) {
+        return;
+    }
+    sync_anthropic_tool_use_blocks(&mut blocks, tool_calls);
+    message.anthropic_content_blocks = Some(blocks);
 }
 
 #[async_trait]
@@ -980,6 +1104,7 @@ impl LlmProvider for AnthropicProvider {
             let mut current_tool_index: u32 = 0;
             // The prompt's counts, which `message_start` carries.
             let mut start_usage = UsageStats::default();
+            let mut blocks = AnthropicStreamBlocks::default();
 
             while let Some(event_block) = events.next().await {
                 let event_block = match event_block {
@@ -1013,11 +1138,12 @@ impl LlmProvider for AnthropicProvider {
                 match event_type.as_str() {
                     "content_block_start" => {
                         let block = json.get("content_block").unwrap_or(&json);
+                        let idx = json.get("index").and_then(|i| i.as_u64()).unwrap_or(current_tool_index as u64) as u32;
+                        blocks.start(idx, block);
                         let block_type = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
                         if block_type == "tool_use" {
                             let id = block.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
                             let name = block.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
-                            let idx = json.get("index").and_then(|i| i.as_u64()).unwrap_or(current_tool_index as u64) as u32;
                             current_tool_index = idx;
                             yield Ok(StreamChunk {
                                 delta: Some(StreamDelta {
@@ -1039,6 +1165,8 @@ impl LlmProvider for AnthropicProvider {
                     }
                     "content_block_delta" => {
                         let delta = json.get("delta").unwrap_or(&json);
+                        let index = json.get("index").and_then(|i| i.as_u64()).unwrap_or(current_tool_index as u64) as u32;
+                        blocks.delta(index, delta);
                         let delta_type = delta.get("type").and_then(|t| t.as_str()).unwrap_or("");
                         match delta_type {
                             "text_delta" => {
@@ -1059,7 +1187,7 @@ impl LlmProvider for AnthropicProvider {
                                     delta: Some(StreamDelta {
                                         content: None,
                                         tool_calls: Some(vec![ToolCallDelta {
-                                            index: current_tool_index,
+                                            index,
                                             id: None,
                                             function: Some(FunctionCallDelta {
                                                 name: None,
@@ -1127,11 +1255,21 @@ impl LlmProvider for AnthropicProvider {
                             });
                         }
                     }
+                    "content_block_stop" => {
+                        let index = json.get("index").and_then(|i| i.as_u64()).unwrap_or(current_tool_index as u64) as u32;
+                        blocks.stop(index);
+                    }
                     "message_stop" => {
+                        if blocks.has_signed_thinking() {
+                            yield Ok(stream_blocks_chunk(blocks.finish()));
+                        }
                         return;
                     }
                     _ => {}
                 }
+            }
+            if blocks.has_signed_thinking() {
+                yield Ok(stream_blocks_chunk(blocks.finish()));
             }
         }
         .boxed()

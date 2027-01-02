@@ -669,7 +669,7 @@ impl AgentLoop {
 
     /// Sends `ctx` without tools for a closing summary. An interrupt drops the request.
     async fn request_summary(&self, ctx: &ContextManager) -> Result<Message, AgentError> {
-        let (_, model_name) = self.extract_provider_and_model(self.config.model.as_str());
+        let (provider_name, model_name) = self.extract_provider_and_model(self.config.model.as_str());
         let extra_body = self.extra_body_for_api_mode(&self.config.api_mode);
         let request = self.llm_provider.chat_completion(
             ctx.get_messages(),
@@ -682,6 +682,11 @@ impl AgentLoop {
         tokio::select! {
             biased;
             reply = request => reply.map(|response| {
+                self.record_request_usage(
+                    &provider_name,
+                    &response.model,
+                    response.usage.as_ref(),
+                );
                 // Its tool calls will not run, and the history can't keep a call without a result.
                 let mut summary = Self::without_tool_calls(response.message);
                 let text = summary.content.get_or_insert_default();

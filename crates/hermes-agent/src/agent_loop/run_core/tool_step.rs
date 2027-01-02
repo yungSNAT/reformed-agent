@@ -514,10 +514,10 @@ impl AgentLoop {
         state: &mut RunLoopState,
         assistant_idx: usize,
         tool_calls: &[ToolCall],
-        results: Vec<ToolResult>,
+        mut results: Vec<ToolResult>,
     ) -> bool {
         let stop_after = self.interrupt.take_interrupt_graceful().is_some();
-        let lsp_note = self.lsp_context_note(tool_calls, &results);
+        self.append_lsp_context_note(tool_calls, &mut results);
         let mut messages = Vec::with_capacity(results.len());
         for result in results {
             state.replay.record(
@@ -542,9 +542,6 @@ impl AgentLoop {
                 }
             });
             state.insert_tool_results(assistant_idx, messages);
-        }
-        if let Some(note) = lsp_note {
-            state.ctx.add_message(Message::system(note));
         }
         stop_after
     }

@@ -112,7 +112,7 @@ mod coverage_agent_loop_part3 {
         assert!(p_agent.memory_system_prompt().is_empty());
         assert!(p_agent.memory_pre_compress_note(&[]).is_none());
         assert!(p_agent.code_index_repo_map_block().is_none());
-        assert!(p_agent.lsp_context_note(&tcs, &[]).is_none());
+        p_agent.append_lsp_context_note(&tcs, &mut []);
         assert_eq!(
             p_agent.effective_provider_for_prompt("gpt-4o").as_deref(),
             Some("anthropic")

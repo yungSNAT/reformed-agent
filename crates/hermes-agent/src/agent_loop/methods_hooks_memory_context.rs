@@ -387,15 +387,22 @@ impl AgentLoop {
         }
     }
 
-    fn lsp_context_note(&self, tool_calls: &[ToolCall], results: &[ToolResult]) -> Option<String> {
+    fn append_lsp_context_note(&self, tool_calls: &[ToolCall], results: &mut [ToolResult]) {
         if !self.lsp_context.enabled {
-            return None;
+            return;
         }
-        let idx = self.code_index.as_ref()?;
-        let Ok(mut idx) = idx.lock() else {
-            return None;
+        let Some(idx) = self.code_index.as_ref() else {
+            return;
         };
-        build_lsp_context_note(tool_calls, results, &mut idx, &self.lsp_context)
+        let Ok(mut idx) = idx.lock() else {
+            return;
+        };
+        crate::lsp_context::append_lsp_context_note(
+            tool_calls,
+            results,
+            &mut idx,
+            &self.lsp_context,
+        );
     }
 
     fn should_inject_tool_enforcement(&self, model: &str) -> bool {
