@@ -15,8 +15,9 @@
 //! exposes `default_client()` which is a process-wide singleton.
 
 use hermes_core::sync::RwLockExt;
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -45,6 +46,11 @@ const DISK_FALLBACK_REMAINING: Duration = Duration::from_secs(300);
 /// HTTP timeout for the network fetch. Python uses `timeout=15`.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Negative-cache cooldown after a failed network fetch when no fresh cached
+/// registry is available, avoiding repeated 15 s timeout storms across
+/// sequential provider lookups. Always bypassed when `force_refresh == true`.
+const FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
+
 /// Substring/regex patterns that indicate non-agentic / noise models —
 /// TTS, embedding, dated previews, image-only, etc. Verbatim port of
 /// `_NOISE_PATTERNS` in `agent/models_dev.py`.
@@ -62,15 +68,34 @@ fn noise_re() -> &'static Regex {
 // Internal cache state
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Default)]
+fn empty_registry() -> Arc<Value> {
+    static EMPTY: OnceLock<Arc<Value>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::new(Value::Object(Map::new()))))
+}
+
+#[derive(Debug, Clone)]
 struct CacheState {
     /// The full registry: `{ provider_id -> { ..., "models": { model_id -> entry } } }`.
-    data: Value,
+    data: Arc<Value>,
     /// When the cache was last populated.
     last_refresh: Option<Instant>,
     /// When the cache "should expire" — overrideable so disk-fallback can
     /// look almost-stale.
     expires_at: Option<Instant>,
+    /// Deadline until which non-forced fetches short-circuit after a failed
+    /// network refresh.
+    failure_cooldown_until: Option<Instant>,
+}
+
+impl Default for CacheState {
+    fn default() -> Self {
+        Self {
+            data: empty_registry(),
+            last_refresh: None,
+            expires_at: None,
+            failure_cooldown_until: None,
+        }
+    }
 }
 
 impl CacheState {
@@ -82,7 +107,12 @@ impl CacheState {
     }
 
     fn is_populated(&self) -> bool {
-        self.data.is_object() && !self.data.as_object().map(|m| m.is_empty()).unwrap_or(true)
+        self.data.as_object().is_some_and(|m| !m.is_empty())
+    }
+
+    fn in_failure_cooldown(&self) -> bool {
+        self.failure_cooldown_until
+            .is_some_and(|until| Instant::now() < until)
     }
 }
 
@@ -110,6 +140,7 @@ pub struct ModelsDevClient {
     cache_path: PathBuf,
     http: reqwest::Client,
     state: RwLock<CacheState>,
+    failure_cooldown: Duration,
 }
 
 impl ModelsDevClient {
@@ -125,6 +156,7 @@ impl ModelsDevClient {
             cache_path: cache_path.into(),
             http,
             state: RwLock::new(CacheState::default()),
+            failure_cooldown: FAILURE_COOLDOWN,
         }
     }
 
@@ -140,153 +172,153 @@ impl ModelsDevClient {
     /// tests; the disk cache is **not** touched.
     #[doc(hidden)]
     pub fn seed_cache(&self, data: Value) {
+        let shared = if data.is_null() {
+            empty_registry()
+        } else {
+            Arc::new(data)
+        };
+        self.store_cache(shared, CACHE_TTL);
+    }
+
+    fn store_cache(&self, data: Arc<Value>, ttl: Duration) {
         let mut state = self.state.write_or_recover();
         state.data = data;
         let now = Instant::now();
         state.last_refresh = Some(now);
-        state.expires_at = Some(now + CACHE_TTL);
+        state.expires_at = Some(now + ttl);
+        state.failure_cooldown_until = None;
+    }
+
+    fn record_fetch_failure(&self) {
+        let mut state = self.state.write_or_recover();
+        state.failure_cooldown_until = Some(Instant::now() + self.failure_cooldown);
+    }
+
+    async fn fetch_remote(&self) -> Option<Value> {
+        let resp = match self.http.get(&self.base_url).send().await {
+            Ok(resp) => resp,
+            Err(e) => {
+                debug!("Failed to fetch models.dev: {e}");
+                return None;
+            }
+        };
+        if !resp.status().is_success() {
+            debug!(status = %resp.status(), "models.dev returned non-success status");
+            return None;
+        }
+        match resp.json::<Value>().await {
+            Ok(v) if v.as_object().is_some_and(|m| !m.is_empty()) => Some(v),
+            Ok(_) => {
+                debug!("models.dev returned empty / non-object payload");
+                None
+            }
+            Err(e) => {
+                debug!("Failed to decode models.dev JSON: {e}");
+                None
+            }
+        }
     }
 
     // ---------- core fetch ----------
 
     /// Fetch the full registry. Resolution order:
-    /// 1. Fresh in-memory cache (within [`CACHE_TTL`]).
+    /// 1. Fresh in-memory cache (within [`CACHE_TTL`]) or active negative-cache
+    ///    cooldown (unless `force_refresh` is `true`).
     /// 2. Network fetch (`base_url`); persist to disk on success.
     /// 3. Disk cache (treated as expiring in [`DISK_FALLBACK_REMAINING`]).
-    /// 4. Empty object (caller decides how to handle).
+    /// 4. Record failure cooldown and return the existing snapshot (or empty object).
     pub async fn fetch(&self, force_refresh: bool) -> Value {
         if !force_refresh {
             let state = self.state.read_or_recover();
-            if state.is_fresh() && state.is_populated() {
-                return state.data.clone();
+            if (state.is_fresh() && state.is_populated()) || state.in_failure_cooldown() {
+                return (*state.data).clone();
             }
         }
 
-        // Try network.
-        match self.http.get(&self.base_url).send().await {
-            Ok(resp) => {
-                if resp.status().is_success() {
-                    match resp.json::<Value>().await {
-                        Ok(v) if v.is_object() && !v.as_object().unwrap().is_empty() => {
-                            let mut state = self.state.write_or_recover();
-                            state.data = v.clone();
-                            let now = Instant::now();
-                            state.last_refresh = Some(now);
-                            state.expires_at = Some(now + CACHE_TTL);
-                            drop(state);
-                            if let Err(e) = cache::save(&self.cache_path, &v) {
-                                debug!(?self.cache_path, "Failed to persist models.dev cache: {e}");
-                            }
-                            return v;
-                        }
-                        Ok(_) => debug!("models.dev returned empty / non-object payload"),
-                        Err(e) => debug!("Failed to decode models.dev JSON: {e}"),
-                    }
-                } else {
-                    debug!(status = %resp.status(), "models.dev returned non-success status");
-                }
+        if let Some(v) = self.fetch_remote().await {
+            self.store_cache(Arc::new(v.clone()), CACHE_TTL);
+            if let Err(e) = cache::save(&self.cache_path, &v) {
+                debug!(?self.cache_path, "Failed to persist models.dev cache: {e}");
             }
-            Err(e) => debug!("Failed to fetch models.dev: {e}"),
+            return v;
         }
 
         // Try disk fallback only if in-memory cache is empty.
-        let already_populated = {
-            let state = self.state.read_or_recover();
-            state.is_populated()
-        };
+        let already_populated = self.state.read_or_recover().is_populated();
         if !already_populated {
             if let Some(disk) = cache::load(&self.cache_path) {
-                let mut state = self.state.write_or_recover();
-                state.data = disk.clone();
-                let now = Instant::now();
-                state.last_refresh = Some(now);
-                state.expires_at = Some(now + DISK_FALLBACK_REMAINING);
-                drop(state);
+                self.store_cache(Arc::new(disk.clone()), DISK_FALLBACK_REMAINING);
                 debug!("Loaded models.dev from disk cache");
                 return disk;
             }
         }
 
-        // Return whatever we have (possibly empty). Normalise the
-        // never-populated `Value::Null` to an empty object so callers can
-        // always rely on `is_object()` regardless of failure path.
-        let state = self.state.read_or_recover();
-        if state.data.is_null() {
-            Value::Object(Map::new())
-        } else {
-            state.data.clone()
-        }
+        self.record_fetch_failure();
+        self.snapshot()
+    }
+
+    fn snapshot_arc(&self) -> Arc<Value> {
+        Arc::clone(&self.state.read_or_recover().data)
     }
 
     /// Synchronous read of the in-memory cache without triggering network.
     /// Returns an empty `Value::Object` if the cache is unpopulated.
     pub fn snapshot(&self) -> Value {
-        let state = self.state.read_or_recover();
-        if state.data.is_null() {
-            Value::Object(Map::new())
-        } else {
-            state.data.clone()
-        }
+        (*self.snapshot_arc()).clone()
     }
 
     // ---------- look-ups (sync, off the in-memory snapshot) ----------
 
     /// Look up the context window for a Hermes `(provider, model)` pair.
     pub fn lookup_context(&self, provider: &str, model: &str) -> Option<u64> {
-        let entry = self.find_model_entry(provider, model)?;
-        parse::extract_context(&entry)
+        let snap = self.snapshot_arc();
+        let (_, entry) = find_model_entry(&snap, provider, model)?;
+        parse::extract_context(entry)
     }
 
     /// Resolve the compact capability struct for a Hermes `(provider, model)` pair.
     pub fn capabilities(&self, provider: &str, model: &str) -> Option<ModelCapabilities> {
-        let entry = self.find_model_entry(provider, model)?;
-        Some(parse::parse_model_capabilities(&entry))
+        let snap = self.snapshot_arc();
+        let (_, entry) = find_model_entry(&snap, provider, model)?;
+        Some(parse::parse_model_capabilities(entry))
     }
 
     /// Resolve full [`ModelInfo`] for a Hermes / models.dev `(provider, model)` pair.
     pub fn model_info(&self, provider: &str, model: &str) -> Option<ModelInfo> {
-        let mdev_id = mapping::resolve_models_dev_id(provider).to_string();
-        let snap = self.snapshot();
-        let provider_data = snap.get(&mdev_id)?;
-        let models = provider_data.get("models")?.as_object()?;
+        let mdev_id = mapping::resolve_models_dev_id(provider);
+        let snap = self.snapshot_arc();
+        let models = snap.get(mdev_id)?.get("models")?.as_object()?;
         let (mid, entry) = find_entry_case_insensitive(models, model)?;
-        Some(parse::parse_model_info(mid, entry, &mdev_id))
+        Some(parse::parse_model_info(mid, entry, mdev_id))
     }
 
     /// Resolve full [`ProviderInfo`] for a Hermes / models.dev provider ID.
     pub fn provider_info(&self, provider: &str) -> Option<ProviderInfo> {
-        let mdev_id = mapping::resolve_models_dev_id(provider).to_string();
-        let snap = self.snapshot();
-        let raw = snap.get(&mdev_id)?;
-        if !raw.is_object() {
-            return None;
-        }
-        Some(parse::parse_provider_info(&mdev_id, raw))
+        let mdev_id = mapping::resolve_models_dev_id(provider);
+        let snap = self.snapshot_arc();
+        let raw = snap.get(mdev_id)?;
+        raw.is_object()
+            .then(|| parse::parse_provider_info(mdev_id, raw))
     }
 
     /// All model IDs for a Hermes provider (any tool_call value, no filtering).
     pub fn list_provider_models(&self, provider: &str) -> Vec<String> {
-        match self.provider_models_map(provider) {
-            Some(m) => m.keys().cloned().collect(),
-            None => Vec::new(),
-        }
+        let snap = self.snapshot_arc();
+        provider_models(&snap, provider)
+            .map(|models| models.keys().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Model IDs suitable for agentic use: `tool_call=true` AND not matching
     /// the noise patterns (see [`noise_re`]).
     pub fn list_agentic_models(&self, provider: &str) -> Vec<String> {
-        let Some(models) = self.provider_models_map(provider) else {
+        let snap = self.snapshot_arc();
+        let Some(models) = provider_models(&snap, provider) else {
             return Vec::new();
         };
         models
             .iter()
-            .filter(|(mid, entry)| {
-                entry
-                    .as_object()
-                    .map(|o| o.get("tool_call").and_then(Value::as_bool).unwrap_or(false))
-                    .unwrap_or(false)
-                    && !noise_re().is_match(mid)
-            })
+            .filter(|(mid, entry)| is_agentic_model(mid, entry))
             .map(|(mid, _)| mid.clone())
             .collect()
     }
@@ -302,55 +334,26 @@ impl ModelsDevClient {
             return Vec::new();
         }
 
-        let snap = self.snapshot();
-        let snap_obj = match snap.as_object() {
-            Some(o) if !o.is_empty() => o,
-            _ => return Vec::new(),
+        let snap = self.snapshot_arc();
+        let Some(snap_obj) = snap.as_object().filter(|o| !o.is_empty()) else {
+            return Vec::new();
         };
 
-        // Build candidates as (hermes_provider, model_id, entry).
-        let mut candidates: Vec<(String, String, Value)> = Vec::new();
-        if let Some(p) = provider {
-            let Some(mdev_id) = mapping::to_models_dev(p) else {
-                return Vec::new();
-            };
-            if let Some(provider_data) = snap_obj.get(mdev_id) {
-                if let Some(models) = provider_data.get("models").and_then(Value::as_object) {
-                    for (mid, mdata) in models {
-                        candidates.push((p.to_string(), mid.clone(), mdata.clone()));
-                    }
-                }
-            }
-        } else {
-            // Iterate the static mapping in its declaration order to keep
-            // results deterministic across runs.
-            for (hermes, mdev) in mapping_pairs() {
-                let Some(provider_data) = snap_obj.get(*mdev) else {
-                    continue;
-                };
-                let Some(models) = provider_data.get("models").and_then(Value::as_object) else {
-                    continue;
-                };
-                for (mid, mdata) in models {
-                    candidates.push((hermes.to_string(), mid.clone(), mdata.clone()));
-                }
-            }
-        }
+        let candidates = collect_search_candidates(snap_obj, provider);
         if candidates.is_empty() {
             return Vec::new();
         }
 
         let query_lower = query.to_lowercase();
-        let mut seen: std::collections::HashSet<(String, String)> = Default::default();
+        let mut seen: HashSet<(&str, &str)> = HashSet::new();
         let mut results: Vec<SearchHit> = Vec::new();
 
-        // Phase 1: substring matches.
-        for (prov, mid, entry) in &candidates {
-            if mid.to_lowercase().contains(&query_lower) {
-                seen.insert((prov.clone(), mid.clone()));
+        for &(prov, mid, entry) in &candidates {
+            if contains_ignore_case(mid, &query_lower) {
+                seen.insert((prov, mid));
                 results.push(SearchHit {
-                    provider: prov.clone(),
-                    model_id: mid.clone(),
+                    provider: prov.to_string(),
+                    model_id: mid.to_string(),
                     entry: entry.clone(),
                 });
                 if results.len() >= limit {
@@ -359,46 +362,8 @@ impl ModelsDevClient {
             }
         }
 
-        // Phase 2: fuzzy matches by normalized Levenshtein similarity.
-        // Score every remaining candidate then take top-N over the cutoff.
-        let mut scored: Vec<(f64, &(String, String, Value))> = candidates
-            .iter()
-            .filter(|(prov, mid, _)| !seen.contains(&(prov.clone(), mid.clone())))
-            .map(|c| {
-                let score = normalized_levenshtein(&query_lower, &c.1.to_lowercase());
-                (score, c)
-            })
-            .filter(|(score, _)| *score >= 0.4)
-            .collect();
-        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-
-        for (_, (prov, mid, entry)) in scored {
-            results.push(SearchHit {
-                provider: prov.clone(),
-                model_id: mid.clone(),
-                entry: entry.clone(),
-            });
-            if results.len() >= limit {
-                break;
-            }
-        }
-
+        rank_fuzzy_hits(&candidates, &seen, &query_lower, limit, &mut results);
         results
-    }
-
-    // ---------- private helpers ----------
-
-    fn provider_models_map(&self, provider: &str) -> Option<Map<String, Value>> {
-        let mdev_id = mapping::resolve_models_dev_id(provider);
-        let snap = self.snapshot();
-        snap.get(mdev_id)?.get("models")?.as_object().cloned()
-    }
-
-    /// Find a model entry honouring exact + case-insensitive match.
-    fn find_model_entry(&self, provider: &str, model: &str) -> Option<Value> {
-        let models = self.provider_models_map(provider)?;
-        let (_id, entry) = find_entry_case_insensitive(&models, model)?;
-        Some(entry.clone())
     }
 }
 
@@ -412,6 +377,127 @@ impl Default for ModelsDevClient {
 // Free helpers
 // ---------------------------------------------------------------------------
 
+fn provider_models<'a>(snap: &'a Value, provider: &str) -> Option<&'a Map<String, Value>> {
+    let mdev_id = mapping::resolve_models_dev_id(provider);
+    snap.get(mdev_id)?.get("models")?.as_object()
+}
+
+fn find_model_entry<'a>(
+    snap: &'a Value,
+    provider: &str,
+    model: &str,
+) -> Option<(&'a String, &'a Value)> {
+    let models = provider_models(snap, provider)?;
+    find_entry_case_insensitive(models, model)
+}
+
+fn is_agentic_model(mid: &str, entry: &Value) -> bool {
+    entry
+        .as_object()
+        .and_then(|o| o.get("tool_call"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        && !noise_re().is_match(mid)
+}
+
+fn collect_search_candidates<'a>(
+    snap_obj: &'a Map<String, Value>,
+    provider: Option<&'a str>,
+) -> Vec<(&'a str, &'a str, &'a Value)> {
+    let mut candidates = Vec::new();
+    if let Some(p) = provider {
+        let Some(mdev_id) = mapping::to_models_dev(p) else {
+            return candidates;
+        };
+        push_provider_candidates(snap_obj, p, mdev_id, &mut candidates);
+    } else {
+        for &(hermes, mdev) in mapping_pairs() {
+            push_provider_candidates(snap_obj, hermes, mdev, &mut candidates);
+        }
+    }
+    candidates
+}
+
+fn push_provider_candidates<'a>(
+    snap_obj: &'a Map<String, Value>,
+    hermes: &'a str,
+    mdev: &str,
+    out: &mut Vec<(&'a str, &'a str, &'a Value)>,
+) {
+    let Some(models) = snap_obj
+        .get(mdev)
+        .and_then(|p| p.get("models"))
+        .and_then(Value::as_object)
+    else {
+        return;
+    };
+    out.extend(
+        models
+            .iter()
+            .map(|(mid, mdata)| (hermes, mid.as_str(), mdata)),
+    );
+}
+
+fn rank_fuzzy_hits(
+    candidates: &[(&str, &str, &Value)],
+    seen: &HashSet<(&str, &str)>,
+    query_lower: &str,
+    limit: usize,
+    results: &mut Vec<SearchHit>,
+) {
+    let mut lower_buf = String::new();
+    let mut scored: Vec<(f64, (&str, &str, &Value))> = candidates
+        .iter()
+        .copied()
+        .filter(|&(prov, mid, _)| !seen.contains(&(prov, mid)))
+        .filter_map(|candidate| {
+            let mid = candidate.1;
+            let score = if mid.is_ascii() {
+                lower_buf.clear();
+                lower_buf.push_str(mid);
+                lower_buf.make_ascii_lowercase();
+                normalized_levenshtein(query_lower, &lower_buf)
+            } else {
+                normalized_levenshtein(query_lower, &mid.to_lowercase())
+            };
+            (score >= 0.4).then_some((score, candidate))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+    let remaining = limit.saturating_sub(results.len());
+    for (_, (prov, mid, entry)) in scored.into_iter().take(remaining) {
+        results.push(SearchHit {
+            provider: prov.to_string(),
+            model_id: mid.to_string(),
+            entry: entry.clone(),
+        });
+    }
+}
+
+fn eq_ignore_case(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.to_lowercase() == b.to_lowercase()
+    }
+}
+
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let needle = needle_lower.as_bytes();
+        haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle))
+    } else {
+        haystack.to_lowercase().contains(needle_lower)
+    }
+}
+
 fn find_entry_case_insensitive<'a>(
     models: &'a Map<String, Value>,
     model: &str,
@@ -421,10 +507,9 @@ fn find_entry_case_insensitive<'a>(
             return Some((k, v));
         }
     }
-    let lower = model.to_lowercase();
     models
         .iter()
-        .find(|(k, v)| k.to_lowercase() == lower && v.is_object())
+        .find(|(k, v)| v.is_object() && eq_ignore_case(k, model))
 }
 
 /// Re-expose the static pairs from `mapping` without making them public.
@@ -801,3 +886,7 @@ mod tests {
         assert!(v.as_object().unwrap().is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "client_cache_tests.rs"]
+mod cache_tests;

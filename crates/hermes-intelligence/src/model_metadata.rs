@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -469,65 +469,127 @@ pub fn known_models() -> Vec<ModelInfo> {
 }
 
 // ---------------------------------------------------------------------------
+// Cached static lookup indices
+// ---------------------------------------------------------------------------
+
+const STACK_LOWER_LIMIT: usize = 128;
+
+struct KnownModelEntry {
+    key_lower: String,
+    key_mask: u64,
+    info: ModelInfo,
+}
+
+fn byte_mask(s: &str) -> u64 {
+    s.bytes().fold(0u64, |acc, b| acc | (1u64 << (b & 63)))
+}
+
+fn with_lowercased<T>(input: &str, f: impl FnOnce(&str) -> T) -> T {
+    if input
+        .bytes()
+        .all(|b| b.is_ascii() && !b.is_ascii_uppercase())
+    {
+        return f(input);
+    }
+    if input.is_ascii() && input.len() <= STACK_LOWER_LIMIT {
+        let mut buf = [0u8; STACK_LOWER_LIMIT];
+        for (dst, &src) in buf.iter_mut().zip(input.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        let lower = std::str::from_utf8(&buf[..input.len()]).expect("ASCII is valid UTF-8");
+        return f(lower);
+    }
+    let lower = input.to_lowercase();
+    f(&lower)
+}
+
+fn known_model_index() -> &'static [KnownModelEntry] {
+    static INDEX: OnceLock<Vec<KnownModelEntry>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut entries: Vec<_> = known_models()
+            .into_iter()
+            .map(|info| {
+                let key_lower = info.name.to_lowercase();
+                let key_mask = byte_mask(&key_lower);
+                KnownModelEntry {
+                    key_lower,
+                    key_mask,
+                    info,
+                }
+            })
+            .collect();
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.key_lower.len()));
+        entries
+    })
+}
+
+fn sorted_default_context_lengths() -> &'static [(&'static str, u64, u64)] {
+    static SORTED: OnceLock<Vec<(&'static str, u64, u64)>> = OnceLock::new();
+    SORTED.get_or_init(|| {
+        let mut entries: Vec<_> = DEFAULT_CONTEXT_LENGTHS
+            .iter()
+            .map(|&(key, length)| (key, byte_mask(key), length))
+            .collect();
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.0.len()));
+        entries
+    })
+}
+
+fn find_known_model_lower(lower: &str, mask: u64) -> Option<&'static ModelInfo> {
+    known_model_index()
+        .iter()
+        .find(|entry| (mask & entry.key_mask) == entry.key_mask && lower.contains(&entry.key_lower))
+        .map(|entry| &entry.info)
+}
+
+fn find_known_model(model_name: &str) -> Option<&'static ModelInfo> {
+    with_lowercased(model_name, |lower| {
+        find_known_model_lower(lower, byte_mask(lower))
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Lookup functions
 // ---------------------------------------------------------------------------
 
 /// Look up model info by name (substring match, longest wins).
 pub fn get_model_info(model_name: &str) -> Option<ModelInfo> {
-    let lower = model_name.to_lowercase();
-    let models = known_models();
-    let mut best: Option<&ModelInfo> = None;
-    let mut best_len = 0;
-
-    for info in &models {
-        let key = info.name.to_lowercase();
-        if lower.contains(&key) && key.len() > best_len {
-            best = Some(info);
-            best_len = key.len();
-        }
-    }
-
-    best.cloned()
+    find_known_model(model_name).cloned()
 }
 
 /// Check if a model supports vision.
 pub fn supports_vision(model: &str) -> bool {
-    get_model_info(model)
+    find_known_model(model)
         .map(|m| m.supports_vision)
         .unwrap_or(false)
 }
 
 /// Check if a model supports tool/function calling.
 pub fn supports_tools(model: &str) -> bool {
-    get_model_info(model)
+    find_known_model(model)
         .map(|m| m.supports_tools)
         .unwrap_or(true)
 }
 
 /// Get the maximum output tokens for a model.
 pub fn max_output_tokens(model: &str) -> Option<u64> {
-    get_model_info(model).and_then(|m| m.max_output_tokens)
+    find_known_model(model).and_then(|m| m.max_output_tokens)
 }
 
 /// Get the context window for a model using the hardcoded fallback table.
 pub fn get_model_context_length(model: &str) -> u64 {
-    let model_lower = model.to_lowercase();
-
-    // Check known models first
-    if let Some(info) = get_model_info(model) {
-        return info.context_window;
-    }
-
-    // Hardcoded defaults (fuzzy match, longest key first)
-    let mut entries: Vec<_> = DEFAULT_CONTEXT_LENGTHS.to_vec();
-    entries.sort_by_key(|entry| std::cmp::Reverse(entry.0.len()));
-    for (key, length) in entries {
-        if model_lower.contains(key) {
-            return length;
+    with_lowercased(model, |lower| {
+        let mask = byte_mask(lower);
+        if let Some(info) = find_known_model_lower(lower, mask) {
+            return info.context_window;
         }
-    }
-
-    DEFAULT_FALLBACK_CONTEXT
+        for &(key, key_mask, length) in sorted_default_context_lengths() {
+            if (mask & key_mask) == key_mask && lower.contains(key) {
+                return length;
+            }
+        }
+        DEFAULT_FALLBACK_CONTEXT
+    })
 }
 
 /// Get the next lower probe tier for context length probing.
@@ -1274,3 +1336,7 @@ mod tests {
         assert!(!is_local_endpoint("https://api.openai.com"));
     }
 }
+
+#[cfg(test)]
+#[path = "model_metadata_tests.rs"]
+mod extra_tests;
