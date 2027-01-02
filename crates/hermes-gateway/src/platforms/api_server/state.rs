@@ -225,6 +225,7 @@ impl RunRecord {
     }
 }
 
+#[derive(Clone)]
 struct RunStore {
     records: HashMap<String, RunRecord>,
     order: VecDeque<String>,

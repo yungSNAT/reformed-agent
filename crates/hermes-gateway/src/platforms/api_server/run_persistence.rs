@@ -346,13 +346,22 @@ impl RunStore {
         let Some(path) = self.storage_path.clone() else {
             return;
         };
-        let result = self.encode_bounded_snapshot(max_bytes).and_then(|maybe| {
-            if let Some(bytes) = maybe {
+        let result = (|| -> std::io::Result<()> {
+            let bytes = self.encode_snapshot()?;
+            if bytes.len() as u64 <= max_bytes {
                 hermes_config::atomic_write_owner_only(&path, &bytes)
                     .map_err(std::io::Error::other)?;
+                return Ok(());
             }
+
+            let mut bounded = self.clone();
+            let Some(bytes) = bounded.encode_bounded_snapshot(max_bytes)? else {
+                return Ok(());
+            };
+            hermes_config::atomic_write_owner_only(&path, &bytes).map_err(std::io::Error::other)?;
+            *self = bounded;
             Ok(())
-        });
+        })();
         if let Err(err) = result {
             warn!(path = %path.display(), error = %err, "Failed to persist API run store");
         }
