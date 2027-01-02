@@ -1,0 +1,85 @@
+[benchmark]
+id = "repository-tasks"
+name = "Repository Tasks (test-graded)"
+source = "local"
+version = "1"
+
+[[tasks]]
+task_id = "range_sum_off_by_one"
+category = "loops"
+instruction = "The repository in your working directory contains a shell library in lib.sh. Fix the bug so that `sh tests/run.sh` passes without changing the tests."
+repository = "repositories/range_sum_off_by_one"
+test_command = ["sh", "tests/run.sh"]
+timeout_secs = 60
+
+[[tasks]]
+task_id = "trim_whitespace_both_ends"
+category = "text"
+instruction = "The repository in your working directory contains a shell library in lib.sh. Fix the bug so that `sh tests/run.sh` passes without changing the tests."
+repository = "repositories/trim_whitespace_both_ends"
+test_command = ["sh", "tests/run.sh"]
+timeout_secs = 60
+
+[[tasks]]
+task_id = "csv_quote_escape"
+category = "csv"
+instruction = "The repository in your working directory contains a shell library in lib.sh. Fix the bug so that `sh tests/run.sh` passes without changing the tests."
+repository = "repositories/csv_quote_escape"
+test_command = ["sh", "tests/run.sh"]
+timeout_secs = 60
+
+[[tasks]]
+task_id = "version_compare_patch"
+category = "versioning"
+instruction = "The repository in your working directory contains a shell library in lib.sh. Fix the bug so that `sh tests/run.sh` passes without changing the tests."
+repository = "repositories/version_compare_patch"
+test_command = ["sh", "tests/run.sh"]
+timeout_secs = 60
+
+[[tasks]]
+task_id = "slugify_punctuation"
+category = "text"
+instruction = "The repository in your working directory contains a shell library in lib.sh. Fix the bug so that `sh tests/run.sh` passes without changing the tests."
+repository = "repositories/slugify_punctuation"
+test_command = ["sh", "tests/run.sh"]
+timeout_secs = 60
+
+[[tasks]]
+task_id = "retry_delay_cap"
+category = "loops"
+instruction = "The repository in your working directory contains a shell library in lib.sh. Fix the bug so that `sh tests/run.sh` passes without changing the tests."
+repository = "repositories/retry_delay_cap"
+test_command = ["sh", "tests/run.sh"]
+timeout_secs = 60
+
+[[tasks]]
+task_id = "count_words_whitespace"
+category = "text"
+instruction = "The repository in your working directory contains a shell library in lib.sh. Fix the bug so that `sh tests/run.sh` passes without changing the tests."
+repository = "repositories/count_words_whitespace"
+test_command = ["sh", "tests/run.sh"]
+timeout_secs = 60
+
+[[tasks]]
+task_id = "grep_matching_lines"
+category = "grep"
+instruction = "The repository in your working directory contains a shell library in lib.sh. Fix the bug so that `sh tests/run.sh` passes without changing the tests."
+repository = "repositories/grep_matching_lines"
+test_command = ["sh", "tests/run.sh"]
+timeout_secs = 60
+
+[[tasks]]
+task_id = "join_path_normalize"
+category = "paths"
+instruction = "The repository in your working directory contains a shell library in lib.sh. Fix the bug so that `sh tests/run.sh` passes without changing the tests."
+repository = "repositories/join_path_normalize"
+test_command = ["sh", "tests/run.sh"]
+timeout_secs = 60
+
+[[tasks]]
+task_id = "parse_kv_default"
+category = "parsing"
+instruction = "The repository in your working directory contains a shell library in lib.sh. Fix the bug so that `sh tests/run.sh` passes without changing the tests."
+repository = "repositories/parse_kv_default"
+test_command = ["sh", "tests/run.sh"]
+timeout_secs = 60

@@ -157,7 +157,7 @@ At point 4, require the committed result. Neither restart may repeat the write.
 - Alternate the order of the tools. Run at least 5 trials a task, and count an error as a failure.
 - Record success, cost, tokens, cached tokens, steps and time for every trial.
 - Publish the configuration, scripts and raw results with the table. State the date and what was not tested.
-- For Hermes Agent, use the adapter in [Harbor](https://github.com/harbor-framework/harbor) and pin its version; it installs from `main` by default.
+- For Hermes Agent, use the adapter in [Harbor](https://github.com/harbor-framework/harbor) and pin its version; it installs from `main` by default. For Reformed Agent, use the adapter in [`scripts/harbor/reformed_agent.py`](../evals/harbor.md) and pin Harbor and the agent version.
 
 ## Keeping this page current
 

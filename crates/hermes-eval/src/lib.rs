@@ -29,6 +29,7 @@
 //! ## Adapters
 //!
 //! - [`tblite`] — deterministic [`SmokeRollout`](crate::tblite::SmokeRollout) for CI wiring.
+//! - [`configured`] — TOML/JSON datasets with phrase or repository test grading.
 //!
 //! ## Planned (larger scope)
 //!
@@ -56,6 +57,7 @@ pub mod agent_rollout;
 pub mod configured;
 pub mod error;
 pub mod reporter;
+pub mod repository_tasks;
 pub mod result;
 pub mod runner;
 pub mod tblite;
@@ -67,6 +69,7 @@ pub use agent_rollout::AgentLoopRollout;
 pub use configured::{ConfiguredBenchmarkAdapter, ConfiguredTask, ConfiguredVerifier};
 pub use error::{EvalError, EvalResult};
 pub use reporter::{JsonReporter, Reporter};
+pub use repository_tasks::RepositoryVerifier;
 pub use result::{AggregateMetrics, RunRecord, TaskResult, TaskStatus};
 pub use runner::{Runner, RunnerConfig, TaskRollout};
 pub use tblite::SmokeRollout;

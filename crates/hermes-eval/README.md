@@ -27,17 +27,26 @@ cargo run -p hermes-eval --bin hermes-bench -- \
 
 By default, reports are written to `evals/<benchmark>-<timestamp>.json`. Override with `--output`.
 
-Run the seven-surface behavioral harness without model spend:
+Run the ten repository tasks without model spend:
 
 ```bash
 cargo run -p hermes-eval --bin hermes-bench -- \
-  --benchmark crates/hermes-eval/benchmarks/live-behavioral-sota.toml \
+  --benchmark crates/hermes-eval/benchmarks/repository-tasks.toml \
   --rollout smoke \
-  --output /tmp/hermes-live-behavioral-smoke.json \
+  --output /tmp/hermes-repository-tasks-smoke.json \
   --print-json
 ```
 
-Use the same manifest with `--rollout agent` for live interactive behavior checks.
+Each task points at a fixture under `benchmarks/repositories/<task_id>` with tests in
+`tests/run.sh`, and a solved reference for local checks under
+`benchmarks/solutions/<task_id>/lib.sh`. The verifier copies the rollout's
+`workspace` directory (or the pristine fixture when the rollout has no workspace)
+into a temporary directory, restores the fixture's `tests/` directory so edits to
+tests cannot hide regressions, runs the manifest's `test_command` argv, and grades
+the exit status. The smoke rollout has no workspace, so it reports the pristine
+fixtures' failing test output; use a rollout that returns `workspace` to grade a
+real solution. Harbor's Reformed Agent adapter (see `docs/evals/harbor.md`)
+runs repository work inside the task container for external benchmarks.
 
 ## Concurrent session memory
 
@@ -87,6 +96,10 @@ Datasets are `.toml` or `.json` files with:
   - optional `category`, `context`, `timeout_secs`
   - optional heuristic checks: `expected_contains`, `expected_regex`, `expected_any`, `min_length`
   - optional `judge_prompt` for LLM-as-judge (enabled via `HERMES_EVAL_LLM_JUDGE=1`)
+  - repository tasks use `repository = "repositories/<task_id>"` (relative to the manifest
+    directory) and `test_command = ["sh", "tests/run.sh"]` (an argv array). The fixture
+    must exist and contain a `tests/` directory; repository tasks cannot also carry
+    phrase expectations or a judge prompt.
 
 LLM judge settings:
 

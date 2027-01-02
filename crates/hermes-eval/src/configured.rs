@@ -9,7 +9,7 @@
 //! - optional LLM-as-judge pass (OpenAI-compatible endpoint)
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 
 use crate::adapter::{BenchmarkAdapter, BenchmarkMetadata, TaskSpec};
 use crate::error::EvalError;
+use crate::repository_tasks::RepositoryVerifier;
 use crate::verifier::{VerificationOutcome, Verifier};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,11 +51,16 @@ pub struct ConfiguredTask {
     pub min_length: Option<usize>,
     #[serde(default)]
     pub judge_prompt: Option<String>,
+    #[serde(default)]
+    pub repository: Option<String>,
+    #[serde(default)]
+    pub test_command: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
 pub struct ConfiguredBenchmarkAdapter {
     spec: BenchmarkSetFile,
+    base_dir: PathBuf,
 }
 
 impl ConfiguredBenchmarkAdapter {
@@ -85,7 +91,11 @@ impl ConfiguredBenchmarkAdapter {
                 spec.benchmark.id
             )));
         }
-        Ok(Self { spec })
+        let base_dir = manifest_base_dir(path)?;
+        for task in &spec.tasks {
+            validate_task(task, &base_dir)?;
+        }
+        Ok(Self { spec, base_dir })
     }
 }
 
@@ -99,19 +109,11 @@ impl BenchmarkAdapter for ConfiguredBenchmarkAdapter {
         let mut out = Vec::with_capacity(self.spec.tasks.len());
         for task in &self.spec.tasks {
             let timeout = Duration::from_secs(task.timeout_secs.unwrap_or(300).max(1));
-            let merged_context = json!({
-                "context": task.context,
-                "expected_contains": task.expected_contains,
-                "expected_regex": task.expected_regex,
-                "expected_any": task.expected_any,
-                "min_length": task.min_length,
-                "judge_prompt": task.judge_prompt,
-            });
             out.push(TaskSpec {
                 task_id: task.task_id.clone(),
                 category: task.category.clone(),
                 instruction: task.instruction.clone(),
-                context: merged_context,
+                context: task_context(task, &self.base_dir)?,
                 timeout,
             });
         }
@@ -119,8 +121,130 @@ impl BenchmarkAdapter for ConfiguredBenchmarkAdapter {
     }
 
     fn verifier(&self) -> Box<dyn Verifier> {
-        Box::new(ConfiguredVerifier)
+        if self.spec.tasks.iter().all(is_repository_task) {
+            Box::new(RepositoryVerifier)
+        } else {
+            Box::new(ConfiguredVerifier)
+        }
     }
+}
+
+fn manifest_base_dir(path: &Path) -> Result<PathBuf, EvalError> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::path::absolute(parent)
+        .map_err(|e| EvalError::DatasetLoad(format!("{}: {e}", path.display())))
+}
+
+fn is_repository_task(task: &ConfiguredTask) -> bool {
+    task.repository.is_some() || !task.test_command.is_empty()
+}
+
+fn has_phrase_expectations(task: &ConfiguredTask) -> bool {
+    !task.expected_contains.is_empty()
+        || !task.expected_regex.is_empty()
+        || !task.expected_any.is_empty()
+        || task.min_length.is_some()
+        || task.judge_prompt.is_some()
+}
+
+fn task_error(task: &ConfiguredTask, message: impl std::fmt::Display) -> EvalError {
+    EvalError::DatasetLoad(format!("task {}: {message}", task.task_id))
+}
+
+fn validate_task(task: &ConfiguredTask, base_dir: &Path) -> Result<(), EvalError> {
+    if is_repository_task(task) {
+        if has_phrase_expectations(task) {
+            return Err(task_error(
+                task,
+                "mixes repository grading with phrase expectations",
+            ));
+        }
+        resolve_repository(task, base_dir)?;
+    }
+    Ok(())
+}
+
+fn validate_test_command(task: &ConfiguredTask) -> Result<(), EvalError> {
+    let Some(program) = task.test_command.first() else {
+        return Err(task_error(
+            task,
+            "repository task is missing `test_command`",
+        ));
+    };
+    if program.trim().is_empty() {
+        return Err(task_error(task, "test_command program must not be empty"));
+    }
+    Ok(())
+}
+
+fn resolve_repository(
+    task: &ConfiguredTask,
+    base_dir: &Path,
+) -> Result<Option<PathBuf>, EvalError> {
+    if !is_repository_task(task) {
+        return Ok(None);
+    }
+    let repository = task
+        .repository
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| task_error(task, "repository task is missing `repository`"))?;
+    validate_test_command(task)?;
+    let candidate = Path::new(repository);
+    let resolved = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        base_dir.join(candidate)
+    };
+    let resolved = fs::canonicalize(&resolved).map_err(|e| {
+        task_error(
+            task,
+            format!(
+                "repository fixture {} is unavailable: {e}",
+                resolved.display()
+            ),
+        )
+    })?;
+    if !resolved.is_dir() {
+        return Err(task_error(
+            task,
+            format!(
+                "repository fixture {} is not a directory",
+                resolved.display()
+            ),
+        ));
+    }
+    if !resolved.join("tests").is_dir() {
+        return Err(task_error(
+            task,
+            format!(
+                "repository fixture {} has no tests directory",
+                resolved.display()
+            ),
+        ));
+    }
+    Ok(Some(resolved))
+}
+
+fn task_context(task: &ConfiguredTask, base_dir: &Path) -> Result<Value, EvalError> {
+    if let Some(repository) = resolve_repository(task, base_dir)? {
+        return Ok(json!({
+            "repository_dir": repository.to_string_lossy().into_owned(),
+            "test_command": task.test_command,
+        }));
+    }
+    Ok(json!({
+        "context": task.context,
+        "expected_contains": task.expected_contains,
+        "expected_regex": task.expected_regex,
+        "expected_any": task.expected_any,
+        "min_length": task.min_length,
+        "judge_prompt": task.judge_prompt,
+    }))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -133,6 +257,9 @@ impl Verifier for ConfiguredVerifier {
         task: &TaskSpec,
         agent_final_state: &serde_json::Value,
     ) -> Result<VerificationOutcome, EvalError> {
+        if task.context.get("repository_dir").is_some() {
+            return RepositoryVerifier.verify(task, agent_final_state).await;
+        }
         let text = extract_agent_text(agent_final_state);
         let heur = heuristic_verify(task, &text)?;
 
@@ -375,79 +502,8 @@ fn parse_judge_json(content: &str) -> Result<VerificationOutcome, EvalError> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_toml_benchmark_set() {
-        let toml = r#"
-[benchmark]
-id = "demo-bench"
-name = "Demo"
-source = "local"
-version = "1"
-
-[[tasks]]
-task_id = "t1"
-instruction = "say hello"
-expected_contains = ["hello"]
-timeout_secs = 30
-"#;
-        let parsed: BenchmarkSetFile = toml::from_str(toml).expect("parse");
-        assert_eq!(parsed.benchmark.id, "demo-bench");
-        assert_eq!(parsed.tasks.len(), 1);
-        assert_eq!(parsed.tasks[0].task_id, "t1");
-    }
-
-    #[test]
-    fn live_behavioral_sota_manifest_loads_all_core_surfaces() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("benchmarks")
-            .join("live-behavioral-sota.toml");
-        let adapter = ConfiguredBenchmarkAdapter::from_path(path).expect("manifest loads");
-        assert_eq!(adapter.spec.benchmark.id, "live-behavioral-sota");
-        assert_eq!(adapter.spec.tasks.len(), 7);
-        for expected in [
-            "context_memory",
-            "research",
-            "repo_research",
-            "provider",
-            "tool_planning",
-            "ux",
-        ] {
-            assert!(
-                adapter
-                    .spec
-                    .tasks
-                    .iter()
-                    .any(|task| task.category.as_deref() == Some(expected)),
-                "missing category {expected}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn heuristic_verifier_passes_and_fails() {
-        let task = TaskSpec {
-            task_id: "x".into(),
-            category: None,
-            instruction: "demo".into(),
-            timeout: Duration::from_secs(10),
-            context: json!({
-                "expected_contains": ["hello", "world"],
-                "expected_regex": ["h.llo"],
-                "min_length": 5
-            }),
-        };
-        let state_ok = json!({"last_assistant_preview": "hello world"});
-        let state_bad = json!({"last_assistant_preview": "hola"});
-        let v = ConfiguredVerifier;
-        let ok = v.verify(&task, &state_ok).await.unwrap();
-        let bad = v.verify(&task, &state_bad).await.unwrap();
-        assert!(ok.passed);
-        assert!(!bad.passed);
-    }
-}
+#[path = "configured_tests.rs"]
+mod tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "configured_coverage_gen.rs"]
