@@ -14,7 +14,7 @@ use crate::tools::file::{
     check_search_root, file_edit_lock, is_blocked_device_path, is_protected_dir, PatchBackend,
     SearchBackend,
 };
-use hermes_core::ToolError;
+use hermes_core::{secret_values::MASK, ToolError};
 use line_endings::{to_lf, with_line_endings_of, LfView};
 
 mod line_endings;
@@ -88,6 +88,18 @@ impl LocalPatchBackend {
                 count,
                 strategy,
             })
+        })
+    }
+
+    /// Why `needle` may not replace `matched`: a loose match can pair the mask
+    /// a read shows for a secret with the secret itself, which the edit would lose.
+    fn hidden_secret_refusal(needle: &str, matched: &str) -> Option<String> {
+        let masks = |text: &str| text.matches(MASK).count();
+        (masks(needle) > masks(matched)).then(|| {
+            format!(
+                "was matched only loosely: its '{MASK}' stands for a hidden secret the file holds. \
+                 Leave that line out of the edit, so the secret stays"
+            )
         })
     }
 
@@ -393,6 +405,11 @@ impl PatchBackend for LocalPatchBackend {
                     "Found {} matches for the specified text in '{path}'. Add surrounding lines to make it unique, or use replace_all=true to replace all exact occurrences.",
                     found.count
                 )));
+            }
+            if let Some(why) =
+                Self::hidden_secret_refusal(&old_string, &view.text()[found.start..found.end])
+            {
+                return Err(ToolError::ExecutionFailed(format!("old_string {why}.")));
             }
             (
                 view.replace(&[(found.start, found.end)], new_string),
