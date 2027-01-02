@@ -262,6 +262,37 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
     }
 }
 
+/// `patch_content` with `map` applied to each path its headers name; a path
+/// `map` answers None for stays. Every other line is unchanged.
+pub(crate) fn map_header_paths(
+    patch_content: &str,
+    map: impl Fn(&str) -> Option<String>,
+) -> String {
+    let mapped = |path: &str| map(path.trim()).unwrap_or_else(|| path.trim().to_string());
+    patch_content
+        .split('\n')
+        .map(|line| {
+            let Some((marker, paths)) = line.split_once("File:") else {
+                return line.to_string();
+            };
+            let verb = marker
+                .strip_prefix("***")
+                .filter(|verb| verb.ends_with(char::is_whitespace))
+                .map(str::trim);
+            match (verb, paths.split_once("->")) {
+                (Some("Update" | "Add" | "Delete"), _) => {
+                    format!("{marker}File: {}", mapped(paths))
+                }
+                (Some("Move"), Some((from, to))) => {
+                    format!("{marker}File: {} -> {}", mapped(from), mapped(to))
+                }
+                _ => line.to_string(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Helper to finalize the current operation and push it to the list.
 fn finalize_op(
     current_op: &mut Option<PatchOperation>,
@@ -531,6 +562,25 @@ Heading
         assert_eq!(
             hunk_to_search_replace(&ops[0].hunks[0]),
             ("old".to_owned(), "new".to_owned())
+        );
+    }
+
+    #[test]
+    fn mapping_header_paths_changes_only_the_headers() {
+        let patch =
+            "*** Begin Patch\r\n*** Update File: a -> b.txt\r\n-*** Add File: old\n+ File: new\n\
+                     ***  Add  File:c d.txt\n+x\n*** Delete File: kept\n\
+                     *** Move File: e.txt -> f.txt\n*** Move File: lost\n\
+                     ***UpdateFile: g\n*** Copy File: h\n*** Delete File:  \n*** End Patch";
+        let mapped = map_header_paths(patch, |path| {
+            (!path.is_empty() && path != "kept").then(|| format!("/w/{path}"))
+        });
+        assert_eq!(
+            mapped,
+            "*** Begin Patch\r\n*** Update File: /w/a -> b.txt\n-*** Add File: old\n+ File: new\n\
+             ***  Add  File: /w/c d.txt\n+x\n*** Delete File: kept\n\
+             *** Move File: /w/e.txt -> /w/f.txt\n*** Move File: lost\n\
+             ***UpdateFile: g\n*** Copy File: h\n*** Delete File: \n*** End Patch"
         );
     }
 

@@ -30,6 +30,7 @@ pub mod registry;
 pub mod repo;
 pub mod rtk_filter;
 pub mod session_browsers;
+pub mod session_cwd;
 pub mod teams_pipeline;
 pub mod terminal_requirements;
 pub mod tls;

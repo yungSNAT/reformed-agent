@@ -431,6 +431,62 @@
             .contains("Command did not run."));
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn acp_file_tools_use_the_prompt_sessions_working_directory() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let config = GatewayConfig::default();
+        let backend = crate::terminal_backend::build_terminal_backend(&config);
+        let tool_registry = Arc::new(hermes_tools::ToolRegistry::new());
+        let skill_store = Arc::new(hermes_skills::FileSkillStore::new(
+            first.path().join("skills"),
+        ));
+        let skills = Arc::new(hermes_skills::SkillManager::new(skill_store));
+        hermes_tools::register_builtin_tools(&tool_registry, Arc::clone(&backend), skills);
+        let mut executor = CliAcpPromptExecutor {
+            config: Arc::new(config),
+            tool_registry,
+            terminal_backend: backend,
+            interrupts: Arc::new(Mutex::new(HashMap::new())),
+            event_sink: Arc::new(hermes_acp::EventSink::default()),
+            session_manager: Arc::new(hermes_acp::SessionManager::new()),
+        };
+        let offered = executor.current_tool_schemas();
+        let tools_in = |executor: &CliAcpPromptExecutor, cwd: &std::path::Path| {
+            let cwd = cwd.to_str().unwrap().to_owned();
+            let session = hermes_acp::SessionState::new("session".into(), cwd);
+            executor.tools_for_prompt(&session, &offered)
+        };
+        let call = |tools: &hermes_agent::agent_loop::ToolRegistry, name: &str, params| {
+            (tools.get(name).unwrap().handler)(params).unwrap()
+        };
+
+        for (folder, text) in [(&first, "first text"), (&second, "second text")] {
+            tokio::fs::write(folder.path().join("only-here.txt"), text).await.unwrap();
+            let tools = tools_in(&executor, folder.path());
+            let read = call(&tools, "read_file", serde_json::json!({"path": "only-here.txt"}));
+            assert!(read.contains(text), "{read}");
+            let written = call(
+                &tools,
+                "write_file",
+                serde_json::json!({"path": "acp-relative.txt", "content": text}),
+            );
+            assert!(written.contains("Successfully wrote"), "{written}");
+            let target = folder.path().join("acp-relative.txt");
+            assert_eq!(tokio::fs::read_to_string(target).await.unwrap(), text);
+        }
+
+        // A remote terminal has its own folders, and a relative session folder names none here.
+        let unanchored = tools_in(&executor, std::path::Path::new("."));
+        let missing = serde_json::json!({"path": "only-here.txt"});
+        assert!(!call(&unanchored, "read_file", missing.clone()).contains("first text"));
+        let mut remote = GatewayConfig::default();
+        remote.terminal.backend = hermes_config::TerminalBackendType::Docker;
+        executor.config = Arc::new(remote);
+        let remote = tools_in(&executor, first.path());
+        assert!(!call(&remote, "read_file", missing).contains("first text"));
+    }
+
     #[test]
     fn acp_prompt_executor_respects_mcp_toolset_gate() {
         let mut config = GatewayConfig::default();

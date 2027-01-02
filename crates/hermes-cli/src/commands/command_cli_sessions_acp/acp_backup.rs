@@ -263,17 +263,30 @@ impl CliAcpPromptExecutor {
         session: &hermes_acp::SessionState,
         offered: &[hermes_core::ToolSchema],
     ) -> hermes_agent::agent_loop::ToolRegistry {
-        let mut overrides = hermes_tools::ToolOverrides::new();
-        if self.config.terminal.backend == hermes_config::TerminalBackendType::Local
-            && std::path::Path::new(&session.cwd).is_absolute()
+        if self.config.terminal.backend != hermes_config::TerminalBackendType::Local
+            || !std::path::Path::new(&session.cwd).is_absolute()
         {
-            let handler = hermes_tools::tools::terminal::TerminalHandler::new(Arc::clone(
-                &self.terminal_backend,
-            ))
-            .with_session_workdir(session.cwd.clone());
-            overrides.insert("terminal".into(), Arc::new(handler));
+            return crate::app::bridge_offered_tools(&self.tool_registry, offered);
         }
-        crate::app::bridge_offered_tools_with(&self.tool_registry, offered, overrides)
+        let handler = hermes_tools::tools::terminal::TerminalHandler::new(Arc::clone(
+            &self.terminal_backend,
+        ))
+        .with_session_workdir(session.cwd.clone());
+        let terminal: Arc<dyn hermes_core::ToolHandler> = Arc::new(handler);
+        let overrides = Arc::new(hermes_tools::ToolOverrides::from([(
+            "terminal".to_string(),
+            terminal,
+        )]));
+        let registry = Arc::clone(&self.tool_registry);
+        let cwd = std::path::PathBuf::from(&session.cwd);
+        hermes_app_runtime::bridge_offered_schemas(
+            &self.tool_registry,
+            offered,
+            move |name, mut params| {
+                hermes_tools::session_cwd::resolve_call_paths(name, &mut params, &cwd);
+                Ok(registry.dispatch_with(name, params, &overrides))
+            },
+        )
     }
 
     fn current_tool_schemas(&self) -> Vec<hermes_core::ToolSchema> {
