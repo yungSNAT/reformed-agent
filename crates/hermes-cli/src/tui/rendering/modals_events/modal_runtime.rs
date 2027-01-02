@@ -236,7 +236,54 @@ pub(in crate::tui) async fn load_token_store_providers() -> HashSet<String> {
         .collect()
 }
 
-fn provider_auth_detail(provider: &str, token_store_providers: &HashSet<String>) -> String {
+fn push_unique(sources: &mut Vec<String>, label: String) {
+    if !sources.contains(&label) {
+        sources.push(label);
+    }
+}
+
+fn configured_provider_auth<'a>(
+    config: &'a hermes_config::GatewayConfig,
+    normalized: &str,
+    sources: &mut Vec<String>,
+) -> Option<&'a str> {
+    let entry = config
+        .llm_providers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(normalized))
+        .map(|(_, entry)| entry)?;
+    let env_hint = entry
+        .api_key_env
+        .as_deref()
+        .map(str::trim)
+        .filter(|var| !var.is_empty());
+    if let Some(var) =
+        env_hint.filter(|var| std::env::var(var).is_ok_and(|value| !value.trim().is_empty()))
+    {
+        push_unique(sources, format!("env:{var}"));
+    }
+    if entry
+        .api_key
+        .as_deref()
+        .and_then(hermes_agent::provider_profiles::resolve_api_key_literal_or_env_ref)
+        .is_some()
+    {
+        let label = entry
+            .api_key_env_source
+            .as_deref()
+            .map(str::trim)
+            .filter(|var| !var.is_empty())
+            .map_or_else(|| "config".to_string(), |var| format!("env:{var}"));
+        push_unique(sources, label);
+    }
+    env_hint
+}
+
+fn provider_auth_detail(
+    provider: &str,
+    config: &hermes_config::GatewayConfig,
+    token_store_providers: &HashSet<String>,
+) -> String {
     let normalized = provider.trim().to_ascii_lowercase();
     let mut sources: Vec<String> = Vec::new();
     for key in provider_env_key_hints(&normalized) {
@@ -249,6 +296,7 @@ fn provider_auth_detail(provider: &str, token_store_providers: &HashSet<String>)
             break;
         }
     }
+    let configured_hint = configured_provider_auth(config, &normalized, &mut sources);
     if token_store_providers.contains(&normalized) {
         sources.push("vault".to_string());
     }
@@ -261,9 +309,8 @@ fn provider_auth_detail(provider: &str, token_store_providers: &HashSet<String>)
     }
 
     if sources.is_empty() {
-        let setup_hint = provider_env_key_hints(&normalized)
-            .first()
-            .copied()
+        let setup_hint = configured_hint
+            .or_else(|| provider_env_key_hints(&normalized).first().copied())
             .unwrap_or("API_KEY");
         format!("auth:missing (setup: /auth {normalized} or {setup_hint})")
     } else {
@@ -309,12 +356,12 @@ pub(in crate::tui) fn format_provider_modal_detail(
 }
 
 /// The lines of the provider picker. `entries` is `None` until the model lists are here.
-async fn provider_items(entries: Option<&[ProviderCatalogEntry]>) -> Vec<PickerItem> {
+async fn provider_items(app: &App, entries: Option<&[ProviderCatalogEntry]>) -> Vec<PickerItem> {
     let token_store_providers = load_token_store_providers().await;
-    crate::model_switch::curated_provider_slugs()
-        .into_iter()
+    crate::model_switch::provider_slugs_for_config(&app.config)
+        .iter()
         .map(|provider| {
-            let auth_detail = provider_auth_detail(provider, &token_store_providers);
+            let auth_detail = provider_auth_detail(provider, &app.config, &token_store_providers);
             let description = crate::model_switch::provider_picker_description(provider);
             let detail = match entries {
                 None => format!("{description} • {auth_detail}"),
@@ -352,12 +399,12 @@ fn select_value(modal: &mut PickerModal, value: &str) {
 /// `show_provider_lists` adds them later.
 pub(in crate::tui) async fn open_model_provider_modal(state: &mut TuiState, app: &App) {
     state.provider_lists.get_or_insert_with(|| {
-        tokio::spawn(async {
-            let providers = crate::model_switch::curated_provider_slugs();
-            crate::model_switch::provider_catalog_entries(&providers).await
+        let config = app.config.clone();
+        tokio::spawn(async move {
+            crate::model_switch::provider_catalog_entries_for_config(&config).await
         })
     });
-    let items = provider_items(None).await;
+    let items = provider_items(app, None).await;
     // In the title, as a filter can hide every line.
     let title = "Select Provider (loading model lists)";
     let mut modal = PickerModal::new(PickerKind::ModelProvider, title, items);
@@ -370,7 +417,7 @@ pub(in crate::tui) async fn open_model_provider_modal(state: &mut TuiState, app:
 }
 
 /// Adds the model lists to an open provider picker once they are here, and says whether it did.
-pub(in crate::tui) async fn show_provider_lists(state: &mut TuiState) -> bool {
+pub(in crate::tui) async fn show_provider_lists(state: &mut TuiState, app: &App) -> bool {
     let Some(lists) = state.provider_lists.take_if(|lists| lists.is_finished()) else {
         return false;
     };
@@ -384,7 +431,7 @@ pub(in crate::tui) async fn show_provider_lists(state: &mut TuiState) -> bool {
     };
     modal.title = "Select Provider".to_string();
     let selected = modal.selected_item().map(|item| item.value.clone());
-    modal.items = provider_items(Some(&entries)).await;
+    modal.items = provider_items(app, Some(&entries)).await;
     modal.refresh_filter();
     select_value(modal, &selected.unwrap_or_default());
     true
@@ -392,7 +439,8 @@ pub(in crate::tui) async fn show_provider_lists(state: &mut TuiState) -> bool {
 
 /// Opens the model picker of `provider` at once. `show_provider_models` adds the models later.
 /// Opening or closing a picker drops the lookup.
-pub(in crate::tui) fn open_provider_model_modal(state: &mut TuiState, provider: &str) {
+pub(in crate::tui) fn open_provider_model_modal(state: &mut TuiState, app: &App, provider: &str) {
+    let config = app.config.clone();
     let name = provider.to_string();
     let kind = PickerKind::ModelForProvider {
         provider: name.clone(),
@@ -401,7 +449,9 @@ pub(in crate::tui) fn open_provider_model_modal(state: &mut TuiState, provider: 
     state.open_modal(PickerModal::new(kind, title, Vec::new()));
     state.provider_models = Some((
         provider.to_string(),
-        tokio::spawn(async move { crate::model_switch::provider_model_ids(&name).await }),
+        tokio::spawn(async move {
+            crate::model_switch::provider_model_ids_for_config(&name, &config).await
+        }),
     ));
 }
 
@@ -548,7 +598,7 @@ pub(in crate::tui) async fn process_modal_confirm(
     };
     match modal.kind {
         PickerKind::ModelProvider => {
-            open_provider_model_modal(state, &item.value);
+            open_provider_model_modal(state, app, &item.value);
             state.status_message = format!("Provider selected: {}", item.value);
         }
         PickerKind::ModelForProvider { provider } => {
@@ -621,6 +671,8 @@ pub(in crate::tui) async fn process_modal_confirm(
 pub(in crate::tui) const INTERRUPTED_NOTICE: &str = "[Agent execution interrupted]";
 /// What the activity list says of a stopped turn, before its duration.
 pub(in crate::tui) const INTERRUPTED_ACTIVITY: &str = "⏹ interrupted after";
+/// Matches `STREAM_RECONNECT_MARKER` emitted by `hermes-agent` before replaying a dropped stream.
+const STREAM_RECONNECT_MARKER: &str = "\n\n[connection dropped mid tool-call; reconnecting...]\n\n";
 
 fn run_error_message(error: String) -> String {
     let detail = error.trim_start_matches("LLM API error: ");
@@ -678,6 +730,16 @@ fn status_activity_message(message: &str) -> String {
         .to_string()
 }
 
+fn finish_failed_direct_run(app: &mut App, state: &mut TuiState, error: String) {
+    if let Some(unsaved_user) = app
+        .messages
+        .pop_if(|msg| msg.role == hermes_core::MessageRole::User)
+    {
+        app.push_ui_message(unsaved_user);
+    }
+    finish_failed_run(app, state, error);
+}
+
 fn finish_failed_run(app: &mut App, state: &mut TuiState, error: String) {
     let message = run_error_message(error);
     state.finish_processing_cycle("✖ failed after");
@@ -722,11 +784,9 @@ fn handle_agent_run_complete(
                 }
             }
         }
-        Err(err) => finish_failed_run(app, state, err),
+        Err(err) => finish_failed_direct_run(app, state, err),
     }
-    state.stream_buffer.clear();
-    state.stream_muted = false;
-    state.stream_needs_break = false;
+    state.reset_stream_buffer();
     state.active_tools.clear();
     state.awaiting_run_complete = false;
 }
@@ -754,9 +814,7 @@ fn handle_managed_app_run_complete(
             finish_failed_run(app, state, err);
         }
     }
-    state.stream_buffer.clear();
-    state.stream_muted = false;
-    state.stream_needs_break = false;
+    state.reset_stream_buffer();
     state.active_tools.clear();
     state.awaiting_run_complete = false;
 }
@@ -838,6 +896,42 @@ pub(in crate::tui) fn stream_chunk_has_progress(chunk: &StreamChunk) -> bool {
         || chunk.usage.is_some()
 }
 
+fn apply_stream_chunk_content(state: &mut TuiState, content: &str) {
+    if state.stream_muted {
+        return;
+    }
+    if content == STREAM_RECONNECT_MARKER {
+        let prefix_len = state
+            .stream_buffer
+            .floor_char_boundary(state.stream_turn_start);
+        state.stream_buffer.truncate(prefix_len);
+        state.stream_needs_break = prefix_len > 0;
+        state.push_activity("connection dropped mid tool-call; reconnecting...".to_string());
+        return;
+    }
+    if content.is_empty() {
+        return;
+    }
+    if state.stream_needs_break {
+        if !state.stream_buffer.is_empty() && !content.starts_with("\n\n") {
+            state.stream_buffer.push_str("\n\n");
+        }
+        state.stream_needs_break = false;
+    }
+    state.stream_buffer.push_str(content);
+    if !state.saw_first_token {
+        state.saw_first_token = true;
+        let first_token_ms = state
+            .processing_started_at
+            .map(|t| t.elapsed().as_millis())
+            .unwrap_or_default();
+        state.push_activity(format!("↧ first token in {}ms", first_token_ms));
+    }
+    if state.auto_follow_transcript {
+        state.scroll_offset = 0;
+    }
+}
+
 pub(in crate::tui) fn process_stream_lane_event(
     app: &mut App,
     state: &mut TuiState,
@@ -867,7 +961,11 @@ pub(in crate::tui) fn process_stream_lane_event(
                 state.stream_chunk_count = state.stream_chunk_count.saturating_add(1);
             }
             if let Some(delta) = chunk.delta {
-                if let Some(content) = delta.content.as_ref().filter(|text| !text.is_empty()) {
+                if let Some(content) = delta
+                    .content
+                    .as_ref()
+                    .filter(|text| text.as_str() != STREAM_RECONNECT_MARKER)
+                {
                     state.stream_char_count = state
                         .stream_char_count
                         .saturating_add(content.chars().count());
@@ -881,6 +979,7 @@ pub(in crate::tui) fn process_stream_lane_event(
                                 .and_then(|v| v.as_bool())
                                 .unwrap_or(false);
                         } else if control == "stream_break" {
+                            state.stream_turn_start = state.stream_buffer.len();
                             state.stream_needs_break = true;
                         }
                     }
@@ -1025,24 +1124,7 @@ pub(in crate::tui) fn process_stream_lane_event(
                     }
                 }
                 if let Some(content) = delta.content {
-                    if !state.stream_muted {
-                        if state.stream_needs_break {
-                            state.stream_buffer.push_str("\n\n");
-                            state.stream_needs_break = false;
-                        }
-                        state.stream_buffer.push_str(&content);
-                        if !state.saw_first_token {
-                            state.saw_first_token = true;
-                            let first_token_ms = state
-                                .processing_started_at
-                                .map(|t| t.elapsed().as_millis())
-                                .unwrap_or_default();
-                            state.push_activity(format!("↧ first token in {}ms", first_token_ms));
-                        }
-                        if state.auto_follow_transcript {
-                            state.scroll_offset = 0;
-                        }
-                    }
+                    apply_stream_chunk_content(state, &content);
                 }
             }
             if let Some(usage) = chunk.usage {
@@ -1074,9 +1156,7 @@ pub(in crate::tui) fn process_stream_lane_event(
                 state.status_message = "Finalizing response…".to_string();
             } else {
                 state.finish_processing_cycle("✔ completed in");
-                state.stream_buffer.clear();
-                state.stream_muted = false;
-                state.stream_needs_break = false;
+                state.reset_stream_buffer();
                 state.active_tools.clear();
                 state.status_message.clear();
             }

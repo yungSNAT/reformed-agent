@@ -391,9 +391,12 @@ pub(super) fn stage(plan: &[RestoreItem], staging: &Path) -> Result<(), String> 
                 }
                 Ok(())
             })
-            .and_then(|()| match item.is_db && item.dst.exists() {
-                true => copy_db_file(&item.dst, &old),
-                false => Ok(()),
+            .and_then(|()| {
+                if item.is_db && item.dst.exists() {
+                    copy_db_file(&item.dst, &old)
+                } else {
+                    Ok(())
+                }
             })
             .map_err(|e| format!("'{}' could not be staged ({e})", printable(&item.rel)))?;
     }
@@ -435,9 +438,12 @@ fn move_one(
             _ => Ok(()),
         })
         .and_then(|()| fault("move", rel))
-        .and_then(|()| match db {
-            true => db_into(&new, READ, dst, live_flags()),
-            false => fs::rename(&new, dst),
+        .and_then(|()| {
+            if db {
+                db_into(&new, READ, dst, live_flags())
+            } else {
+                fs::rename(&new, dst)
+            }
         });
     if let Err(e) = moved {
         // A failed backup step leaves the live database as it was; anything else goes back.

@@ -85,7 +85,8 @@ impl AgentLoop {
         }
     }
 
-    /// Try to repair an unknown tool name via case-insensitive or substring matching.
+    /// Try to repair an unknown tool name via case-insensitive or substring matching. A name that
+    /// several tools contain is left alone, as the registry lists its names in no fixed order.
     /// Returns `true` if the tool call was repaired.
     fn repair_tool_call(&self, tc: &mut ToolCall) -> bool {
         if self.tool_registry.get(&tc.function.name).is_some() {
@@ -110,10 +111,11 @@ impl AgentLoop {
             return true;
         }
 
-        if let Some(name) = names
-            .iter()
-            .find(|n| n.to_lowercase().contains(&target) || target.contains(&n.to_lowercase()))
-        {
+        let mut similar = names.iter().filter(|n| {
+            let name = n.to_lowercase();
+            name.contains(&target) || target.contains(&name)
+        });
+        if let (Some(name), None) = (similar.next(), similar.next()) {
             tracing::info!(
                 "Repaired tool call (fuzzy): '{}' → '{}'",
                 tc.function.name,
@@ -526,6 +528,17 @@ impl AgentLoop {
         }
     }
 
+    /// Whether a typical request is known to cost more on `model`.
+    fn costs_more_than_primary(&self, model: &str) -> bool {
+        let usage = UsageStats {
+            prompt_tokens: 10_000,
+            completion_tokens: 1_000,
+            ..UsageStats::default()
+        };
+        let price = |model: &str| estimate_usage_cost_usd(&usage, model, &self.config);
+        (price(model).zip(price(&self.config.model))).is_some_and(|(new, now)| new > now)
+    }
+
     /// Resolve the model used for automatic degradation when nearing
     /// `max_cost_usd`.
     fn resolve_cost_degrade_model(&self) -> Option<String> {
@@ -535,12 +548,13 @@ impl AgentLoop {
             }
         }
         if let Some(ref m) = self.config.retry.fallback_model {
-            if !m.trim().is_empty() {
+            if !m.trim().is_empty() && !self.costs_more_than_primary(m.trim()) {
                 return Some(m.trim().to_string());
             }
         }
         let (primary_provider, _) = self.extract_provider_and_model(self.config.model.as_str());
         Self::builtin_degrade_model(primary_provider.as_str(), self.config.model.as_str())
+            .filter(|model| !self.costs_more_than_primary(model))
     }
 
     const BUILTIN_DEGRADE_MODEL: &'static str = "openai:gpt-6-luna";
@@ -643,8 +657,7 @@ impl AgentLoop {
     /// The reply that took the spend to the cap is paid for: keep its text, without the tool
     /// calls that will not run (declared or written as text), so the caller can show and save it.
     fn keep_capped_reply(ctx: &mut ContextManager, reply: &Message) {
-        let (mut reply, _, _) = Self::coerce_textual_tool_calls(reply.clone());
-        reply.tool_calls = None;
+        let reply = Self::without_tool_calls(reply.clone());
         if reply
             .content
             .as_deref()
@@ -668,7 +681,16 @@ impl AgentLoop {
         );
         tokio::select! {
             biased;
-            reply = request => reply.map(|response| response.message),
+            reply = request => reply.map(|response| {
+                // Its tool calls will not run, and the history can't keep a call without a result.
+                let mut summary = Self::without_tool_calls(response.message);
+                let text = summary.content.get_or_insert_default();
+                if text.trim().is_empty() {
+                    // A caller would show an older answer.
+                    *text = "Stopped before a final answer.".to_string();
+                }
+                summary
+            }),
             () = self.interrupt.interrupted() => Err(AgentError::Interrupted { message: None }),
         }
     }

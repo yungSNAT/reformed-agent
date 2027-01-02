@@ -502,6 +502,31 @@ mod tests {
     }
 
     #[test]
+    fn a_fallback_name_keeps_the_part_after_its_colon() {
+        let _guard = env_test_lock();
+        let _env = EnvSnapshot::capture(&["HERMES_FALLBACK_MODELS", "HERMES_FALLBACK_MODEL"]);
+        std::env::remove_var("HERMES_FALLBACK_MODELS");
+        std::env::remove_var("HERMES_FALLBACK_MODEL");
+        for (model, fallback, expected) in [
+            (
+                "openrouter:openai/gpt-5.5",
+                "deepseek/deepseek-r1:free",
+                "openrouter:deepseek/deepseek-r1:free",
+            ),
+            ("ollama:llama3.1:8b", "qwen3:8b", "ollama:qwen3:8b"),
+        ] {
+            let cfg = GatewayConfig {
+                model: Some(model.to_string()),
+                fallback_models: vec![fallback.to_string()],
+                ..GatewayConfig::default()
+            };
+            let retry = build_agent_config(&cfg, model).retry;
+            assert_eq!(retry.fallback_models, [expected]);
+            assert_eq!(retry.fallback_model.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
     fn test_build_agent_config_env_failover_overrides_config() {
         let _guard = env_test_lock();
         let _env = EnvSnapshot::capture(&["HERMES_FALLBACK_MODELS", "HERMES_FALLBACK_MODEL"]);

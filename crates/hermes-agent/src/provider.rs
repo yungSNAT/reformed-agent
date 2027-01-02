@@ -41,7 +41,9 @@ use crate::agent_loop::cut_reply::asks_for_rest;
 use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
 use crate::provider_profiles;
 use crate::rate_limit::RateLimitTracker;
-use crate::tool_call_args::arguments_value_to_string;
+use crate::tool_call_args::{
+    arguments_end_early, arguments_value_to_string, can_cut_a_call, mark_last_call_unfinished,
+};
 
 mod redirect_guard;
 mod strict_tool_call;
@@ -69,7 +71,11 @@ pub const PROMPT_CACHE_TTL_KEY: &str = "prompt_cache_ttl";
 pub(crate) fn is_local_control_key(key: &str) -> bool {
     matches!(
         key,
-        "strict_tool_calls" | "strict_api" | "provider_strict" | PROMPT_CACHE_TTL_KEY
+        "strict_tool_calls"
+            | "strict_api"
+            | "provider_strict"
+            | "supports_vision"
+            | PROMPT_CACHE_TTL_KEY
     )
 }
 pub const OPENAI_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";

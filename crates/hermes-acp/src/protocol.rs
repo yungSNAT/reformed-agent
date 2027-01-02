@@ -9,6 +9,14 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+fn deserialize_request_id<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // A present JSON null is an explicit request ID, not a missing ID.
+    Ok(Some(Value::deserialize(deserializer)?))
+}
+
 // ---------------------------------------------------------------------------
 // JSON-RPC envelope
 // ---------------------------------------------------------------------------
@@ -17,6 +25,11 @@ use serde_json::Value;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AcpRequest {
     pub jsonrpc: String,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_request_id",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub id: Option<Value>,
     pub method: String,
     pub params: Option<Value>,
@@ -551,6 +564,28 @@ mod tests {
         let json = serde_json::to_string(&req).unwrap();
         let back: AcpRequest = serde_json::from_str(&json).unwrap();
         assert_eq!(back.method, "prompt");
+    }
+
+    #[test]
+    fn acp_request_distinguishes_missing_and_null_ids() {
+        let notification: AcpRequest = serde_json::from_value(serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/cancel"
+        }))
+        .unwrap();
+        assert!(notification.id.is_none());
+        let serialized = serde_json::to_value(&notification).unwrap();
+        assert!(serialized.get("id").is_none());
+
+        let request: AcpRequest = serde_json::from_value(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": null,
+            "method": "status.get"
+        }))
+        .unwrap();
+        assert_eq!(request.id, Some(serde_json::Value::Null));
+        let serialized = serde_json::to_value(&request).unwrap();
+        assert!(serialized.get("id").unwrap().is_null());
     }
 
     #[test]

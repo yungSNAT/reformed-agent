@@ -90,7 +90,9 @@ const ROLE_LABELS = { user: "You", assistant: "Assistant", system: "Notice", err
 
 /**
  * @typedef {{
- *   providers: Array<{ slug: string; source: string; models: string[] }>;
+ *   providers: Array<{ slug: string; source: string; models: string[]; suggestions?: string[] }>;
+ *   picker_scope?: string;
+ *   pendingModel?: string;
  *   provider: string;
  *   model: string;
  *   session: {
@@ -308,6 +310,257 @@ function announce(message, area = "sr-live") {
     live.textContent = message;
   }
 }
+
+// The images in the message box. Each chat has its own, because an image goes only to the chat that
+// it was added in. They stay in this window until Send, and no file keeps them.
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"];
+const MEGABYTE = 1024 * 1024;
+// The gateway keeps this many for a chat, and this much. The limit for 1 image is the app's own, below
+// the gateway's 25 MiB.
+const MAX_IMAGES = 16;
+const MAX_IMAGES_SIZE = 64 * MEGABYTE;
+const MAX_IMAGE_SIZE = 11 * MEGABYTE;
+const IMAGES_STAY = "The images that you added stay in the chat where you added them.";
+
+function imageLimit(images) {
+  if (images.length > MAX_IMAGES) return "A message can have up to 16 images.";
+  const together = images.reduce((sum, image) => sum + image.size, 0);
+  return together > MAX_IMAGES_SIZE ? "The images in a message can have up to 64 MB together." : "";
+}
+
+function imageRefusal({ type, size }, images) {
+  if (!IMAGE_TYPES.includes(type)) return "It is not a PNG, JPEG, GIF, WebP or BMP image.";
+  if (size === 0) return "It is empty.";
+  if (size > MAX_IMAGE_SIZE) return "It is larger than 11 MB.";
+  if (images.length >= MAX_IMAGES) return "A message can have up to 16 images.";
+  const together = images.reduce((sum, image) => sum + image.size, size);
+  return together > MAX_IMAGES_SIZE ? "The images in a message can have up to 64 MB together." : "";
+}
+
+function readImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+function imageElement(image, alt) {
+  const el = document.createElement("img");
+  el.alt = alt;
+  if (image.url) el.src = image.url;
+  // Dropped on the message box, it would be added again.
+  el.draggable = false;
+  return el;
+}
+
+const imageBoxes = new Map();
+let imagesShown = null;
+// How many images of the text in the message box went when the app closed.
+let lostImages = 0;
+
+function boxOf(id) {
+  if (!imageBoxes.has(id)) imageBoxes.set(id, { images: [], note: "" });
+  return imageBoxes.get(id);
+}
+
+function lostNote(count) {
+  const what = count === 1 ? "The image that you added was" : `The ${count} images that you added were`;
+  return `${what} not kept when the app closed. Add ${count === 1 ? "it" : "them"} again before you send.`;
+}
+
+function removeImage(image) {
+  const box = boxOf(imagesShown);
+  const at = box.images.indexOf(image);
+  box.images.splice(at, 1);
+  box.note = imageLimit(box.images);
+  drawImages();
+  saveUnsentSoon();
+  const next = box.images[at] ?? box.images[at - 1];
+  // Never the message box, where an Enter meant for this button would send the text in it.
+  (next ? next.el.querySelector("button") : document.getElementById("chat-image-btn")).focus();
+  announce(`\u2018${image.name}\u2019 removed.`);
+}
+
+function imageChip(image) {
+  const el = document.createElement("li");
+  const name = document.createElement("span");
+  name.textContent = image.name;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn-secondary";
+  button.textContent = "Remove";
+  button.setAttribute("aria-label", `Remove ${image.name}`);
+  button.addEventListener("click", () => removeImage(image));
+  el.append(imageElement(image, ""), name, button);
+  return el;
+}
+
+// Keeps what is already there, or a button in it would lose its focus.
+function drawImages() {
+  const { images, note } = boxOf(imagesShown);
+  const list = document.getElementById("chat-images");
+  for (const el of [...list.children]) {
+    if (!images.some((image) => image.el === el)) el.remove();
+  }
+  for (const image of images) {
+    image.el ??= imageChip(image);
+    if (image.el.parentNode !== list) list.append(image.el);
+  }
+  list.hidden = images.length === 0;
+  const noteEl = document.getElementById("chat-images-note");
+  const text = [note, lostImages > 0 && lostNote(lostImages)].filter(Boolean).join(" ");
+  if (noteEl.textContent !== text) noteEl.textContent = text;
+  noteEl.hidden = !text;
+}
+
+// Says whether the image is ready to send.
+async function loadImage(image, file) {
+  try {
+    image.url = await readImage(file);
+  } catch {
+    return false;
+  }
+  image.el.querySelector("img").src = image.url;
+  return true;
+}
+
+async function addImages(files) {
+  const box = boxOf(appState.activeSessionId);
+  // Until its first message has made a new chat, or another one is open, an image has no chat.
+  if (openingChat() || appState.pendingSend?.targetSessionId === null) {
+    box.note = "Not added. Wait until the chat is open, then add the image again.";
+    drawImages();
+    return;
+  }
+  lostImages = 0;
+  const refused = [];
+  const refuse = ({ name }, why) => refused.push(`\u2018${name}\u2019 was not added. ${why}`);
+  const added = [];
+  for (const file of files) {
+    const why = imageRefusal(file, box.images);
+    if (why) {
+      refuse(file, why);
+      continue;
+    }
+    const image = { name: file.name, size: file.size, url: "" };
+    box.images.push(image);
+    added.push([image, file]);
+  }
+  drawImages();
+  const loaded = await Promise.all(added.map(([image, file]) => loadImage(image, file)));
+  const failed = added.filter((_, at) => !loaded[at]);
+  box.images = box.images.filter((image) => !failed.some(([other]) => other === image));
+  for (const [, file] of failed) refuse(file, "The app could not read it.");
+  const count = added.length - failed.length;
+  box.note = refused.join(" ");
+  drawImages();
+  saveUnsentSoon();
+  if (count > 0) announce(count === 1 ? "1 image added." : `${count} images added.`);
+}
+
+const hasFiles = ({ dataTransfer }) => Boolean(dataTransfer?.types.includes("Files"));
+
+// A file that lands beside the message box would open in the window in place of the app.
+function wireDrop() {
+  const form = document.getElementById("chat-form");
+  const mark = (over) => form.classList.toggle("drop-target", over);
+  window.addEventListener("dragover", (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    const over = form.contains(event.target);
+    event.dataTransfer.dropEffect = over ? "copy" : "none";
+    mark(over);
+  });
+  window.addEventListener("dragleave", ({ relatedTarget }) => {
+    if (!relatedTarget) mark(false);
+  });
+  window.addEventListener("drop", (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    mark(false);
+    if (form.contains(event.target)) void addImages([...event.dataTransfer.files]);
+  });
+}
+
+const imageBox = {
+  lostNote,
+  holds: (id) => boxOf(id).images.length > 0,
+  loading: (id) => boxOf(id).images.some(({ url }) => !url),
+  overLimit: (id) => imageLimit(boxOf(id).images),
+  count: () => [...imageBoxes.values()].reduce((sum, { images }) => sum + images.length, lostImages),
+  base64: (images) => images.map(({ url }) => url.slice(url.indexOf(",") + 1)),
+
+  show(id) {
+    if (id !== imagesShown) {
+      const left = boxOf(imagesShown);
+      left.note = "";
+      if (left.images.length > 0) boxOf(id).note = IMAGES_STAY;
+      imagesShown = id;
+    }
+    drawImages();
+  },
+
+  // The images that go with the message being sent.
+  take(id) {
+    const box = boxOf(id);
+    const { images } = box;
+    Object.assign(box, { images: [], note: "" });
+    lostImages = 0;
+    drawImages();
+    return images;
+  },
+
+  // Puts back the images of a message whose text is back in the message box.
+  put(id, { images, imagesLost }) {
+    const box = boxOf(id);
+    box.images.push(...images);
+    box.note = imageLimit(box.images);
+    lostImages += imagesLost;
+    drawImages();
+  },
+
+  // The text that had the lost images is gone too.
+  forget() {
+    lostImages = 0;
+    drawImages();
+  },
+
+  // Another chat takes the place of an empty one that the gateway did not keep.
+  move(from, to) {
+    const box = boxOf(from);
+    box.images.unshift(...boxOf(to).images);
+    imageBoxes.delete(from);
+    imageBoxes.set(to, box);
+    imagesShown = to;
+  },
+
+  pictures(images) {
+    const el = document.createElement("div");
+    el.className = "message-images";
+    el.append(...images.map((image) => imageElement(image, image.name)));
+    return el;
+  },
+
+  wire() {
+    const picker = document.getElementById("chat-image-input");
+    document.getElementById("chat-image-btn").addEventListener("click", () => picker.click());
+    picker.addEventListener("change", () => {
+      void addImages([...picker.files]);
+      // Without this, the same file could not be chosen again after it was removed.
+      picker.value = "";
+    });
+    document.getElementById("chat-input").addEventListener("paste", (event) => {
+      const { types, files } = event.clipboardData;
+      // Documents and tables offer their text and a picture of it, and the text is what was meant.
+      if (types.includes("text/plain") || files.length === 0) return;
+      event.preventDefault();
+      void addImages([...files]);
+    });
+    wireDrop();
+  },
+};
 
 const unsentNews = new Set();
 
@@ -944,6 +1197,310 @@ function qualifiedModel(provider, model) {
   return model.startsWith(`${provider}:`) ? model : `${provider}:${model}`;
 }
 
+function validModelId(id) {
+  return Boolean(id) && !/^:|:$|\s/.test(id);
+}
+
+// The profile key arrives with the catalogue. Wait before the first send only on devices
+// where a choice might need restoring. Until then, never read another profile's choice.
+function hasModelChoice() {
+  if (appState.manualGateway) return false;
+  try {
+    return Object.keys(localStorage).some((key) => key.startsWith("model-choice:"));
+  } catch {
+    return false;
+  }
+}
+
+function listsModel({ slug, models }, value) {
+  return models.some((id) => qualifiedModel(slug, id) === value);
+}
+
+function pickerScope(settings = appState.chatSettings) {
+  return appState.manualGateway ? "" : settings?.picker_scope || "";
+}
+
+// Keep a typed ID even if its provider lists other models. Drop a listed model that disappeared.
+function lastModel(settings) {
+  const scope = pickerScope(settings);
+  if (!scope) return "";
+  const { providers } = settings;
+  try {
+    const { model, custom } = JSON.parse(localStorage.getItem(`model-choice:${scope}`) || "{}");
+    return typeof model === "string" && providers.some((provider) =>
+      model.startsWith(`${provider.slug}:`) && validModelId(model.slice(provider.slug.length + 1)) &&
+      (custom === true || listsModel(provider, model))
+    ) ? model : "";
+  } catch {
+    return "";
+  }
+}
+
+function rememberModel(settings, model) {
+  const scope = pickerScope(settings);
+  if (!scope) return "";
+  const { providers } = settings;
+  try {
+    const key = `model-choice:${scope}`;
+    if (model) {
+      const custom = !providers.some((provider) => listsModel(provider, model));
+      localStorage.setItem(key, JSON.stringify({ model, custom }));
+    } else localStorage.removeItem(key);
+    return "";
+  } catch {
+    return "The model changed in this chat, but this device could not save the choice for new chats.";
+  }
+}
+
+function favouriteKey() {
+  const scope = pickerScope();
+  return scope && `model-favourites:${scope}`;
+}
+
+function savedFavourites() {
+  const key = favouriteKey();
+  if (!key) return new Set();
+  try {
+    const values = JSON.parse(localStorage.getItem(key) || "[]");
+    return new Set(values.filter((id) => typeof id === "string" && id.includes(":")));
+  } catch {
+    return new Set();
+  }
+}
+
+function addProviderModelChoices(choices, { slug, models, suggestions = [] }, favourites) {
+  for (const name of models) choices.set(qualifiedModel(slug, name), slug);
+  for (const name of suggestions) choices.set(qualifiedModel(slug, name), `${slug} suggestions`);
+  // Keep a starred custom ID as long as its provider is still listed.
+  for (const id of favourites) {
+    if (id.startsWith(`${slug}:`) && !choices.has(id)) choices.set(id, slug);
+  }
+}
+
+function collectModelChoices(settings, favourites) {
+  const choices = new Map();
+  for (const provider of settings?.providers ?? []) {
+    addProviderModelChoices(choices, provider, favourites);
+  }
+  const own = settings?.pendingModel || settings?.session?.override.model;
+  if (own && !choices.has(own)) choices.set(own, "This chat");
+  return choices;
+}
+
+function modelChoiceLabel(settings, value) {
+  if (value) return value;
+  return settings?.model
+    ? `Default (${qualifiedModel(settings.provider, settings.model)})`
+    : "Default";
+}
+
+function modelChoices(query = "") {
+  const settings = appState.chatSettings;
+  const favourites = savedFavourites();
+  const choices = collectModelChoices(settings, favourites);
+  const terms = query.toLowerCase().split(/\s+/);
+  const ordered = query ? choices.keys() : new Set([...favourites, "", ...choices.keys()]);
+  const groups = new Map();
+  for (const value of ordered) {
+    if (value && !choices.has(value)) continue;
+    const name = value.toLowerCase();
+    if (!terms.every((term) => name.includes(term))) continue;
+    const starred = favourites.has(value);
+    const group = !query && starred ? "Favourites" : choices.get(value) || "";
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push({ value, label: modelChoiceLabel(settings, value), starred });
+  }
+  return groups;
+}
+
+function fillModelSelect() {
+  const select = document.getElementById("chat-model");
+  select.replaceChildren();
+  for (const [name, models] of modelChoices()) {
+    if (!name) {
+      select.prepend(new Option(models[0].label, ""));
+      continue;
+    }
+    const group = document.createElement("optgroup");
+    group.label = name;
+    for (const { label, value } of models) group.append(new Option(label, value));
+    select.append(group);
+  }
+  const settings = appState.chatSettings;
+  select.value = settings?.pendingModel || settings?.session?.override.model || "";
+  select.title = select.selectedOptions[0].textContent;
+}
+
+function modelRow({ value, label, starred }, current) {
+  const row = document.createElement("div");
+  row.className = "model-row";
+  const choice = document.createElement("button");
+  choice.className = "model-choice";
+  choice.value = value;
+  choice.textContent = label;
+  if (value === current) {
+    choice.setAttribute("aria-current", "true");
+    choice.append(" (current)");
+  }
+  row.append(choice);
+  if (value && favouriteKey()) {
+    const star = document.createElement("button");
+    star.textContent = starred ? "★" : "☆";
+    star.setAttribute("aria-label", `Favourite ${value}`);
+    star.setAttribute("aria-pressed", String(starred));
+    star.value = value;
+    row.append(star);
+  }
+  return row;
+}
+
+function chooseModelChoice(picker, value) {
+  if (!picker.dialog.open) return;
+  picker.dialog.close();
+  if (value !== picker.select.value) void changeChatSetting("model", value, picker.select.id);
+  else renderChatSettings(rememberModel(appState.chatSettings, value));
+}
+
+function toggleModelFavourite(picker, value) {
+  const key = favouriteKey();
+  if (!key) return;
+  const favourites = savedFavourites();
+  if (!favourites.delete(value)) favourites.add(value);
+  try {
+    localStorage.setItem(key, JSON.stringify([...favourites]));
+  } catch {
+    picker.storageError.textContent = "Could not save favourites on this device.";
+    picker.storageError.hidden = false;
+    return;
+  }
+  picker.storageError.hidden = true;
+  fillModelSelect();
+  drawModelPicker(picker);
+}
+
+function drawModelPicker(picker) {
+  picker.results.scrollTop = 0;
+  const query = picker.search.value.trim();
+  const groups = modelChoices(query);
+  // Consecutive keystrokes can still match a provider's entire catalogue.
+  const key = query && JSON.stringify([picker.select.value, ...groups]);
+  if (key && key === picker.lastResults) return;
+  picker.lastResults = key;
+  const list = document.createDocumentFragment();
+  let matches = 0;
+  for (const [name, models] of groups) {
+    if (name) {
+      const heading = document.createElement("h3");
+      heading.textContent = name;
+      list.append(heading);
+    }
+    for (const model of models) list.append(modelRow(model, picker.select.value));
+    matches += models.length;
+  }
+  picker.results.replaceChildren(list);
+  picker.count.textContent = matches
+    ? `${matches} ${matches === 1 ? "choice" : "choices"}`
+    : "No models match. Try another name.";
+}
+
+function openModelPicker(picker) {
+  if (savingChatSetting()) return;
+  picker.search.value = "";
+  picker.storageError.hidden = true;
+  document.getElementById("model-keys").textContent = favouriteKey()
+    ? "Enter selects the first match. Shift+Enter stars it. New chats remember your choice on this device."
+    : "Enter selects the first match for this chat.";
+  const { providers, provider: defaultProvider } = appState.chatSettings;
+  const current = picker.select.value.split(":", 1)[0] || defaultProvider;
+  picker.provider.replaceChildren(...providers.map(({ slug }) => new Option(slug, slug, false, slug === current)));
+  const custom = document.getElementById("model-custom");
+  custom.hidden = providers.length === 0;
+  custom.open = !providers.some(({ models, suggestions }) => models.length || suggestions?.length);
+  picker.modelId.value = "";
+  picker.modelId.setCustomValidity("");
+  drawModelPicker(picker);
+  picker.dialog.showModal();
+  // The hidden list ignores scroll changes until the dialog opens.
+  picker.results.scrollTop = 0;
+  picker.search.focus();
+}
+
+function ignoreModelPickerKey(picker, event) {
+  if (!picker.dialog.open || event.isComposing || event.keyCode === 229) return true;
+  if (event.key === "Enter" && event.repeat) {
+    event.preventDefault();
+    return true;
+  }
+  return event.target !== picker.search && !picker.results.contains(event.target);
+}
+
+function handleModelPickerEnter(picker, event) {
+  event.preventDefault();
+  const option = event.target === picker.search ? picker.results.querySelector(".model-choice") : event.target;
+  if (!event.shiftKey) {
+    option?.click();
+    return;
+  }
+  if (option?.value) toggleModelFavourite(picker, option.value);
+  picker.search.focus();
+}
+
+function moveModelPickerFocus(picker, event) {
+  event.preventDefault();
+  const step = event.key === "ArrowDown" ? 1 : -1;
+  const choices = Array.from(picker.results.querySelectorAll(".model-choice"));
+  const index = choices.indexOf(event.target.closest(".model-row")?.firstElementChild) + step;
+  (choices[index] ?? picker.search).focus();
+}
+
+function handleModelPickerKey(picker, event) {
+  if (ignoreModelPickerKey(picker, event)) return;
+  if (event.key === "Enter" && (event.target === picker.search || event.shiftKey)) {
+    handleModelPickerEnter(picker, event);
+  } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    moveModelPickerFocus(picker, event);
+  }
+}
+
+function wireModelPicker() {
+  const picker = {
+    dialog: document.getElementById("model-picker"),
+    search: document.getElementById("model-filter"),
+    results: document.getElementById("model-results"),
+    count: document.getElementById("model-count"),
+    provider: document.getElementById("model-provider"),
+    modelId: document.getElementById("model-id"),
+    storageError: document.getElementById("model-storage-error"),
+    select: document.getElementById("chat-model"),
+    lastResults: undefined,
+  };
+  document.getElementById("find-model").addEventListener("click", () => openModelPicker(picker));
+  picker.search.addEventListener("input", () => drawModelPicker(picker));
+  document.getElementById("model-cancel").addEventListener("click", () => picker.dialog.close());
+  picker.modelId.addEventListener("input", () => picker.modelId.setCustomValidity(""));
+  picker.provider.addEventListener("change", () => picker.modelId.setCustomValidity(""));
+  document.getElementById("model-by-id").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const value = qualifiedModel(picker.provider.value, picker.modelId.value.trim());
+    if (!validModelId(value.slice(picker.provider.value.length + 1))) {
+      picker.modelId.setCustomValidity("Enter a model ID without spaces, such as llama3:8b.");
+      picker.modelId.reportValidity();
+      return;
+    }
+    chooseModelChoice(picker, value);
+  });
+  picker.results.addEventListener("click", (event) => {
+    if (!picker.dialog.open) return;
+    const button = event.target.closest("button");
+    if (!button) return;
+    if (button.hasAttribute("aria-pressed") || (button.value && event.shiftKey)) {
+      toggleModelFavourite(picker, button.value);
+      picker.search.focus();
+    } else chooseModelChoice(picker, button.value);
+  });
+  picker.dialog.addEventListener("keydown", (event) => handleModelPickerKey(picker, event));
+}
+
 function fillChatSelect(select, defaultLabel, values, chosen) {
   const options = [["", defaultLabel]];
   for (const value of new Set(chosen ? [...values, chosen] : values)) {
@@ -967,12 +1524,7 @@ function renderChatSettings(error = "") {
   const settings = appState.chatSettings;
   const own = settings?.session?.override;
   const providers = settings?.providers ?? [];
-  fillChatSelect(
-    document.getElementById("chat-model"),
-    settings?.model ? `Default (${qualifiedModel(settings.provider, settings.model)})` : "Default",
-    providers.flatMap(({ slug, models }) => models.map((model) => qualifiedModel(slug, model))),
-    own?.model
-  );
+  fillModelSelect();
   fillChatSelect(
     document.getElementById("chat-effort"),
     "Automatic",
@@ -980,8 +1532,13 @@ function renderChatSettings(error = "") {
     own?.reasoning_effort
   );
   const hints = [];
-  if (settings && !providers.some(({ models }) => models.length)) {
+  if (settings && !providers.length) {
     hints.push("To use another model in this chat, name it under Model provider in Gateway.");
+  } else if (settings && !providers.some(({ models, suggestions }) => models.length || suggestions?.length)) {
+    hints.push("Choose Find to enter a model ID for your provider.");
+  }
+  if (settings?.pendingModel) {
+    hints.push("The next message will try your last choice on this device. Choose Default to clear it.");
   }
   if (settings?.session?.supported_efforts.length === 0 && (own.model || settings.model)) {
     hints.push("This model reports no effort levels.");
@@ -1020,18 +1577,37 @@ function syncChatSettings() {
   const effort = document.getElementById("chat-effort");
   // A list stays on during its own save, or the next key press would miss it.
   model.disabled = off || !["", model.id].includes(busy);
+  const find = document.getElementById("find-model");
+  find.disabled = model.disabled;
+  find.setAttribute("aria-disabled", String(model.disabled || Boolean(busy)));
+  const picker = document.getElementById("model-picker");
+  if (find.disabled && picker.open) picker.close();
   effort.disabled = off || !["", effort.id].includes(busy) || effort.options.length === 1;
   document.getElementById("chat-send-btn").disabled = !gatewayConnected || sendingIsOff();
   // What kept a waiting message back may be over.
   settleAllWaiting();
 }
 
+function chatSettingsLoadState(needsModel) {
+  if (!appState.gatewayConnected) return "";
+  return needsModel ? "restoring" : "loading";
+}
+
+function applyPendingModel(settings, retryModel) {
+  if (!settings.session && appState.activeSessionId === null) {
+    settings.pendingModel = lastModel(settings);
+  } else if (retryModel && settings.session?.override.model !== retryModel) {
+    settings.pendingModel = retryModel;
+  }
+}
+
 // Shows `error` from an earlier step until the next load. Resolves to the text shown,
 // or to null when a later load or save took over.
-async function loadChatSettings(error = "") {
+async function loadChatSettings(error = "", retryModel = "") {
   const generation = ++appState.chatSettingsGen;
   appState.chatSettings = null;
-  appState.chatSettingsBusy = appState.gatewayConnected ? "loading" : "";
+  const needsModel = Boolean(retryModel) || (appState.activeSessionId === null && hasModelChoice());
+  appState.chatSettingsBusy = chatSettingsLoadState(needsModel);
   // The last chat's choices must not show whilst this chat's load.
   renderChatSettings(error);
   syncChatSettings();
@@ -1041,6 +1617,7 @@ async function loadChatSettings(error = "") {
         sessionId: appState.activeSessionId,
       });
       if (generation !== appState.chatSettingsGen) return null;
+      applyPendingModel(settings, retryModel);
       appState.chatSettings = settings;
     } catch (err) {
       if (generation !== appState.chatSettingsGen) return null;
@@ -1048,6 +1625,11 @@ async function loadChatSettings(error = "") {
         (error && " ") +
         `Could not load the model settings: ${sentence(String(err))} ` +
         "Open the chat again or choose New chat to retry.";
+      if (needsModel) {
+        renderChatSettings(error);
+        syncChatSettings();
+        return error;
+      }
     }
   }
   appState.chatSettingsBusy = "";
@@ -1056,9 +1638,37 @@ async function loadChatSettings(error = "") {
   return error;
 }
 
+function chatSettingOutcome(setting, source, choice, restoring, update) {
+  let error = "";
+  if (restoring && update.session.override.model !== choice) {
+    error = "The gateway did not select your saved model. Try again or choose another model.";
+  } else if (!update.error) {
+    appState.chatSettings.pendingModel = "";
+  }
+  if (!update.error && source === "chat-model") {
+    error = rememberModel(appState.chatSettings, update.session.override.model);
+  }
+  if (update.error) {
+    error = `Could not change this setting: ${sentence(update.error)}`;
+    if (setting === "model" && update.session.override.reasoning_effort) {
+      error += " Set Effort to Automatic, then choose the model again.";
+    }
+  }
+  return error;
+}
+
+function movePendingImages(sessionId) {
+  if (appState.activeSessionId === null) imageBox.move(null, sessionId);
+}
+
 // Resolves to the error shown, empty when the gateway applied the change, or to null when
 // another chat is on screen by then. `source` is the id of the list that made the choice.
 async function changeChatSetting(setting, value, source = "saving") {
+  // An effort change creates a session too. Its supported levels depend on the model.
+  if (setting === "reasoning_effort" && appState.chatSettings?.pendingModel) {
+    const result = await changeChatSetting("model", appState.chatSettings.pendingModel);
+    if (result !== "") return result;
+  }
   appState.nextChoice = value;
   if (savingChatSetting()) return null;
   const generation = ++appState.chatSettingsGen;
@@ -1084,18 +1694,16 @@ async function changeChatSetting(setting, value, source = "saving") {
         value: choice,
       });
       if (generation !== appState.chatSettingsGen) return null;
+      movePendingImages(update.session.session_id);
       appState.activeSessionId = update.session.session_id;
       appState.chatSettings.session = update.session;
-      if (update.error) {
-        error = `Could not change this setting: ${sentence(update.error)}`;
-        if (setting === "model" && update.session.override.reasoning_effort) {
-          error += " Set Effort to Automatic, then choose the model again.";
-        }
-      }
+      const restoring = setting === "model" && source === "saving" && appState.chatSettings.pendingModel;
+      error = chatSettingOutcome(setting, source, choice, restoring, update);
     } catch (err) {
       if (generation !== appState.chatSettingsGen) return null;
+      const keep = appState.chatSettings?.pendingModel || "";
       // The gateway may hold the change even so. Show what it holds.
-      error = await loadChatSettings(`Could not change this setting: ${sentence(String(err))}`);
+      error = await loadChatSettings(`Could not change this setting: ${sentence(String(err))}`, keep);
       if (document.activeElement === document.body) focused.focus();
       return error;
     }
@@ -1326,8 +1934,11 @@ function waitingActions(msg) {
   if (msg.status === "unsent") {
     const send = transcriptButton("Send message");
     send.disabled = !appState.gatewayConnected;
-    send.addEventListener("click", () => {
+    send.addEventListener("click", async () => {
       if (sendingIsOff()) return;
+      const model = appState.chatSettings?.pendingModel;
+      if (model && (await changeChatSetting("model", model)) !== "") return;
+      if (!appState.messages.includes(msg)) return;
       document.getElementById("chat-input").focus();
       void deliverMessage(msg, appState.activeSessionId, true);
     });
@@ -1344,6 +1955,7 @@ function takeBackMessage(message) {
   appState.messages = appState.messages.filter((msg) => msg !== message);
   const input = document.getElementById("chat-input");
   input.value = [message.content, input.value].filter(Boolean).join("\n\n");
+  imageBox.put(appState.activeSessionId, message);
   renderTranscript();
   input.focus();
   announce("The message is back in the message box.");
@@ -1355,6 +1967,7 @@ function renderTranscript(toEnd = false) {
   if (!transcriptEl) return;
 
   renderHeading();
+  imageBox.show(appState.activeSessionId);
   saveUnsentSoon();
 
   if (toEnd) appState.transcriptTop = Infinity;
@@ -1411,6 +2024,8 @@ function renderTranscript(toEnd = false) {
         p.textContent = msg.content || "";
         body.appendChild(p);
       }
+      if (msg.images?.length > 0) body.append(imageBox.pictures(msg.images));
+      if (msg.imagesLost > 0) body.append(imagesNote(msg));
       // A screen reader reads the reply once it has ended, not again with each piece, and a
       // person's own message once, not again when it stops waiting.
       const reread = article.isConnected && msg.role === "user" && msg.status !== "failed";
@@ -1455,6 +2070,8 @@ function applySessionHistory(history, toEnd = true) {
     return;
   }
   appState.activeSessionId = history.session_id;
+  // Another program's reply in this chat can end first, and a waiting message does not follow that one.
+  if (history.recovered_admission_id) appState.admissions.set(history.session_id, history.recovered_admission_id);
   appState.messages = Array.isArray(history.messages) ? history.messages : [];
   if (history.running) listStartedChat(history.session_id, appState.messages);
   else listRestoredChat(history.session_id, appState.messages);
@@ -2027,7 +2644,8 @@ function typedInNewChat() {
 function keepsNewChat() {
   const { activeSessionId, messages, newChat } = appState;
   const unused = messages.every(({ status }) => status === "unsent");
-  return typedInNewChat() || (activeSessionId === null && newChat && unused);
+  const images = activeSessionId === null && imageBox.holds(null);
+  return typedInNewChat() || images || (activeSessionId === null && newChat && unused);
 }
 
 // `returning` loads the chat that is on screen again, after the connection was lost. Without an
@@ -2100,7 +2718,8 @@ function keepUnsentMessages({ messages }) {
   const copies = new Map();
   const count = (content, by) => copies.set(content, (copies.get(content) ?? 0) + by);
   for (const { role, content } of messages) {
-    if (role === "user") count(content, 1);
+    // The gateway adds where it keeps each image to the text.
+    if (role === "user") count(content.replace(/\n(\n\[Image attached at: .*\])+$/, ""), 1);
   }
   const mine = appState.messages.filter(({ role, status }) => role === "user" && status !== "held");
   for (const { content, status } of mine) {
@@ -2142,6 +2761,7 @@ async function replaceEmptyChat() {
   const own = chatSettings?.session?.override;
   const unsent = { messages: [] };
   keepUnsentMessages(unsent);
+  imageBox.move(appState.activeSessionId, null);
   startNewChat();
   // Others for a new chat can have come back from the list below.
   appState.messages.unshift(...unsent.messages);
@@ -2150,6 +2770,14 @@ async function replaceEmptyChat() {
   for (const setting of ["model", "reasoning_effort"]) {
     if (own?.[setting] && (await changeChatSetting(setting, own[setting])) !== "") return;
   }
+}
+
+// Says what became of the images of a message that is out of its chat, or came back without them.
+function imagesNote({ images, imagesLost }) {
+  const el = document.createElement("div");
+  if (imagesLost > 0) el.textContent = imageBox.lostNote(imagesLost);
+  else el.textContent = images.length === 1 ? "It has 1 image." : `It has ${images.length} images.`;
+  return el;
 }
 
 // Keeps a message that failed after the person left its chat. It stays through later chats and
@@ -2188,6 +2816,7 @@ function showUnsentMessage(sessionId, message, reason, stayed = false) {
   row.className = "action-row";
   row.append(copyButton("Copy message", text), dismissBtn);
   box.append(reasonEl, textEl, row);
+  if (message.images.length + message.imagesLost > 0) row.before(imagesNote(message));
   document.getElementById("unsent-messages").append(box);
   announceUnsent(reasonEl.textContent);
   if (stayed) appState.unsentBelow.push({ sessionId, message, box, describe });
@@ -2207,12 +2836,12 @@ function returnUnsentMessages() {
 }
 
 // The app sends each ID once, also when this page loads again.
-function userMessage(content, id = crypto.randomUUID()) {
-  return { id, role: "user", content, blocks: [] };
+function userMessage(content, id = crypto.randomUUID(), imagesLost = 0) {
+  return { id, role: "user", content, blocks: [], images: [], imagesLost };
 }
 
 // What never left this window, and what is on its way. The app takes a message that leaves out of
-// the file, so one that may have arrived is not in it.
+// the file, so one that may have arrived is not in it. Of images, the file has only their number.
 function unsentText() {
   const { activeSessionId, messages, onTheWay, unsentBelow, waiting } = appState;
   const stopped = messages.filter(({ status }) => status === "unsent");
@@ -2221,12 +2850,17 @@ function unsentText() {
     ...onTheWay,
     ...stopped.map((message) => ({ sessionId: activeSessionId, message })),
     ...waiting,
-  ].map(({ sessionId, message: { id, content } }) => [id, { id, sessionId, text: content }]);
+  ].map(({ sessionId, message: { id, content, images, imagesLost } }) => {
+    const count = images.length + imagesLost;
+    return [id, { id, sessionId, text: content, ...(count > 0 && { images: count }) }];
+  });
+  const inBox = imageBox.count();
   return {
     text: document.getElementById("chat-input").value,
     newChat: typedInNewChat(),
     // A message can be on its way and already back in its place.
     messages: [...new Map(kept).values()],
+    ...(inBox > 0 && { images: inBox }),
   };
 }
 
@@ -2316,20 +2950,21 @@ async function restoreUnsent() {
   const { revision, ...unsent } = kept;
   unsentRevision = revision;
   appState.savedUnsent = JSON.stringify(unsent);
-  const { text, newChat, messages } = unsent;
+  const { text, newChat, messages, images: imagesLost = 0 } = unsent;
   const input = document.getElementById("chat-input");
   if (newChat && appState.activeSessionId !== null) {
     // A saved chat opened first, and the text is not for that one.
-    showUnsentMessage(null, userMessage(text), "", true);
+    showUnsentMessage(null, userMessage(text, undefined, imagesLost), "", true);
   } else {
     // What the person wrote first is for the chat on screen, so then the whole text is.
     const last = !newChat && !appState.chatChosen && [text, ""].includes(input.value);
     if (last) appState.restoredText = text;
     // A page that loads again can still have its text.
     input.value = [...new Set([text, input.value])].filter(Boolean).join("\n\n");
+    imageBox.put(appState.activeSessionId, { images: [], imagesLost });
   }
-  for (const { id, sessionId, text: content } of messages) {
-    showUnsentMessage(sessionId, userMessage(content, id), "", true);
+  for (const { id, sessionId, text: content, images } of messages) {
+    showUnsentMessage(sessionId, userMessage(content, id, images), "", true);
   }
   // A screen reader reads only this, not each message above.
   if (text || messages.length > 0) announce("What you had not sent is back. The app has not sent it.", UNSENT_NEWS);
@@ -2352,6 +2987,22 @@ function sendingIsOff() {
   return Boolean(restoredText) || pendingSend?.targetSessionId === null || savingChatSetting() || openingChat();
 }
 
+async function savePendingModel(sessionId, text, inputEl) {
+  const before = boxOf(sessionId).images.slice();
+  if ((await changeChatSetting("model", appState.chatSettings.pendingModel)) !== "" ||
+      sendingIsOff() || inputEl.value.trim() !== text) return false;
+  const after = boxOf(appState.activeSessionId).images;
+  return before.length === after.length && before.every((image, i) => image === after[i]);
+}
+
+function sendBlocker(sessionId, text) {
+  if (imageBox.loading(sessionId)) return "The images are still loading. Send again in a moment.";
+  const over = imageBox.overLimit(sessionId);
+  if (over) return over;
+  if (text) return "";
+  return imageBox.holds(sessionId) ? "Write a message to go with the images." : "Enter a message before sending.";
+}
+
 async function handleSendMessage(event) {
   event.preventDefault();
   const inputEl = document.getElementById("chat-input");
@@ -2369,20 +3020,28 @@ async function handleSendMessage(event) {
     errorEl.hidden = true;
     errorEl.textContent = "";
   }
-  if (!text) {
+  const { activeSessionId } = appState;
+  const blocked = sendBlocker(activeSessionId, text);
+  if (blocked) {
     if (errorEl) {
-      errorEl.textContent = "Enter a message before sending.";
+      errorEl.textContent = blocked;
       errorEl.hidden = false;
     }
     return;
   }
+
+  // Do not create empty sessions just to show a preference. Keep the draft until it is accepted.
+  if (appState.chatSettings?.pendingModel &&
+      !(await savePendingModel(activeSessionId, text, inputEl))) return;
 
   if (inputEl) {
     inputEl.value = "";
     // In a new chat, Send turns off until the gateway answers, which would drop its focus.
     inputEl.focus();
   }
-  await deliverMessage(userMessage(text), appState.activeSessionId, true);
+  const sessionId = appState.activeSessionId;
+  const images = imageBox.take(sessionId);
+  await deliverMessage({ ...userMessage(text), images }, sessionId, true);
 }
 
 // Keeps a message until the reply that it waits for ends. One that `waited` before stays where it is.
@@ -2506,6 +3165,7 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
     const ack = await invokeCommand("send_message", {
       sessionId: targetSessionId,
       text,
+      ...(going.message.images.length > 0 && { images: imageBox.base64(going.message.images) }),
       messageId: going.message.id,
       // The save above is the first that lists this message, so an older one must not follow it.
       unsentRevision,
@@ -2641,11 +3301,14 @@ async function deliverMessage(optimisticMsg, targetSessionId, typed = false) {
     }
     if (targetSessionId) stopWaiting(targetSessionId);
     if (stillHere) {
-      if (!alreadySent && (waited || inputEl.value)) {
+      if (!alreadySent && (waited || inputEl.value || imageBox.holds(targetSessionId))) {
         optimisticMsg.status = "unsent";
       } else {
         appState.messages = appState.messages.filter((msg) => msg !== optimisticMsg);
-        if (!alreadySent) inputEl.value = text;
+        if (!alreadySent) {
+          inputEl.value = text;
+          imageBox.put(targetSessionId, optimisticMsg);
+        }
       }
       renderTranscript();
       if (errorEl) {
@@ -2852,12 +3515,16 @@ async function handleConnectGateway(explicitUrl) {
     resultEl.classList.remove("is-valid", "is-invalid");
     resultEl.textContent = "Connecting...";
   }
+  const prevEndpoint = document.getElementById("gw-endpoint")?.textContent || "";
+  const prevManual = appState.manualGateway;
   try {
     appState.lastPieces.clear();
     const outcome = await invokeCommand("connect_gateway", {
       url: url || null,
     });
+    if (explicitUrl === undefined && url && url !== prevEndpoint) appState.manualGateway = true;
     if (!applyConnectOutcome(outcome)) {
+      appState.manualGateway = prevManual;
       throw new Error("The gateway did not confirm the connection. Try again.");
     }
     if (resultEl && explicitUrl === undefined && generation === appState.gatewayResultGeneration) {
@@ -3382,7 +4049,10 @@ function wireEvents() {
   if (chatInput) {
     chatInput.addEventListener("input", () => {
       // Text that came back is for the last chat, also once it is corrected. What follows it is new.
-      if (!chatInput.value) appState.restoredText = "";
+      if (!chatInput.value) {
+        appState.restoredText = "";
+        imageBox.forget();
+      }
       saveUnsentSoon();
     });
     chatInput.addEventListener("keydown", (event) => {
@@ -3394,6 +4064,7 @@ function wireEvents() {
       if (!event.repeat) void handleSendMessage(event);
     });
   }
+  imageBox.wire();
   const stopBtn = document.getElementById("chat-stop-btn");
   if (stopBtn) {
     stopBtn.addEventListener("click", () => {
@@ -3408,6 +4079,7 @@ function wireEvents() {
     applyTranscriptScroll();
   }).observe(transcriptEl);
 
+  wireModelPicker();
   document.getElementById("chat-model").addEventListener("change", (event) => {
     void changeChatSetting("model", event.target.value, event.target.id);
   });

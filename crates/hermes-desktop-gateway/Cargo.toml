@@ -163,3 +163,6 @@ name = "webapp_routes_files"
 
 [[test]]
 name = "webapp_routes_startup"
+
+[lints]
+workspace = true

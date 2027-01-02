@@ -1,0 +1,26 @@
+id: no-ai-stubs
+valid:
+  - |
+    fn ok() -> Result<(), &'static str> {
+        tracing::debug!("ready");
+        Ok(())
+    }
+  - |
+    const DOC: &str = "todo!() and dbg!(x) in a string literal";
+invalid:
+  - |
+    fn stub_todo() {
+        todo!();
+    }
+  - |
+    fn stub_unimplemented() {
+        unimplemented!("later");
+    }
+  - |
+    fn debug_macro(x: i32) -> i32 {
+        dbg!(x)
+    }
+  - |
+    fn qualified_todo() {
+        std::todo!();
+    }

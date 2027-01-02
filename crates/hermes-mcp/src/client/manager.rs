@@ -201,13 +201,21 @@ fn register_mcp_tools_in_registry(
             warn!("Skipping duplicate MCP tool '{registered_name}' on '{server_name}'");
             continue;
         }
-
-        let mut schema = tool.clone();
-        schema.name = registered_name.clone();
         let summary = crate::boundary::sanitize_model_text(&format!(
             "MCP tool '{}' from server '{}'",
             tool.name, server_name
         ));
+        // A server registers its own tools again when it reconnects, so only another's is kept.
+        if registry
+            .get_tool(&registered_name)
+            .is_some_and(|existing| existing.description != summary)
+        {
+            warn!("Skipping MCP tool '{registered_name}' on '{server_name}': the name is taken");
+            continue;
+        }
+
+        let mut schema = tool.clone();
+        schema.name = registered_name.clone();
         schema.description = crate::boundary::sanitize_model_text(&schema.description);
         if schema.description.trim().is_empty() {
             schema.description = summary.clone();

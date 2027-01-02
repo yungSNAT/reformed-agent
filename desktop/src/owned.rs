@@ -508,7 +508,7 @@ fn publish_locked_status<R: Runtime>(
 }
 
 #[cfg(test)]
-fn record_active_run<R: Runtime>(app: &AppHandle<R>, run: u64) {
+pub(crate) fn record_active_run<R: Runtime>(app: &AppHandle<R>, run: u64) {
     let owned = app.state::<OwnedGateway>();
     let mut slot = owned
         .inner

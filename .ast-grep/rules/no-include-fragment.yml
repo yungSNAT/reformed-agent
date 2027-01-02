@@ -1,0 +1,20 @@
+id: no-include-fragment
+language: Rust
+severity: warning
+message: >-
+  Use proper Rust submodules (mod foo;) instead of include!() fragments.
+files:
+  - crates/*/src/**/*.rs
+  - desktop/src/**/*.rs
+rule:
+  kind: macro_invocation
+  has:
+    field: macro
+    any:
+      - kind: identifier
+        regex: ^include$
+      - kind: scoped_identifier
+        has:
+          field: name
+          kind: identifier
+          regex: ^include$

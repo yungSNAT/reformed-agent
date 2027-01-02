@@ -1926,6 +1926,81 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn gateway_handlers_count_what_a_failed_turn_spent() {
+        use hermes_tools::gateway_approval::SessionGeneration;
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        let _lock = env_lock_async().await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env_guard = CronEnvGuard::set_temp_home(dir.path());
+        let server = MockServer::start().await;
+        // A tool call costing $0.20, then a refusal.
+        Mock::given(method("POST"))
+            .respond_with(|request: &wiremock::Request| {
+                let body: serde_json::Value = request.body_json().expect("request body");
+                let messages = body["messages"].as_array().expect("messages");
+                if messages.iter().any(|message| message["role"] == "tool") {
+                    return ResponseTemplate::new(400).set_body_string("fixture refusal");
+                }
+                let streaming = body["stream"] == true;
+                let message = serde_json::json!({"role": "assistant", "tool_calls": [{
+                    "index": 0, "id": "call_1", "type": "function",
+                    "function": {"name": "fixture_lookup", "arguments": "{}"}
+                }]});
+                let field = if streaming { "delta" } else { "message" };
+                let reply = serde_json::json!({
+                    "id": "fixture",
+                    "model": "gpt-4.1",
+                    "choices": [{"index": 0, field: message, "finish_reason": "tool_calls"}],
+                    "usage": {"prompt_tokens": 100_000, "completion_tokens": 0, "total_tokens": 100_000}
+                });
+                if streaming {
+                    ResponseTemplate::new(200).set_body_raw(
+                        format!("data: {reply}\n\ndata: [DONE]\n\n"),
+                        "text/event-stream",
+                    )
+                } else {
+                    ResponseTemplate::new(200).set_body_json(reply)
+                }
+            })
+            .mount(&server)
+            .await;
+        tokio::fs::write(
+            dir.path().join("config.yaml"),
+            format!(
+                "model: openai:gpt-4.1\ntools: []\nllm_providers:\n  openai:\n    base_url: {}\n    api_key: openai-provider-fixture\n",
+                server.uri()
+            ),
+        )
+        .await
+        .expect("write config");
+        let (complete, streamed) = build_gateway_message_handlers(
+            Arc::new(load_config(dir.path().to_str()).expect("load config")),
+            Arc::new(ToolRegistry::new()),
+            Arc::new(UnreachableTerminal),
+            make_gateway(),
+        );
+        for streaming in [false, true] {
+            let ctx = GatewayRuntimeContext {
+                session_key: format!("telegram:{streaming}"),
+                session_generation: Some(SessionGeneration::default()),
+                platform: "telegram".into(),
+                home: Some(dir.path().to_string_lossy().into_owned()),
+                ..GatewayRuntimeContext::default()
+            };
+            let messages = vec![hermes_core::Message::user("look it up")];
+            let result = if streaming {
+                streamed(messages, ctx.clone(), Arc::new(|_: String| {})).await
+            } else {
+                complete(messages, ctx.clone()).await
+            };
+            assert!(result.is_err(), "streaming: {streaming}: {result:?}");
+            let spent = ctx.session_spent_usd();
+            assert!((spent - 0.2).abs() < 1e-9, "streaming: {streaming}: {spent}");
+        }
+    }
+
     include!("tests/provider_setup.rs");
 
     include!("tests/cron_inbox_root.rs");

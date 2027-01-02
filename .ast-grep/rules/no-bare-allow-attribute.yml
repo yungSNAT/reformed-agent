@@ -1,0 +1,17 @@
+id: no-bare-allow-attribute
+language: Rust
+severity: warning
+message: >-
+  Use #[expect(lint, reason = "...")] so stale suppressions fail CI.
+files:
+  - crates/*/src/**/*.rs
+  - desktop/src/**/*.rs
+rule:
+  any:
+    - kind: attribute_item
+    - kind: inner_attribute_item
+  has:
+    kind: attribute
+    has:
+      kind: identifier
+      regex: ^allow$

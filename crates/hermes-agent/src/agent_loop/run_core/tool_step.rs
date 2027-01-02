@@ -42,6 +42,10 @@ impl AgentLoop {
         raw_tool_calls: Vec<ToolCall>,
     ) -> ToolStepOutcome {
         state.codex_ack_continuations = 0;
+        if Self::refuse_cut_off_calls(state, response, &raw_tool_calls, assistant_idx) {
+            mode.update_housekeeping_mute(&raw_tool_calls, assistant_msg);
+            return ToolStepOutcome::Continue;
+        }
         let Some(mut tool_calls) = self.prepare_turn_tool_calls(
             &raw_tool_calls,
             &mut state.ctx,
@@ -93,6 +97,41 @@ impl AgentLoop {
             turn_tool_error_count,
         )
         .await
+    }
+
+    /// Answers every call of a reply that was cut off inside one, whose retries are spent: that
+    /// call would run without the rest. Checked before anything fills in or repairs arguments.
+    fn refuse_cut_off_calls(
+        state: &mut RunLoopState,
+        response: &LlmResponse,
+        calls: &[ToolCall],
+        assistant_idx: usize,
+    ) -> bool {
+        let unfinished = calls.iter().enumerate().any(|(n, call)| {
+            let arguments = &call.function.arguments;
+            // An earlier blank one is a call that takes none.
+            arguments_end_early(arguments) || (n + 1 == calls.len() && arguments.trim().is_empty())
+        });
+        if !unfinished || !can_cut_a_call(response.finish_reason.as_deref()) {
+            return false;
+        }
+        let mut calls = Self::deduplicate_tool_calls(calls);
+        let mut results = Vec::with_capacity(calls.len());
+        for call in &mut calls {
+            // The history keeps arguments that parse.
+            let _ = Self::normalize_tool_call_arguments(call);
+            results.push(Self::named_tool_result_message(
+                call.id.clone(),
+                call.function.name.clone(),
+                "Not run: the reply was cut off inside a tool call. Send less in one call.",
+            ));
+        }
+        Self::sync_stored_tool_calls(&mut state.ctx, assistant_idx, &calls);
+        // Calls without a name are dropped, and the message may have gone with them.
+        if !results.is_empty() {
+            state.insert_tool_results(assistant_idx, results);
+        }
+        true
     }
 
     fn validate_tool_names(

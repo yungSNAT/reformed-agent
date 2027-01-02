@@ -214,9 +214,10 @@ fn two_manifest_keys_for_one_file_are_refused_before_writing() {
         ("u", "sessions.db", "sessions.db/"),
     ] {
         let dir = fake_snapshot(home, id, &["config.yaml"], "restored");
-        match first.ends_with(".db") {
-            true => drop(sqlite_with_row(&dir.join(first), "restored")),
-            false => write(&dir.join(second), "restored"),
+        if first.ends_with(".db") {
+            drop(sqlite_with_row(&dir.join(first), "restored"));
+        } else {
+            write(&dir.join(second), "restored");
         }
         let mut manifest = read_manifest(&dir).unwrap();
         manifest

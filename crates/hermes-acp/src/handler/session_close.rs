@@ -37,7 +37,7 @@ impl HermesAcpHandler {
     }
 
     async fn close_session_within(&self, request: AcpRequest, limit: Duration) -> AcpResponse {
-        let session_id = params_obj(&request.params)
+        let session_id = params_obj(request.params.as_ref())
             .and_then(|p| param_str_any(p, &["sessionId", "session_id"]));
         let Some(session_id) = session_id else {
             return AcpResponse::error(

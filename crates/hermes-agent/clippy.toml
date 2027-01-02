@@ -1,3 +1,8 @@
+avoid-breaking-exported-api = false
 disallowed-methods = [
     { path = "std::string::String::truncate", reason = "A byte limit may split a UTF-8 character. Use crate::budget::truncate_utf8." },
+]
+disallowed-macros = [
+    { path = "ctor::ctor", allow-invalid = true, reason = "Google Rust Style Guide prohibits running code before main()" },
+    { path = "ctor::dtor", allow-invalid = true, reason = "Google Rust Style Guide prohibits running code outside main() lifecycle" },
 ]

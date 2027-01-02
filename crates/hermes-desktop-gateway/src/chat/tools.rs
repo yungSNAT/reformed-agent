@@ -116,11 +116,11 @@ impl GatewayTools {
 /// gateway's home (`todo`), or (the terminal) is bound to the session's approvals and to the stop.
 /// Any other tool, including one added later or from MCP or a plugin, is withheld: the desktop
 /// cannot yet ask about it or stop it. Read-only is not enough:
-/// `search_files` is withheld until it applies `read_file`'s credential and file protections, and
-/// `session_search` until sending session text to a summariser needs explicit consent (the
-/// registry is built without it, so starting a session opens no sessions database).
+/// `session_search` is withheld until sending session text to a summariser needs explicit consent
+/// (the registry is built without it, so starting a session opens no sessions database).
 pub(super) const OFFERED: &[&str] = &[
     "read_file",
+    "search_files",
     "skill_view",
     "skills_list",
     "terminal",

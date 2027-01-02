@@ -104,10 +104,12 @@ fn langfuse_endpoint_normalizes_full_otel_paths() {
 
 #[test]
 fn sample_rate_and_otlp_header_parsing_are_tolerant() {
-    assert_eq!(parse_sample_rate("1.5"), Some(1.0));
-    assert_eq!(parse_sample_rate("-2"), Some(0.0));
-    assert_eq!(parse_sample_rate("nan"), None);
-    assert_eq!(parse_sample_rate("garbage"), None);
+    assert_eq!(parse_sample_rate(" 0.25 "), 0.25);
+    assert_eq!(parse_sample_rate("1.5"), 1.0);
+    // A rate that can't be read exports nothing, like one below 0.
+    for raw in ["-2", "nan", "garbage", "10%"] {
+        assert_eq!(parse_sample_rate(raw), 0.0, "{raw}");
+    }
 
     assert_eq!(
         parse_otlp_headers("Authorization=Basic abc, x-langfuse-ingestion-version=4,broken"),

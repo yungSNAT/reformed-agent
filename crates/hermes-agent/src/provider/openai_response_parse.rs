@@ -255,14 +255,21 @@ pub(crate) fn sync_anthropic_tool_use_blocks(
     });
 }
 
-fn parse_openai_tool_calls(message_obj: &Value) -> Option<Vec<hermes_core::ToolCall>> {
+/// `cut` says the reply may stop inside a call. Unfinished arguments then stay as they are: the
+/// repair would close them and the call would run without the rest. So does a blank last one.
+fn parse_openai_tool_calls(message_obj: &Value, cut: bool) -> Option<Vec<hermes_core::ToolCall>> {
     let arr = message_obj.get("tool_calls")?.as_array()?;
     let mut calls: Vec<hermes_core::ToolCall> = arr
         .iter()
-        .filter_map(|tc| {
+        .enumerate()
+        .filter_map(|(n, tc)| {
             let function = tc.get("function")?;
             let name = function.get("name")?.as_str()?;
-            let (arguments, _) = arguments_value_to_string(function.get("arguments"));
+            let arguments = function.get("arguments");
+            let last = n + 1 == arr.len();
+            let arguments = (arguments.and_then(Value::as_str))
+                .filter(|raw| cut && (arguments_end_early(raw) || last && raw.trim().is_empty()))
+                .map_or_else(|| arguments_value_to_string(arguments).0, str::to_owned);
             let id = extract_tool_call_id(tc).unwrap_or("").to_owned();
             let extra_content = tc.get("extra_content").filter(|v| !v.is_null()).cloned();
             Some(hermes_core::ToolCall {
@@ -302,7 +309,7 @@ fn parse_openai_message_role(role: &str) -> MessageRole {
     }
 }
 
-fn parse_openai_message(message_obj: &Value, joins: bool) -> Message {
+fn parse_openai_message(message_obj: &Value, joins: bool, cut: bool) -> Message {
     let content = message_obj
         .get("content")
         .and_then(|c| c.as_str())
@@ -326,7 +333,7 @@ fn parse_openai_message(message_obj: &Value, joins: bool) -> Message {
     Message {
         role: parse_openai_message_role(role),
         content: Some(content),
-        tool_calls: parse_openai_tool_calls(message_obj),
+        tool_calls: parse_openai_tool_calls(message_obj, cut),
         tool_call_id: None,
         name: None,
         reasoning_content,
@@ -367,7 +374,7 @@ fn parse_openai_response(json: &Value, joins: bool) -> Result<LlmResponse, Agent
         .to_string();
 
     Ok(LlmResponse {
-        message: parse_openai_message(message_obj, joins),
+        message: parse_openai_message(message_obj, joins, can_cut_a_call(finish_reason.as_deref())),
         usage: parse_openai_usage(json),
         model,
         finish_reason,

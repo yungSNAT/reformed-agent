@@ -66,7 +66,8 @@ impl Drop for ScopedEnv {
 
 #[test]
 fn build_converse_body_keeps_local_controls_off_the_wire() {
-    let extra = serde_json::json!({"prompt_cache_ttl": "1h", "strict_api": true});
+    let extra =
+        serde_json::json!({"prompt_cache_ttl": "1h", "strict_api": true, "supports_vision": true});
     let body = build_converse_body(
         "global.anthropic.claude-opus-4-7",
         &[Message::user("hello")],
@@ -77,6 +78,7 @@ fn build_converse_body_keeps_local_controls_off_the_wire() {
     );
     assert!(body.get("prompt_cache_ttl").is_none(), "{body}");
     assert!(body.get("strict_api").is_none(), "{body}");
+    assert!(body.get("supports_vision").is_none(), "{body}");
 }
 
 #[test]
@@ -488,6 +490,37 @@ fn parse_bedrock_response_handles_empty_content_and_tool_finish_override() {
         response.message.tool_calls.unwrap()[0].function.arguments,
         "{}"
     );
+}
+
+#[test]
+fn a_bedrock_call_that_was_cut_off_is_marked_unfinished() {
+    let call =
+        |id: &str| json!({"toolUse": {"toolUseId": id, "name": "search", "input": {"q": "a"}}});
+    let calls = [call("1"), call("2")];
+    let window = "model_context_window_exceeded";
+    for (stop, finish, content, unfinished) in [
+        ("max_tokens", "length", &calls, [false, true].as_slice()),
+        ("content_filtered", "content_filter", &calls, &[false, true]),
+        (window, window, &calls, &[false, true]),
+        ("tool_use", "tool_calls", &calls, &[false, false]),
+        (
+            "max_tokens",
+            "length",
+            &[call("1"), json!({"text": "Next"})],
+            &[false],
+        ),
+    ] {
+        let reply = json!({
+            "output": {"message": {"role": "assistant", "content": content}},
+            "stopReason": stop
+        });
+        let reply = parse_bedrock_response(&reply, "anthropic.claude").unwrap();
+        assert_eq!(reply.finish_reason.as_deref(), Some(finish));
+        let cut: Vec<bool> = (reply.message.tool_calls.unwrap().iter())
+            .map(|call| crate::tool_call_args::arguments_end_early(&call.function.arguments))
+            .collect();
+        assert_eq!(cut, unfinished);
+    }
 }
 
 #[test]

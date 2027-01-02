@@ -159,7 +159,12 @@ pub(super) async fn resume(
     let (outcome, history) = classify(record, reply, client.replay_epoch());
     let from_start =
         from_start.and_then(|chat| sessions::parse_session_history(&record.session_id, chat).ok());
-    (outcome, history.map(|shown| from_start.unwrap_or(shown)))
+    let history = history.map(|shown| {
+        let mut chat = from_start.unwrap_or(shown);
+        chat.recovered_admission_id = outcome.running().map(|run| run.admission_id.clone());
+        chat
+    });
+    (outcome, history)
 }
 
 /// Classifies a `session.resume` reply for `record` on a connection announcing `epoch`, with the

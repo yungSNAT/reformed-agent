@@ -55,6 +55,7 @@ struct Script {
     tool: bool,
     first_requests: AtomicUsize,
     continuations: AtomicUsize,
+    images: Mutex<Vec<usize>>,
     held: Mutex<Receiver<()>>,
 }
 
@@ -75,6 +76,7 @@ impl Model {
             tool,
             first_requests: AtomicUsize::new(0),
             continuations: AtomicUsize::new(0),
+            images: Mutex::default(),
             held: Mutex::new(held),
         });
         let served = Arc::clone(&script);
@@ -91,6 +93,11 @@ impl Model {
     /// Lets the model finish one held answer.
     pub fn release(&self) {
         self.release.send(()).expect("the model is served");
+    }
+
+    /// How many images each request held, leaving out requests without any.
+    pub fn images(&self) -> Vec<usize> {
+        self.script.images.lock().expect("images").clone()
     }
 
     pub fn counts(&self) -> Counts {
@@ -111,6 +118,13 @@ impl Script {
         stream.write_all(
             b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
         )?;
+        let images = request["messages"]
+            .to_string()
+            .matches("data:image/png;base64,")
+            .count();
+        if images > 0 {
+            self.images.lock().expect("images").push(images);
+        }
         let has_result = request["messages"]
             .as_array()
             .is_some_and(|messages| messages.iter().any(|m| m["tool_call_id"] == "call_marker"));

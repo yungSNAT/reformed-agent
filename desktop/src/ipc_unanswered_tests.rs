@@ -75,6 +75,7 @@ fn send_unanswered_with_mode(
         let msg = SendMessageArgs {
             session_id: sid,
             text: "hello".to_owned(),
+            images: Vec::new(),
             waited: false,
             message_id: None,
             unsent_revision: 0,

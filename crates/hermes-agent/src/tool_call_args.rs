@@ -8,6 +8,7 @@
 //! `arguments`). The runtime stores arguments as a JSON string, so normalize
 //! provider output at the boundary before execution.
 
+use hermes_core::ToolCall;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +28,31 @@ pub fn arguments_value_to_string(value: Option<&Value>) -> (String, ToolArgument
             ToolArgumentRepair::Repaired,
         ),
     }
+}
+
+/// Whether a reply that gave this finish reason can stop part way through a tool call. The last 2
+/// are Anthropic's own names.
+pub(crate) fn can_cut_a_call(finish_reason: Option<&str>) -> bool {
+    matches!(
+        finish_reason,
+        Some("length" | "content_filter" | "refusal" | "model_context_window_exceeded")
+    )
+}
+
+/// Marks the last call as unfinished, by taking the closing brace off its arguments. For a server
+/// that sends arguments as an object, where what is left of a cut call still parses.
+pub(crate) fn mark_last_call_unfinished(calls: &mut [ToolCall]) {
+    if let Some(call) = calls.last_mut() {
+        call.function.arguments.pop();
+    }
+}
+
+/// Whether `raw` stops before its JSON does, as when a reply is cut off inside a tool call.
+pub(crate) fn arguments_end_early(raw: &str) -> bool {
+    // A raw line break inside a string would hide the missing end.
+    let raw = raw.replace(char::is_control, " ");
+    !raw.trim().is_empty()
+        && serde_json::from_str::<serde::de::IgnoredAny>(&raw).is_err_and(|error| error.is_eof())
 }
 
 pub fn repair_tool_call_arguments(raw: &str) -> (String, ToolArgumentRepair) {
@@ -218,6 +244,15 @@ mod tests {
     #[test]
     fn empty_and_python_none_become_empty_object() {
         assert_eq!(repair_tool_call_arguments("").0, "{}");
+        for (raw, early) in [
+            ("", false),
+            (r#"{"a":1}"#, false),
+            (r#"{"a":1,}"#, false),
+            (r#"{"a":1"#, true),
+            ("{\"a\":\"line one\nline", true),
+        ] {
+            assert_eq!(arguments_end_early(raw), early, "{raw}");
+        }
         assert_eq!(repair_tool_call_arguments("  None  ").0, "{}");
         assert_eq!(repair_tool_call_arguments("null").0, "{}");
     }

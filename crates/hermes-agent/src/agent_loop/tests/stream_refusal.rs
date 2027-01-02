@@ -207,7 +207,7 @@ async fn a_refused_stream_moves_to_the_configured_fallback_model() {
         let provider = Arc::new(RefusingProvider::new(script));
         let (result, _) = run_refused_stream(&provider, ToolRegistry::new(), |config| {
             config.retry.max_retries = 1;
-            config.retry.fallback_models = vec!["openrouter:backup-model".into()];
+            config.retry.fallback_models = vec!["fixture:backup-model".into()];
         })
         .await;
 

@@ -64,12 +64,14 @@ pub struct AppState {
     gateway_status: watch::Sender<GatewayStatus>,
     onboarding: watch::Sender<OnboardingStatus>,
     connection_gen: AtomicU64,
+    profile_gateway: AtomicBool,
     live_client: Mutex<Option<(u64, RpcClient)>>,
     active_handle: watch::Sender<Option<RpcClient>>,
     pending_ticket: Box<Mutex<Option<GatewayToken>>>,
     launch_id: Box<str>,
     op_counter: AtomicU64,
     pub(crate) unsent: Box<Mutex<crate::unsent::Progress>>,
+    pub(crate) staged: Box<Mutex<crate::images::Staged>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -121,6 +123,7 @@ impl AppState {
             can_reattach: false,
         };
         let initial_onboarding = onboarding::detect_local_onboarding(home_dir.as_deref());
+        let staged = Box::new(Mutex::new(crate::images::load(home_dir.as_deref())));
         let (gateway_status, _) = watch::channel(initial_gateway);
         let (onboarding_tx, _) = watch::channel(initial_onboarding);
         let (active_handle, _) = watch::channel(None);
@@ -132,12 +135,14 @@ impl AppState {
             gateway_status,
             onboarding: onboarding_tx,
             connection_gen: AtomicU64::new(0),
+            profile_gateway: AtomicBool::new(false),
             live_client: Mutex::new(None),
             active_handle,
             pending_ticket: Box::new(Mutex::new(None)),
             launch_id: generate_launch_id().into_boxed_str(),
             op_counter: AtomicU64::new(1),
             unsent: Box::default(),
+            staged,
         }
     }
 
@@ -155,6 +160,17 @@ impl AppState {
     #[must_use]
     pub fn is_owned_mode(&self) -> bool {
         self.gateway_status.borrow().mode == GatewayMode::Owned
+    }
+
+    pub(crate) fn set_profile_gateway(&self, profile_gateway: bool) {
+        self.profile_gateway
+            .store(profile_gateway, Ordering::Release);
+    }
+
+    /// Returns whether the live connection belongs to this profile's managed gateway.
+    #[must_use]
+    pub fn is_profile_gateway(&self) -> bool {
+        self.profile_gateway.load(Ordering::Acquire)
     }
 
     pub(crate) fn fall_back(&self, reason: &str) {

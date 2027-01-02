@@ -100,7 +100,7 @@ async fn refused_port_classifies_as_connection_failed() {
     // macOS drops, not refuses, a connection to a port that is not listening.
     #[cfg(target_os = "macos")]
     drop(dead);
-    let err = decoding_key_for_token(&Some("k1".into()), &format!("http://{dead_addr}/jwks"))
+    let err = decoding_key_for_token(Some("k1"), &format!("http://{dead_addr}/jwks"))
         .await
         .unwrap_err()
         .to_string();
@@ -331,16 +331,14 @@ async fn assert_loopback_bypasses_proxy(target_addr: std::net::SocketAddr) {
         format!("http://{target_addr}/jwks"),
         format!("http://localhost:{port}/jwks"),
     ] {
-        let key = decoding_key_for_token(&Some("k1".into()), &jwks_url)
-            .await
-            .unwrap();
+        let key = decoding_key_for_token(Some("k1"), &jwks_url).await.unwrap();
         assert_eq!(key.family(), AlgorithmFamily::Ed);
     }
     for loopback_https in [
         format!("https://{target_addr}/jwks"),
         format!("https://localhost:{port}/jwks"),
     ] {
-        let err = decoding_key_for_token(&Some("k1".into()), &loopback_https)
+        let err = decoding_key_for_token(Some("k1"), &loopback_https)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("Chronos JWKS fetch failed:"));
@@ -355,7 +353,7 @@ async fn run_proxy_child_assertions() {
 
     assert_loopback_bypasses_proxy(target_addr).await;
 
-    let err = decoding_key_for_token(&Some("k1".into()), "https://portal.invalid/jwks")
+    let err = decoding_key_for_token(Some("k1"), "https://portal.invalid/jwks")
         .await
         .unwrap_err()
         .to_string();
