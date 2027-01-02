@@ -205,6 +205,20 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
         } else if current_op.is_some() && !line.is_empty() {
             // Parse hunk line
             let hunk = current_hunk.get_or_insert_with(Hunk::default);
+            // Models send blank lines without their prefix. Between two lines of
+            // a hunk they belong to it; around it they only space the patch out.
+            if let Some(previous) = hunk.lines.last().map(|line| line.prefix) {
+                let blank = HunkLine {
+                    prefix: if previous == '+' && line.starts_with('+') {
+                        '+'
+                    } else {
+                        ' '
+                    },
+                    content: String::new(),
+                };
+                let skipped = lines[start..i].iter().rev().take_while(|l| l.is_empty());
+                hunk.lines.extend(skipped.map(|_| blank.clone()));
+            }
             if let Some(content) = line.strip_prefix('+') {
                 hunk.lines.push(HunkLine {
                     prefix: '+',
@@ -531,6 +545,22 @@ Heading
         assert_eq!(
             hunk_to_search_replace(&ops[0].hunks[0]),
             ("old".to_owned(), "new".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_blank_line_without_a_prefix_is_context_unless_it_splits_added_lines() {
+        let patch = "*** Begin Patch\n*** Update File: a.md\n@@ top @@\n\n one\n\n-two\n+2\n\n+3\n\n\n four\n\n*** End Patch";
+        let (ops, err) = parse_v4a_patch(patch);
+        assert!(err.is_none());
+        let lines: Vec<String> = ops[0].hunks[0]
+            .lines
+            .iter()
+            .map(|line| format!("{}{}", line.prefix, line.content))
+            .collect();
+        assert_eq!(
+            lines,
+            [" one", " ", "-two", "+2", "+", "+3", " ", " ", " four"]
         );
     }
 
