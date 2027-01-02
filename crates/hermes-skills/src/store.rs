@@ -900,10 +900,10 @@ mod tests {
         write_skill(&renamed, "ideation").await;
 
         store.delete("dspy").await.unwrap();
-        assert!(!nested.exists());
-        assert!(renamed.exists());
+        assert!(!tokio::fs::try_exists(&nested).await.unwrap_or(false));
+        assert!(tokio::fs::try_exists(&renamed).await.unwrap_or(false));
         store.delete("ideation").await.unwrap();
-        assert!(!renamed.exists());
+        assert!(!tokio::fs::try_exists(&renamed).await.unwrap_or(false));
 
         // Two skills share a listed name: neither is the one to delete.
         let twins = [dir.path().join("one"), dir.path().join("two")];
@@ -915,9 +915,14 @@ mod tests {
             refused.contains("2 skills are listed as 'twin'"),
             "{refused}"
         );
-        assert!(twins.iter().all(|twin| twin.exists()));
+        for twin in &twins {
+            assert!(tokio::fs::try_exists(twin).await.unwrap());
+        }
         store.delete("one").await.unwrap();
-        assert!(!twins[0].exists() && twins[1].exists());
+        assert!(
+            !tokio::fs::try_exists(&twins[0]).await.unwrap_or(false)
+                && tokio::fs::try_exists(&twins[1]).await.unwrap_or(false)
+        );
     }
 
     #[cfg(windows)]
