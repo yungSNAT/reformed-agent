@@ -98,6 +98,18 @@ fn redacts_semicolon_secret_suffixes_without_leaking() {
             "https://example.test/cb?access_token=***",
         ),
         (
+            "https://example.test/cb?access_token=alpha;base64=&state=ok",
+            "https://example.test/cb?access_token=***&state=ok",
+        ),
+        (
+            "https://example.test/cb?access_token=alpha;base64=;state=ok",
+            "https://example.test/cb?access_token=***;state=ok",
+        ),
+        (
+            "https://example.test/?state=ok;access_token==opaque-cobalt",
+            "https://example.test/?state=ok;access_token=***",
+        ),
+        (
             "https://example.test/cb?access_token=alpha;tok/2=x",
             "https://example.test/cb?access_token=***",
         ),
@@ -164,6 +176,14 @@ fn redacts_url_fragments_whilst_preserving_benign_hashes() {
         (
             "https://example.test/#foo=1&client_secret=opaque-cobalt?mode=ok&state=1",
             "https://example.test/#foo=1&client_secret=***&state=1",
+        ),
+        (
+            "https://example.test/#client_secret=opaque-a&state=ok?access_token=opaque-b",
+            "https://example.test/#client_secret=***&state=ok?access_token=***",
+        ),
+        (
+            "https://example.test/#client_secret=a?b&state=ok?access_token=c",
+            "https://example.test/#client_secret=***&state=ok?access_token=***",
         ),
     ];
     for (input, expected) in secret_cases {

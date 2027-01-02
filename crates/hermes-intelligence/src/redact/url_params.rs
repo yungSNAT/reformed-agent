@@ -44,23 +44,24 @@ fn is_param_key_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'%' | b'[' | b']')
 }
 
-fn next_segment_has_eq(after_semi: &[u8]) -> bool {
-    for (idx, &b) in after_semi.iter().enumerate() {
-        if b == b'=' {
-            return idx > 0 && after_semi.get(idx + 1) != Some(&b'=');
-        }
-        if !is_param_key_byte(b) {
-            return false;
-        }
-    }
-    false
+fn is_key_value_segment(after_semi: &[u8]) -> bool {
+    let seg = match after_semi.iter().position(|&b| matches!(b, b'&' | b';')) {
+        Some(end) => &after_semi[..end],
+        None => after_semi,
+    };
+    let Some(eq) = seg.iter().position(|&b| b == b'=') else {
+        return false;
+    };
+    eq > 0
+        && seg[..eq].iter().all(|&b| is_param_key_byte(b))
+        && seg[eq..].iter().any(|&b| b != b'=')
 }
 
 fn separator_len(rest: &[u8]) -> usize {
     if rest.len() >= 5 && rest[..5].eq_ignore_ascii_case(b"&amp;") {
         5
     } else if matches!(rest.first(), Some(b'&'))
-        || (matches!(rest.first(), Some(b';')) && next_segment_has_eq(&rest[1..]))
+        || (matches!(rest.first(), Some(b';')) && is_key_value_segment(&rest[1..]))
     {
         1
     } else {
@@ -69,12 +70,19 @@ fn separator_len(rest: &[u8]) -> usize {
 }
 
 fn push_pair(out: &mut String, pair: &str, sensitive_keys: &[&str]) {
-    match pair.split_once('=') {
-        Some((key, _value)) if is_sensitive_key(key, sensitive_keys) => {
-            out.push_str(key);
-            out.push_str("=***");
+    let mut chunks = pair.split('?').peekable();
+    while let Some(chunk) = chunks.next() {
+        match chunk.split_once('=') {
+            Some((key, _value)) if is_sensitive_key(key, sensitive_keys) => {
+                out.push_str(key);
+                out.push_str("=***");
+                return;
+            }
+            _ => out.push_str(chunk),
         }
-        _ => out.push_str(pair),
+        if chunks.peek().is_some() {
+            out.push('?');
+        }
     }
 }
 
@@ -99,19 +107,6 @@ pub(super) fn redact_query_string(query: &str, sensitive_keys: &[&str]) -> Strin
     out
 }
 
-pub(super) fn redact_fragment(fragment: &str, sensitive_keys: &[&str]) -> String {
-    if let Some((prefix, query)) = fragment.split_once('?') {
-        let redacted_prefix = redact_query_string(prefix, sensitive_keys);
-        if redacted_prefix != prefix {
-            redact_query_string(fragment, sensitive_keys)
-        } else {
-            format!("{prefix}?{}", redact_query_string(query, sensitive_keys))
-        }
-    } else {
-        redact_query_string(fragment, sensitive_keys)
-    }
-}
-
 pub(super) fn redact_url_params(text: &str, sensitive_keys: &[&str]) -> String {
     URL_WITH_PARAMS_RE
         .replace_all(text, |caps: &regex::Captures<'_>| {
@@ -122,7 +117,7 @@ pub(super) fn redact_url_params(text: &str, sensitive_keys: &[&str]) -> String {
             }
             if let Some(fragment) = caps.get(5).or_else(|| caps.get(6)) {
                 out.push('#');
-                out.push_str(&redact_fragment(fragment.as_str(), sensitive_keys));
+                out.push_str(&redact_query_string(fragment.as_str(), sensitive_keys));
             }
             out
         })
