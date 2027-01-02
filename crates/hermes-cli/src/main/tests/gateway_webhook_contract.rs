@@ -13,10 +13,13 @@ async fn gateway_webhook_routes_explicit_and_default_senders_to_their_chats() {
     for user in ["webhook-client", "fixture-sender"] {
         dm.authorize_user_for_platform("webhook", user);
     }
+    let mut gateway_config = hermes_gateway::gateway::GatewayConfig::default();
+    // The shared loop may read the second message whilst the first turn runs.
+    gateway_config.display.busy_ack_enabled = Some(false);
     let gateway = Arc::new(Gateway::new(
         Arc::new(SessionManager::new(SessionConfig::default())),
         dm,
-        hermes_gateway::gateway::GatewayConfig::default(),
+        gateway_config,
     ));
     let mut platform = PlatformConfig::default();
     platform
@@ -114,8 +117,9 @@ async fn gateway_webhook_routes_explicit_and_default_senders_to_their_chats() {
 
     #[cfg(any(
         feature = "gateway-dingtalk",
-        feature = "gateway-homeassistant",
+        feature = "gateway-irc",
         feature = "gateway-ntfy",
+        feature = "gateway-wecom-callback",
         feature = "gateway-weixin",
     ))]
     {
@@ -136,7 +140,7 @@ async fn gateway_webhook_routes_explicit_and_default_senders_to_their_chats() {
         drop(send);
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            run_gateway_incoming_loop(gateway, recv, "webhook"),
+            run_gateway_incoming_loop(gateway, recv),
         )
         .await
         .expect("the shared inbound loop drains its closed channel");

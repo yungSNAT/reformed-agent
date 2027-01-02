@@ -36,6 +36,10 @@ impl Gateway {
         let pending_reply = self
             .reply_begin(incoming, session_key, fence.clone())
             .await?;
+        self.stop_waiting(session_key, incoming.message_id.as_deref())
+            .await;
+        // Never closed, so this only waits.
+        let _place = self.turn_places.acquire().await;
         let reply_thread_id = Self::reply_thread_id(incoming);
         let mut notes = Vec::new();
         let response_result = if streaming {
@@ -88,7 +92,16 @@ impl Gateway {
         };
 
         let response_chars = response.chars().count();
-        if self
+        // The message or command that stopped the turn has its own answer.
+        let stopped_silently = response.trim().is_empty()
+            && self
+                .busy_sessions
+                .read()
+                .await
+                .was_interrupted(session_key);
+        if stopped_silently {
+            debug!(session = %session_key, "Turn stopped before it had a reply");
+        } else if self
             .session_manager
             .update_turn_messages(session_key, generation, |messages| {
                 messages.push(Message::assistant(&response));
@@ -99,7 +112,7 @@ impl Gateway {
             self.bump_output_usage(session_key, response_chars).await;
         }
 
-        if !streaming || !response.trim().is_empty() {
+        if !stopped_silently && (!streaming || !response.trim().is_empty()) {
             self.reply_begin_send_fenced(pending_reply.as_ref(), &response, fence.clone())
                 .await?;
             let sent = self

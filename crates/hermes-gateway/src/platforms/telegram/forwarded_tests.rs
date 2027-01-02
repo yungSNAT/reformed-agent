@@ -21,7 +21,7 @@ const USER: i64 = 42;
 const GROUP: i64 = -10042;
 
 /// A gateway whose agent records each prompt it is given.
-async fn recording_gateway() -> (Gateway, Arc<SessionManager>, Arc<Mutex<Vec<String>>>) {
+async fn recording_gateway() -> (Arc<Gateway>, Arc<SessionManager>, Arc<Mutex<Vec<String>>>) {
     let prompts = Arc::new(Mutex::new(Vec::new()));
     let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
     let mut dm = DmManager::with_ignore_behavior();
@@ -35,7 +35,14 @@ async fn recording_gateway() -> (Gateway, Arc<SessionManager>, Arc<Mutex<Vec<Str
             Box::pin(async { Ok(String::new()) })
         }))
         .await;
-    (gateway, sessions, prompts)
+    (Arc::new(gateway), sessions, prompts)
+}
+
+/// Route one message and wait for its turn.
+async fn route(gateway: &Arc<Gateway>, message: IncomingMessage) {
+    let mut dispatcher = MessageDispatcher::new(Arc::clone(gateway));
+    dispatch_telegram_message(&mut dispatcher, message).await;
+    dispatcher.finish().await;
 }
 
 fn adapter() -> TelegramAdapter {
@@ -81,7 +88,7 @@ async fn prompts_for(update: &Update) -> Vec<String> {
     assert!(adapter().should_process_update(update), "{update:?}");
     let (gateway, _, prompts) = recording_gateway().await;
     if let Some(message) = TelegramAdapter::parse_update(update) {
-        route_telegram_message(&gateway, message).await;
+        route(&gateway, message).await;
     }
     let prompts = prompts.lock().unwrap().clone();
     prompts
@@ -192,13 +199,13 @@ async fn a_forward_cannot_answer_an_approval() {
     let request = gateway_approval::pending_request_id(&key, "42").expect("a pending request");
 
     for (id, text) in [(1, "/approve"), (2, "/deny")] {
-        route_telegram_message(&gateway, forwarded(id, text)).await;
+        route(&gateway, forwarded(id, text)).await;
         assert_eq!(
             gateway_approval::pending_request_id(&key, "42").ok(),
             Some(request)
         );
     }
-    route_telegram_message(&gateway, typed(3, "/approve")).await;
+    route(&gateway, typed(3, "/approve")).await;
     assert!(gateway_approval::pending_request_id(&key, "42").is_err());
     assert_eq!(
         *prompts.lock().unwrap(),
@@ -249,6 +256,7 @@ async fn a_forward_waits_with_other_text_and_a_typed_command_does_not() {
     let (gateway, _, prompts) = recording_gateway().await;
     let adapter = adapter();
     let delay = Duration::from_secs(60);
+    let mut dispatcher = MessageDispatcher::new(gateway.clone());
     let mut batcher = TelegramTextBatcher::new(delay);
     let forward = |id, text| message(id, json!({"text": text, "forward_date": 1}));
     for body in [
@@ -258,9 +266,16 @@ async fn a_forward_waits_with_other_text_and_a_typed_command_does_not() {
         forward(4, "fixture"),
     ] {
         adapter
-            .handle_polled_update(&gateway, update("message", body), delay, &mut batcher)
+            .handle_polled_update(
+                &gateway,
+                &mut dispatcher,
+                update("message", body),
+                delay,
+                &mut batcher,
+            )
             .await;
     }
+    dispatcher.finish().await;
     // The typed command sends on the text before it, and takes nothing after it.
     assert_eq!(*prompts.lock().unwrap(), ["hello\n/stop"]);
     let waiting = batcher.drain_ready_at(Instant::now() + delay);

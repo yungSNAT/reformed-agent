@@ -210,6 +210,16 @@ impl Drop for PendingHeadGuard {
 pub(super) struct DrainState {
     pub(super) active_reservation: Option<PendingHeadGuard>,
     pub(super) owned_permit: Option<SessionFencePermit>,
+    /// Tells the dispatcher that the session's next message may be admitted.
+    pub(super) settled: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl DrainState {
+    pub(super) fn settle(&mut self) {
+        if let Some(settled) = self.settled.take() {
+            let _ = settled.send(());
+        }
+    }
 }
 
 pub(super) struct ReservedReplay {

@@ -44,6 +44,8 @@ impl Gateway {
             fail_closed_default_warnings: RwLock::new(HashSet::new()),
             message_deduplicator: RwLock::new(MessageDeduplicator::default()),
             busy_sessions: Arc::new(RwLock::new(BusySessionCoordinator::default())),
+            turn_places: tokio::sync::Semaphore::new(MAX_CONCURRENT_TURNS),
+            waiting_messages: StdMutex::default(),
             reply_records: std::sync::OnceLock::new(),
         }
     }

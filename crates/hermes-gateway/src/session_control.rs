@@ -246,6 +246,9 @@ struct QueuedEvent {
 struct ActiveSession {
     control: Option<Arc<dyn ActiveSessionControl>>,
     started_at: Instant,
+    /// The newest message that stopped the turn. One that came before the turn had its
+    /// control is delivered when the control is attached.
+    interrupted_by: Option<String>,
     /// The last message passed to the turn as a steer: a leftover goes out as it would have.
     steered: Option<QueuedEvent>,
 }
@@ -282,6 +285,24 @@ impl SessionFencePermit {
 pub struct SessionFenceWaiter {
     session_key: String,
     lock: Arc<tokio::sync::Mutex<()>>,
+    activated: tokio::sync::futures::OwnedNotified,
+}
+
+#[derive(Debug, Clone, Default)]
+struct SessionFence {
+    lock: Arc<tokio::sync::Mutex<()>>,
+    /// Woken when a turn of the session becomes active.
+    activated: Arc<tokio::sync::Notify>,
+}
+
+impl SessionFence {
+    fn waiter(self, session_key: &str) -> SessionFenceWaiter {
+        SessionFenceWaiter {
+            session_key: session_key.to_string(),
+            lock: self.lock,
+            activated: self.activated.notified_owned(),
+        }
+    }
 }
 
 impl SessionFenceWaiter {
@@ -290,6 +311,19 @@ impl SessionFenceWaiter {
         SessionFencePermit {
             session_key: self.session_key,
             guard,
+        }
+    }
+
+    /// Wait for the permit, or return `None` once the holder starts another turn. A message
+    /// that waits then follows the busy input mode instead of waiting for that whole turn.
+    pub async fn wait_or_active(self) -> Option<SessionFencePermit> {
+        tokio::select! {
+            biased;
+            guard = self.lock.lock_owned() => Some(SessionFencePermit {
+                session_key: self.session_key,
+                guard: Arc::new(guard),
+            }),
+            () = self.activated => None,
         }
     }
 }
@@ -338,7 +372,7 @@ pub struct BusySessionCoordinator {
     active: HashMap<String, ActiveSession>,
     pending: HashMap<String, VecDeque<QueuedEvent>>,
     busy_ack_ts: HashMap<String, Instant>,
-    session_locks: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    session_locks: HashMap<String, SessionFence>,
     reserved_heads: HashMap<String, u64>,
     next_reservation_token: u64,
     ack_cooldown: Duration,
@@ -363,12 +397,11 @@ impl BusySessionCoordinator {
         }
     }
 
-    fn session_lock(&mut self, session_key: &str) -> Arc<tokio::sync::Mutex<()>> {
-        Arc::clone(
-            self.session_locks
-                .entry(session_key.to_string())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-        )
+    fn session_fence(&mut self, session_key: &str) -> SessionFence {
+        self.session_locks
+            .entry(session_key.to_string())
+            .or_default()
+            .clone()
     }
 
     pub fn mark_active_at(
@@ -377,11 +410,16 @@ impl BusySessionCoordinator {
         control: Option<Arc<dyn ActiveSessionControl>>,
         now: Instant,
     ) {
+        let session_key = session_key.into();
+        if let Some(fence) = self.session_locks.get(&session_key) {
+            fence.activated.notify_waiters();
+        }
         self.active.insert(
-            session_key.into(),
+            session_key,
             ActiveSession {
                 control,
                 started_at: now,
+                interrupted_by: None,
                 steered: None,
             },
         );
@@ -541,7 +579,7 @@ impl BusySessionCoordinator {
         if self.is_active(session_key) || self.pending_len(session_key) > 0 {
             return None;
         }
-        let guard = Arc::new(self.session_lock(session_key).try_lock_owned().ok()?);
+        let guard = Arc::new(self.session_fence(session_key).lock.try_lock_owned().ok()?);
         Some(SessionFencePermit {
             session_key: session_key.to_string(),
             guard,
@@ -560,8 +598,8 @@ impl BusySessionCoordinator {
                 self.handle_active_queued_at(session_key, queued, input.mode, Instant::now());
             return TurnAdmission::Handled(decision);
         }
-        let lock = self.session_lock(session_key);
-        match lock.clone().try_lock_owned() {
+        let fence = self.session_fence(session_key);
+        match fence.lock.clone().try_lock_owned() {
             Ok(guard) => {
                 let permit = SessionFencePermit {
                     session_key: session_key.to_string(),
@@ -569,10 +607,7 @@ impl BusySessionCoordinator {
                 };
                 self.acquire_with_permit(permit, queued)
             }
-            Err(_) => TurnAdmission::Contended(SessionFenceWaiter {
-                session_key: session_key.to_string(),
-                lock,
-            }),
+            Err(_) => TurnAdmission::Contended(fence.waiter(session_key)),
         }
     }
 
@@ -630,12 +665,9 @@ impl BusySessionCoordinator {
         &mut self,
         session_key: &str,
     ) -> Result<SessionFencePermit, SessionFenceWaiter> {
-        let lock = self.session_lock(session_key);
-        let Ok(guard) = lock.clone().try_lock_owned() else {
-            return Err(SessionFenceWaiter {
-                session_key: session_key.to_string(),
-                lock,
-            });
+        let fence = self.session_fence(session_key);
+        let Ok(guard) = fence.lock.clone().try_lock_owned() else {
+            return Err(fence.waiter(session_key));
         };
         let permit = SessionFencePermit {
             session_key: session_key.to_string(),
@@ -652,11 +684,7 @@ impl BusySessionCoordinator {
         let key = permit.session_key().to_string();
         if self.is_active(&key) {
             drop(permit);
-            let lock = self.session_lock(&key);
-            return Err(SessionFenceWaiter {
-                session_key: key,
-                lock,
-            });
+            return Err(self.session_fence(&key).waiter(&key));
         }
         self.mark_active(key, None);
         Ok(permit)
@@ -691,7 +719,7 @@ impl BusySessionCoordinator {
         if self
             .session_locks
             .get(session_key)
-            .is_some_and(|lock| Arc::strong_count(lock) == 1)
+            .is_some_and(|fence| Arc::strong_count(&fence.lock) == 1)
         {
             self.session_locks.remove(session_key);
         }
@@ -712,14 +740,25 @@ impl BusySessionCoordinator {
         let Some(active) = self.active.get_mut(session_key) else {
             return false;
         };
+        if let Some(message) = &active.interrupted_by {
+            control.interrupt(message);
+        }
         active.control = Some(control);
         true
     }
 
+    /// Whether a message or `/stop` interrupted the session's active turn.
+    pub fn was_interrupted(&self, session_key: &str) -> bool {
+        self.active
+            .get(session_key)
+            .is_some_and(|active| active.interrupted_by.is_some())
+    }
+
     pub fn interrupt_active(&mut self, session_key: &str, message: &str) -> bool {
-        let Some(active) = self.active.get(session_key) else {
+        let Some(active) = self.active.get_mut(session_key) else {
             return false;
         };
+        active.interrupted_by = Some(message.to_string());
         let Some(control) = active.control.as_ref() else {
             return false;
         };
@@ -840,6 +879,9 @@ impl BusySessionCoordinator {
         queued: QueuedEvent,
         now: Instant,
     ) -> BusyMessageDecision {
+        if let Some(active) = self.active.get_mut(session_key) {
+            active.interrupted_by = Some(queued.event.text.clone());
+        }
         let Some(control) = active.control.as_ref() else {
             return self.queue_with_ack(session_key, queued, now);
         };

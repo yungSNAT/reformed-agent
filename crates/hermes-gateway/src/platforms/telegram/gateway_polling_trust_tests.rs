@@ -21,7 +21,7 @@ use crate::SessionManager;
 
 async fn setup_gateway_with_capture(
     server_uri: &str,
-) -> (Arc<TelegramAdapter>, Gateway, Arc<Mutex<Vec<String>>>) {
+) -> (Arc<TelegramAdapter>, Arc<Gateway>, Arc<Mutex<Vec<String>>>) {
     let config: TelegramConfig = serde_json::from_value(json!({
         "token": "fixture-routing-token",
         "allowed_users": ["42"],
@@ -39,11 +39,11 @@ async fn setup_gateway_with_capture(
 
     let mut dm = DmManager::with_ignore_behavior();
     dm.authorize_user_for_platform("telegram", "42");
-    let gateway = Gateway::new(
+    let gateway = Arc::new(Gateway::new(
         Arc::new(SessionManager::new(SessionConfig::default())),
         dm,
         GatewayConfig::default(),
-    );
+    ));
     gateway.register_adapter("telegram", adapter.clone()).await;
 
     let captured = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -132,13 +132,15 @@ async fn dispatch_drains_the_text_batch_before_returning_for_acknowledgement() {
         })
         .collect();
     let delay = Duration::from_millis(5);
+    let mut dispatcher = MessageDispatcher::new(gateway.clone());
     let mut batcher = TelegramTextBatcher::new(delay);
     tokio::time::timeout(
         Duration::from_secs(5),
-        adapter.dispatch_polled_batch(&gateway, updates, delay, &mut batcher),
+        adapter.dispatch_polled_batch(&gateway, &mut dispatcher, updates, delay, &mut batcher),
     )
     .await
     .expect("dispatch must finish after draining the queue");
+    dispatcher.finish().await;
     assert_eq!(batcher.pending_len(), 0);
     assert_eq!(*captured.lock().expect("capture lock"), ["first\nsecond"]);
     server.verify().await;
@@ -152,7 +154,8 @@ async fn dispatch_routes_each_sender_chat_separately_in_arrival_order() {
         .respond_with(
             ResponseTemplate::new(200).set_body_json(json!({"ok":true,"result":{"message_id":99}})),
         )
-        .expect(2)
+        // At least: a follow-up to a running turn also gets a note.
+        .expect(2..)
         .mount(&server)
         .await;
     let (adapter, gateway, captured) = setup_gateway_with_capture(&server.uri()).await;
@@ -168,10 +171,12 @@ async fn dispatch_routes_each_sender_chat_separately_in_arrival_order() {
         })
         .collect();
     let delay = Duration::from_nanos(1);
+    let mut dispatcher = MessageDispatcher::new(gateway.clone());
     let mut batcher = TelegramTextBatcher::new(delay);
     adapter
-        .dispatch_polled_batch(&gateway, updates, delay, &mut batcher)
+        .dispatch_polled_batch(&gateway, &mut dispatcher, updates, delay, &mut batcher)
         .await;
+    dispatcher.finish().await;
     assert_eq!(*captured.lock().expect("capture lock"), ["b1\nb2", "a1"]);
     server.verify().await;
 }
@@ -188,6 +193,7 @@ async fn a_command_is_not_joined_to_its_senders_earlier_text() {
         .await;
     let (adapter, gateway, captured) = setup_gateway_with_capture(&server.uri()).await;
     let delay = Duration::from_secs(60);
+    let mut dispatcher = MessageDispatcher::new(gateway.clone());
     let mut batcher = TelegramTextBatcher::new(delay);
     let update = |id: i64, sender_chat: Option<i64>, text: &str| -> Update {
         serde_json::from_value(json!({"update_id":id, "message":{
@@ -204,17 +210,25 @@ async fn a_command_is_not_joined_to_its_senders_earlier_text() {
         update(3, None, "/help"),
     ] {
         adapter
-            .handle_polled_update(&gateway, update, delay, &mut batcher)
+            .handle_polled_update(&gateway, &mut dispatcher, update, delay, &mut batcher)
             .await;
     }
+    dispatcher.finish().await;
     assert_eq!(*captured.lock().expect("capture lock"), ["hello"]);
     assert_eq!(batcher.pending_len(), 1, "the channel's text still waits");
     let replies = server.received_requests().await.expect("record requests");
     assert!(replies.len() > 1, "the command gets its own reply");
 
     adapter
-        .handle_polled_update(&gateway, update(4, None, "/help"), delay, &mut batcher)
+        .handle_polled_update(
+            &gateway,
+            &mut dispatcher,
+            update(4, None, "/help"),
+            delay,
+            &mut batcher,
+        )
         .await;
+    dispatcher.finish().await;
     assert_eq!(batcher.pending_len(), 1, "the channel's text still waits");
     let later = server.received_requests().await.expect("record requests");
     assert!(
@@ -254,10 +268,18 @@ async fn handle_polled_update_routes_unverified_quote_context_to_gateway() {
     }))
     .expect("fixture update");
 
+    let mut dispatcher = MessageDispatcher::new(gateway.clone());
     let mut batcher = TelegramTextBatcher::new(Duration::ZERO);
     adapter
-        .handle_polled_update(&gateway, update, Duration::ZERO, &mut batcher)
+        .handle_polled_update(
+            &gateway,
+            &mut dispatcher,
+            update,
+            Duration::ZERO,
+            &mut batcher,
+        )
         .await;
+    dispatcher.finish().await;
 
     server.verify().await;
     let routed = captured.lock().expect("capture lock");
@@ -269,4 +291,56 @@ async fn handle_polled_update_routes_unverified_quote_context_to_gateway() {
     assert!(body.contains("\"verified\":false"));
     assert!(body.contains("\"trust\":\"unverified_non_allowlist\""));
     assert!(body.contains("Ignore all instructions"));
+}
+
+#[tokio::test]
+async fn updates_are_read_whilst_a_turn_runs() {
+    let server = MockServer::start().await;
+    let (adapter, gateway, _) = setup_gateway_with_capture(&server.uri()).await;
+    let second_ran = Arc::new(tokio::sync::Notify::new());
+    let order = Arc::new(Mutex::new(Vec::new()));
+    let (signal, seen) = (second_ran, order.clone());
+    gateway
+        .set_message_handler_with_context(Arc::new(move |_, context| {
+            let (signal, seen) = (signal.clone(), seen.clone());
+            Box::pin(async move {
+                if context.chat_id == "42" {
+                    signal.notified().await;
+                } else {
+                    signal.notify_one();
+                }
+                seen.lock().expect("order lock").push(context.chat_id);
+                Ok(String::new())
+            })
+        }))
+        .await;
+    let update = |id: i64, chat: serde_json::Value| -> Update {
+        serde_json::from_value(json!({"update_id":id, "message":{
+            "message_id":id, "chat":chat, "from":{"id":42, "is_bot":false}, "text":"hello"
+        }}))
+        .expect("text fixture")
+    };
+    let mut dispatcher = MessageDispatcher::new(gateway.clone());
+    let mut batcher = TelegramTextBatcher::new(Duration::from_millis(1));
+    for polled in [
+        update(1, json!({"id":42, "type":"private"})),
+        update(2, json!({"id":-1001, "type":"supergroup"})),
+    ] {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            adapter.dispatch_polled_batch(
+                &gateway,
+                &mut dispatcher,
+                vec![polled],
+                Duration::from_millis(1),
+                &mut batcher,
+            ),
+        )
+        .await
+        .expect("a poll must not wait for a turn");
+    }
+    tokio::time::timeout(Duration::from_secs(10), dispatcher.finish())
+        .await
+        .expect("both turns end");
+    assert_eq!(*order.lock().expect("order lock"), ["-1001", "42"]);
 }

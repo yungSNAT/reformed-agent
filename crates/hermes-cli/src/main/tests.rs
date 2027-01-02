@@ -128,6 +128,8 @@ mod tests {
     include!("tests/gateway_registration_contract.rs");
     include!("tests/gateway_auth_contract.rs");
     include!("tests/auth_pool_contract.rs");
+    #[cfg(feature = "gateway-ntfy")]
+    include!("tests/gateway_incoming_contract.rs");
     #[cfg(all(unix, feature = "gateway-webhook"))]
     include!("tests/gateway_webhook_contract.rs");
     #[cfg(all(unix, feature = "gateway-api-server"))]

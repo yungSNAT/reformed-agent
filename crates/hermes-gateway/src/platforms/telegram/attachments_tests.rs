@@ -13,7 +13,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 use crate::dm::DmManager;
-use crate::gateway::{GatewayConfig, GroupAccessMode, PlatformAccessPolicy};
+use crate::gateway::{GatewayConfig, GroupAccessMode, MessageDispatcher, PlatformAccessPolicy};
 use crate::platforms::telegram::{TelegramConfig, TelegramTextBatcher};
 use crate::SessionManager;
 
@@ -26,7 +26,7 @@ struct Fixture {
     server: MockServer,
     home: tempfile::TempDir,
     adapter: TelegramAdapter,
-    gateway: Gateway,
+    gateway: Arc<Gateway>,
     prompts: Arc<Mutex<Vec<String>>>,
 }
 
@@ -49,7 +49,7 @@ impl Fixture {
         let mut dm = DmManager::with_ignore_behavior();
         dm.authorize_user_for_platform("telegram", USER.to_string());
         let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
-        let gateway = Gateway::new(sessions, dm, GatewayConfig::default());
+        let gateway = Arc::new(Gateway::new(sessions, dm, GatewayConfig::default()));
         let prompts = Arc::new(Mutex::new(Vec::new()));
         let seen = prompts.clone();
         gateway
@@ -88,10 +88,18 @@ impl Fixture {
     async fn receive(&self, message: Value) -> Vec<String> {
         let update = serde_json::from_value(json!({"update_id": 1, "message": message}))
             .expect("fixture update");
+        let mut dispatcher = MessageDispatcher::new(self.gateway.clone());
         let mut batcher = TelegramTextBatcher::new(Duration::ZERO);
         self.adapter
-            .handle_polled_update(&self.gateway, update, Duration::ZERO, &mut batcher)
+            .handle_polled_update(
+                &self.gateway,
+                &mut dispatcher,
+                update,
+                Duration::ZERO,
+                &mut batcher,
+            )
             .await;
+        dispatcher.finish().await;
         std::mem::take(&mut *self.prompts.lock().expect("prompts"))
     }
 

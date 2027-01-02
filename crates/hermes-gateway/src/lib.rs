@@ -70,7 +70,7 @@ pub use hermes_core::types::Message;
 
 // Re-export gateway orchestrator and runtime context
 pub use gateway::{
-    Gateway, GatewayRuntimeContext, SessionRewindHandler, SessionRewindRequest,
+    Gateway, GatewayRuntimeContext, MessageDispatcher, SessionRewindHandler, SessionRewindRequest,
     SessionStopContinuationHandler, StopContinuationOutcome,
 };
 

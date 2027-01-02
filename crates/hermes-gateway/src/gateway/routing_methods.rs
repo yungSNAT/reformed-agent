@@ -38,7 +38,7 @@ impl Gateway {
                 .is_authorized_for_platform(&incoming.platform, &incoming.user_id)
     }
 
-    fn is_slash_command(incoming: &IncomingMessage, sender: IncomingSender) -> bool {
+    pub(super) fn is_slash_command(incoming: &IncomingMessage, sender: IncomingSender) -> bool {
         !sender.is_forwarded && incoming.text.trim_start().starts_with('/')
     }
 
