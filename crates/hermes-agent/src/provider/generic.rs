@@ -32,6 +32,8 @@ pub struct GenericProvider {
     pub credential_pool: Option<Arc<CredentialPool>>,
     /// Optional OpenAI-compatible provider profile used for request shaping.
     pub provider_profile: Option<String>,
+    /// Set once the server refused the profile's default `max_tokens` and answered without it.
+    default_max_tokens_refused: Arc<AtomicBool>,
 }
 
 impl GenericProvider {
@@ -56,6 +58,7 @@ impl GenericProvider {
             rate_limiter: None,
             credential_pool: None,
             provider_profile: None,
+            default_max_tokens_refused: Arc::default(),
         }
     }
 
@@ -631,6 +634,42 @@ impl GenericProvider {
         ));
     }
 
+    /// Sends a chat request. If the server refuses one that carries the profile's own
+    /// `max_tokens`, sends it again without: a window smaller than that limit can never fit it.
+    async fn send_chat_request(
+        &self,
+        url: &str,
+        api_key: &str,
+        mut body: Value,
+        max_tokens: Option<u32>,
+        extra_body: Option<&Value>,
+    ) -> Result<reqwest::Response, AgentError> {
+        let has_default = max_tokens.is_none()
+            && extra_body.is_none_or(|extra| extra.get("max_tokens").is_none())
+            && body.get("max_tokens").is_some();
+        if has_default && !self.default_max_tokens_refused.load(Ordering::Relaxed) {
+            let resp = self
+                .send_with_dead_connection_recovery(url, api_key, &body)
+                .await?;
+            if !matches!(resp.status().as_u16(), 400 | 422) {
+                return Ok(resp);
+            }
+        }
+        if has_default {
+            if let Some(fields) = body.as_object_mut() {
+                fields.remove("max_tokens");
+            }
+        }
+        let resp = self
+            .send_with_dead_connection_recovery(url, api_key, &body)
+            .await?;
+        if has_default && resp.status().is_success() {
+            self.default_max_tokens_refused
+                .store(true, Ordering::Relaxed);
+        }
+        Ok(resp)
+    }
+
     async fn send_with_dead_connection_recovery(
         &self,
         url: &str,
@@ -953,7 +992,7 @@ impl LlmProvider for GenericProvider {
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
 
         let resp = self
-            .send_with_dead_connection_recovery(&url, &api_key, &body)
+            .send_chat_request(&url, &api_key, body, max_tokens, extra_body)
             .await?;
 
         self.update_rate_limit(resp.headers());

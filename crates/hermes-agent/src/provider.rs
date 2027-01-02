@@ -17,6 +17,7 @@ use reqwest::Client;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -486,6 +487,8 @@ mod redirect_guard_tests;
 #[cfg(test)]
 mod redirect_test_helpers;
 
+#[cfg(test)]
+mod default_reply_limit_tests;
 #[cfg(test)]
 mod generic_redirect_tests;
 
