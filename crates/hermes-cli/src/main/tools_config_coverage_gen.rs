@@ -339,10 +339,13 @@ fn config_migration_reports_bad_json_and_unreadable_input() {
 fn config_edit_reports_a_missing_editor_without_creating_config() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let stdout = invoke_ok(root, &["config", "edit"]);
+    let stdout = invoke(root, &["config", "edit"]);
     let editor = root.join("fixture-editor");
     assert!(
-        stdout.contains(&format!("Could not launch editor '{}':", editor.display())),
+        stdout.contains(&format!(
+            "coverage command result: config: Could not launch editor '{}':",
+            editor.display()
+        )),
         "{stdout}"
     );
     assert!(!root.join("config.yaml").exists());
@@ -372,8 +375,11 @@ fn config_edit_passes_the_path_to_the_editor_and_reports_its_status() {
     );
 
     write_script(&editor, "false");
-    let failed = invoke_ok(root, &["config", "edit"]);
-    assert!(failed.contains("Editor exited with:"), "{failed}");
+    let failed = invoke(root, &["config", "edit"]);
+    assert!(
+        failed.contains("coverage command result: config: Editor exited with:"),
+        "{failed}"
+    );
     assert!(!failed.contains("Config saved."), "{failed}");
     assert_eq!(fs::read_to_string(path).unwrap(), "model: openai:gpt-5.5\n");
 }

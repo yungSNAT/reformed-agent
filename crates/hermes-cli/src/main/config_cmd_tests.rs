@@ -69,23 +69,47 @@ fn parse_cli_with_dir(dir: &Path) -> Cli {
 }
 
 #[test]
-fn resolve_editor_command_trims_and_falls_back_to_vi() {
-    const TEST: &str = "config_cmd::tests::resolve_editor_command_trims_and_falls_back_to_vi";
+fn resolve_editor_command_splits_the_first_set_variable_or_falls_back() {
+    const TEST: &str =
+        "config_cmd::tests::resolve_editor_command_splits_the_first_set_variable_or_falls_back";
     if !crate::isolated_test_profile::enter(TEST) {
         return;
     }
 
+    let fallback = if cfg!(windows) { "notepad" } else { "vi" };
+    std::env::remove_var("VISUAL");
     std::env::remove_var("EDITOR");
-    assert_eq!(resolve_editor_command(), "vi");
+    assert_eq!(resolve_editor_command(), [fallback]);
+    for blank in ["", "   \t  ", "''"] {
+        std::env::set_var("VISUAL", blank);
+        std::env::set_var("EDITOR", blank);
+        assert_eq!(resolve_editor_command(), [fallback], "{blank:?}");
+    }
 
-    std::env::set_var("EDITOR", "");
-    assert_eq!(resolve_editor_command(), "vi");
+    for (value, expected) in [
+        ("  nano  ", &["nano"][..]),
+        ("code --wait", &["code", "--wait"]),
+        ("'my editor' \"a b\"", &["my editor", "a b"]),
+        ("it's", &["it's"]),
+    ] {
+        std::env::set_var("EDITOR", value);
+        assert_eq!(resolve_editor_command(), expected);
+    }
+    #[cfg(windows)]
+    {
+        std::env::set_var("EDITOR", r#""C:\Program Files\ed.exe" -w"#);
+        assert_eq!(resolve_editor_command(), [r"C:\Program Files\ed.exe", "-w"]);
+    }
 
-    std::env::set_var("EDITOR", "   \t  ");
-    assert_eq!(resolve_editor_command(), "vi");
+    // A path with a space in it needs no quotes while the file is there.
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let spaced = dir.path().join("my editor");
+    std::fs::write(&spaced, "").expect("write editor file");
+    std::env::set_var("EDITOR", &spaced);
+    assert_eq!(resolve_editor_command(), [spaced.to_string_lossy()]);
 
-    std::env::set_var("EDITOR", "  nano  ");
-    assert_eq!(resolve_editor_command(), "nano");
+    std::env::set_var("VISUAL", "hx");
+    assert_eq!(resolve_editor_command(), ["hx"]);
 }
 
 #[test]
@@ -98,10 +122,11 @@ fn config_edit_follows_symlinked_config_and_handles_editor_exit_paths() {
 
     let dir = tempfile::tempdir().expect("create tempdir");
     let ok_editor = write_editor_script(dir.path(), "ok-editor", 0);
-    // Never launch an installed editor if command resolution falls back to vi.
+    // Never launch an installed editor if command resolution falls back.
+    std::env::remove_var("VISUAL");
     std::env::set_var("PATH", dir.path());
     std::env::set_var("EDITOR", &ok_editor);
-    assert_eq!(resolve_editor_command(), ok_editor.to_string_lossy());
+    assert_eq!(resolve_editor_command(), [ok_editor.to_string_lossy()]);
     run_config(
         parse_cli_with_dir(dir.path()),
         Some("edit".into()),
@@ -112,10 +137,21 @@ fn config_edit_follows_symlinked_config_and_handles_editor_exit_paths() {
 
     let fail_editor = write_editor_script(dir.path(), "fail-editor", 1);
     std::env::set_var("EDITOR", &fail_editor);
-    run_config_edit(dir.path()).expect("failing editor reports status cleanly");
+    let error = run_config_edit(dir.path()).expect_err("a failing editor is an error");
+    assert!(error.to_string().contains("Editor exited with:"), "{error}");
 
     std::env::set_var("EDITOR", dir.path().join("missing-editor-bin"));
-    run_config_edit(dir.path()).expect("missing editor reports launch error cleanly");
+    let error = run_config_edit(dir.path()).expect_err("a missing editor is an error");
+    assert!(
+        error.to_string().contains("Could not launch editor '"),
+        "{error}"
+    );
+
+    // Found by its bare name on PATH (a `.cmd` on Windows, as `code` is), with its argument.
+    std::env::set_var("EDITOR", "ok-editor --wait");
+    run_config_edit(dir.path()).expect("an editor with an argument opens");
+    let arg = std::fs::read_to_string(ok_editor.with_extension("arg")).expect("first argument");
+    assert_eq!(arg.trim_end().trim_matches('"'), "--wait");
 
     // A config.yaml kept elsewhere (a dotfiles checkout) and linked in is supported.
     std::env::set_var("EDITOR", &ok_editor);
