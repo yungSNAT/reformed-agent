@@ -100,7 +100,10 @@ pub(super) fn invoke_ok<T: DeserializeOwned>(
         .expect("ipc JSON response should deserialize")
 }
 
-fn wait_for_events(captured: &Arc<Mutex<Vec<StreamEvent>>>, min_count: usize) -> Vec<StreamEvent> {
+pub(super) fn wait_for_events(
+    captured: &Arc<Mutex<Vec<StreamEvent>>>,
+    min_count: usize,
+) -> Vec<StreamEvent> {
     for _ in 0..80 {
         let current = captured.lock().expect("test mutex should lock").clone();
         if current.len() >= min_count {
@@ -111,7 +114,9 @@ fn wait_for_events(captured: &Arc<Mutex<Vec<StreamEvent>>>, min_count: usize) ->
     captured.lock().expect("test mutex should lock").clone()
 }
 
-fn listen_stream(webview: &tauri::WebviewWindow<MockRuntime>) -> Arc<Mutex<Vec<StreamEvent>>> {
+pub(super) fn listen_stream(
+    webview: &tauri::WebviewWindow<MockRuntime>,
+) -> Arc<Mutex<Vec<StreamEvent>>> {
     let captured = Arc::new(Mutex::new(Vec::<StreamEvent>::new()));
     let sink = Arc::clone(&captured);
     webview.app_handle().listen(CHAT_STREAM_EVENT, move |evt| {
@@ -174,11 +179,16 @@ fn mock_builder_handles_first_frame_ready_and_remote_origin_acl() {
         .expect("remote test url should parse");
     // This address would be refused too, so the test never opens a browser.
     let link = json!({ "address": "file:///etc/passwd" });
-    for (cmd, args) in [("app_info", json!({})), ("open_link", link)] {
+    for (cmd, args) in [
+        ("app_info", json!({})),
+        ("open_link", link),
+        ("finish_close", json!({})),
+    ] {
         let err = invoke_with_url(&normal, cmd, args, remote_url.clone())
             .expect_err("remote origin must be rejected by Tauri ACL");
         assert!(err.to_string().contains("not allowed"));
     }
+    invoke_ok::<()>(&normal, "finish_close", json!({}));
 }
 
 #[test]

@@ -163,6 +163,27 @@ fn emit_scrubbed_stream_chunk(
     });
 }
 
+fn prepare_delta_text(
+    content: String,
+    needs_break: &AtomicBool,
+    scrubber: &Mutex<StreamingContextScrubber>,
+) -> String {
+    let mut guard = scrubber
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if content == STREAM_RECONNECT_MARKER {
+        needs_break.store(false, Ordering::Release);
+        guard.reset();
+        return content;
+    }
+    let text = if needs_break.swap(false, Ordering::AcqRel) {
+        format!("\n\n{}", content)
+    } else {
+        content
+    };
+    guard.feed(&text)
+}
+
 fn emit_delta_chunk(
     delta_val: hermes_core::StreamDelta,
     finish_reason: Option<String>,
@@ -183,15 +204,7 @@ fn emit_delta_chunk(
     if mute.load(Ordering::Acquire) {
         return;
     }
-    let mut out = if needs_break.swap(false, Ordering::AcqRel) {
-        format!("\n\n{}", content)
-    } else {
-        content
-    };
-    out = scrubber
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .feed(&out);
+    let out = prepare_delta_text(content, needs_break, scrubber);
     if out.is_empty() {
         return;
     }
@@ -278,6 +291,11 @@ impl RunMode {
             if params.inner_attempt == 0 {
                 return call_streaming_attempt(agent, state, driver, params, llm_span).await;
             }
+            let outcome = call_blocking_attempt(agent, state, params, None).await;
+            if let LlmAttemptOutcome::Response(reply) = &outcome {
+                driver.emit_whole_reply(agent, reply);
+            }
+            return outcome;
         }
         call_blocking_attempt(agent, state, params, None).await
     }
@@ -456,3 +474,6 @@ async fn call_blocking_attempt(
         }
     }
 }
+
+#[cfg(test)]
+include!("mode_tests.rs");

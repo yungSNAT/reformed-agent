@@ -1,7 +1,26 @@
 {
   "divergence_file": "docs/parity/intentional-divergence.json",
-  "generated_at_utc": "2026-12-27T07:13:11.680054+00:00",
+  "generated_at_utc": "2026-12-31T14:40:02.990610+00:00",
   "items": [
+    {
+      "errors": [],
+      "id": "speech-direct-openai-retirement",
+      "last_reviewed": "2026-12-29",
+      "matched_files": 5,
+      "matched_sample": [
+        "crates/hermes-gateway/src/voice.rs",
+        "crates/hermes-tools/src/backends/tts.rs",
+        "crates/hermes-tools/src/tools/tts.rs",
+        "speech/synthesis/openai_compatible.py",
+        "tools/tts_tool.py"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-02-10",
+      "status": "pending_review",
+      "ticket": 1836,
+      "warnings": []
+    },
     {
       "errors": [],
       "id": "gateway-chat-questions",
@@ -282,7 +301,7 @@
       "errors": [],
       "id": "rust-cli-tui-primary-ux-surface",
       "last_reviewed": "2026-11-10",
-      "matched_files": 1868,
+      "matched_files": 1872,
       "matched_sample": [
         "ui-tui/.gitignore",
         "ui-tui/.npmrc",
@@ -450,7 +469,7 @@
     {
       "errors": [],
       "id": "rust-no-deepinfra-media-generation",
-      "last_reviewed": "2026-12-12",
+      "last_reviewed": "2026-12-29",
       "matched_files": 4,
       "matched_sample": [
         "plugins/image_gen/deepinfra/__init__.py",
@@ -460,7 +479,7 @@
       ],
       "overdue": false,
       "owner": "yungSNAT",
-      "review_date": "2027-01-11",
+      "review_date": "2027-02-10",
       "status": "temporary",
       "ticket": 3524,
       "warnings": []
@@ -468,14 +487,14 @@
     {
       "errors": [],
       "id": "rust-no-memory-query-rewrite",
-      "last_reviewed": "2026-12-12",
+      "last_reviewed": "2026-12-29",
       "matched_files": 1,
       "matched_sample": [
         "plugins/memory/query_rewrite.py"
       ],
       "overdue": false,
       "owner": "yungSNAT",
-      "review_date": "2027-01-11",
+      "review_date": "2027-02-10",
       "status": "temporary",
       "ticket": 3524,
       "warnings": []
@@ -483,14 +502,14 @@
     {
       "errors": [],
       "id": "rust-no-gateway-profile-routing",
-      "last_reviewed": "2026-12-12",
+      "last_reviewed": "2026-12-29",
       "matched_files": 1,
       "matched_sample": [
         "gateway/profile_routing.py"
       ],
       "overdue": false,
       "owner": "yungSNAT",
-      "review_date": "2027-01-11",
+      "review_date": "2027-02-10",
       "status": "temporary",
       "ticket": 3524,
       "warnings": []
@@ -683,8 +702,8 @@
   ],
   "summary": {
     "errors": 0,
-    "items": 32,
-    "local_paths": 5145,
+    "items": 33,
+    "local_paths": 5291,
     "review_overdue": 0,
     "unowned": 0,
     "upstream_paths": 28401,

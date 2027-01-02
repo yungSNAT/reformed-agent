@@ -32,7 +32,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.25.3"
+version = "1.0.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/yungSNAT/reformed-agent"
@@ -114,6 +114,15 @@ tungstenite = { path = "third_party/rustsec-patches/tungstenite-0.29.0" }
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage)'] }
+
+[workspace.lints.clippy]
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+disallowed_macros = "deny"
+ref_option_ref = "warn"
+match_bool = "warn"
+ref_option = "warn"
 
 [profile.dev.package."*"]
 debug = 0

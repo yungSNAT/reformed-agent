@@ -6,6 +6,8 @@
 //! Downloads and caches media files locally to avoid repeated downloads
 //! and to enable sending files through platform APIs that require local paths.
 
+#[cfg(test)]
+use std::collections::HashSet;
 use std::fs::Metadata;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -24,6 +26,8 @@ use hermes_config::paths::{
     SENSITIVE_HERMES_PATHS, SENSITIVE_HOME_FILES,
 };
 use hermes_core::errors::GatewayError;
+#[cfg(test)]
+use hermes_core::sync::MutexExt;
 use hermes_tools::tools::url_safety::{is_safe_url, CheckedFetchPolicy, SafePublicDnsResolver};
 
 pub const SUPPORTED_DOCUMENT_TYPES: &[(&str, &str)] = &[
@@ -580,11 +584,19 @@ pub struct MediaCache {
 
     /// HTTP client for downloading files.
     client: reqwest::Client,
+
+    /// Lazily initialized byte-size tracker avoiding O(N) scans per write.
+    size_tracker: Arc<CacheSizeTracker>,
 }
 
-fn cache_err<E: std::fmt::Display>(context: &str) -> impl FnOnce(E) -> GatewayError + '_ {
-    move |e| GatewayError::ConnectionFailed(format!("{context}: {e}"))
-}
+#[path = "media_size_tracker.rs"]
+mod size_tracker;
+
+#[cfg(test)]
+use size_tracker::{account_scanned_file, fingerprint_matches_sync, DirFingerprint, WalkStats};
+use size_tracker::{
+    cache_err, dir_mtime, scan_dir_async, CacheSizeTracker, SizeReservation, TempFileGuard,
+};
 
 fn ensure_within(path: &Path, dir: &Path, safe_name: &str) -> Result<(), GatewayError> {
     if !is_path_within(path, dir) {
@@ -620,6 +632,7 @@ impl MediaCache {
             ttl_seconds: config.ttl_seconds,
             max_file_size: config.max_file_size,
             client,
+            size_tracker: CacheSizeTracker::new(),
         })
     }
 
@@ -729,40 +742,59 @@ impl MediaCache {
         }))
     }
 
+    fn cache_limit_err(&self, name: &str, current: u64, incoming: u64) -> GatewayError {
+        GatewayError::ConnectionFailed(format!(
+            "Cache size limit exceeded while caching {name} (current={current}, incoming={incoming}, max={})",
+            self.max_size
+        ))
+    }
+
     async fn write_bytes_to_cache(
         &self,
         subdir: &str,
         data: &[u8],
         display_name: &str,
     ) -> Result<PathBuf, GatewayError> {
-        self.validate_max_file_size(data.len() as u64, "inbound media payload")?;
-        if self.max_size > 0 {
-            let mut current_size = self.calculate_cache_size().await.unwrap_or(0);
-            if current_size.saturating_add(data.len() as u64) > self.max_size {
-                let _ = self.cleanup_expired(self.ttl_seconds).await;
-                current_size = self.calculate_cache_size().await.unwrap_or(0);
-            }
-            if current_size.saturating_add(data.len() as u64) > self.max_size {
-                return Err(GatewayError::ConnectionFailed(format!(
-                    "Cache size limit exceeded while caching {} (current={}, incoming={}, max={})",
-                    display_name,
-                    current_size,
-                    data.len(),
-                    self.max_size
-                )));
-            }
-        }
+        let incoming = data.len() as u64;
+        self.validate_max_file_size(incoming, "inbound media payload")?;
+        let reservation = if self.max_size > 0 {
+            Some(
+                self.size_tracker
+                    .reserve_for_write(&self.cache_dir, incoming, self.max_size, self.ttl_seconds)
+                    .await
+                    .map_err(|current| self.cache_limit_err(display_name, current, incoming))?,
+            )
+        } else {
+            None
+        };
 
         let dest_dir = self.cache_dir.join(subdir);
-        fs::create_dir_all(&dest_dir)
-            .await
-            .map_err(cache_err("Failed to create cache subdirectory"))?;
         let safe_name = safe_leaf_name(display_name, "media");
         let dest_path = dest_dir.join(format!("{}-{}", uuid::Uuid::new_v4(), safe_name));
         ensure_within(&dest_path, &dest_dir, &safe_name)?;
-        fs::write(&dest_path, data)
+        let _io_guard = self.size_tracker.io_lock.write().await;
+        let root_before = dir_mtime(&self.cache_dir);
+        let dest_before = dir_mtime(&dest_dir);
+        fs::create_dir_all(&dest_dir)
             .await
-            .map_err(cache_err("Failed to create file"))?;
+            .map_err(cache_err("Failed to create cache subdirectory"))?;
+        let mut file_guard = TempFileGuard::tracked_locked(dest_path.clone(), &self.size_tracker);
+        if let Err(err) = fs::write(&dest_path, data).await {
+            file_guard.remove_now().await;
+            return Err(cache_err("Failed to create file")(err));
+        }
+
+        file_guard.disarm();
+        self.size_tracker.record_own_dir_mutation(
+            &self.cache_dir,
+            &dest_dir,
+            root_before,
+            dest_before,
+        );
+        match reservation {
+            Some(res) => res.commit(incoming),
+            None => self.size_tracker.record_commit_unreserved(incoming),
+        }
         Ok(dest_path)
     }
 
@@ -805,6 +837,169 @@ impl MediaCache {
         .await
     }
 
+    async fn is_fresh_cache_hit(
+        &self,
+        dest_path: &Path,
+        modified_of: fn(&Metadata) -> std::io::Result<SystemTime>,
+    ) -> bool {
+        if self.ttl_seconds == 0 {
+            return fs::try_exists(dest_path).await.unwrap_or(false);
+        }
+        let Ok(modified) = fs::metadata(dest_path).await.and_then(|m| modified_of(&m)) else {
+            return false;
+        };
+        SystemTime::now()
+            .duration_since(modified)
+            .unwrap_or_default()
+            .as_secs()
+            < self.ttl_seconds
+    }
+
+    async fn send_download_request(
+        &self,
+        url: &str,
+        request: reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response, GatewayError> {
+        let response = request.send().await.map_err(|e| {
+            // A refused redirect's reason is the error's source.
+            let cause = std::error::Error::source(&e)
+                .map(|cause| format!(": {cause}"))
+                .unwrap_or_default();
+            GatewayError::ConnectionFailed(format!("Failed to download {}: {}{}", url, e, cause))
+        })?;
+
+        if !response.status().is_success() {
+            return Err(GatewayError::ConnectionFailed(format!(
+                "HTTP {} when downloading {}",
+                response.status(),
+                url
+            )));
+        }
+
+        if let Some(content_length) = response.content_length() {
+            self.validate_max_file_size(content_length, "Content-Length")?;
+        }
+        Ok(response)
+    }
+
+    async fn reserve_stream_bytes(
+        &self,
+        reservation: &mut SizeReservation,
+        safe_name: &str,
+        incoming_total: u64,
+        delta: u64,
+    ) -> Result<(), GatewayError> {
+        self.size_tracker
+            .grow_reservation(reservation, &self.cache_dir, delta, self.max_size)
+            .await
+            .map_err(|current| self.cache_limit_err(safe_name, current, incoming_total))
+    }
+
+    async fn prepare_download_reservation(
+        &self,
+        content_length: Option<u64>,
+        safe_name: &str,
+    ) -> Result<Option<SizeReservation>, GatewayError> {
+        if self.max_size == 0 {
+            return Ok(None);
+        }
+        self.size_tracker.ensure_fresh(&self.cache_dir).await;
+        let mut res = self.size_tracker.new_empty_reservation();
+        if let Some(len) = content_length {
+            self.reserve_stream_bytes(&mut res, safe_name, len, len)
+                .await?;
+        }
+        Ok(Some(res))
+    }
+
+    async fn stream_download_to_temp(
+        &self,
+        mut response: reqwest::Response,
+        safe_name: &str,
+        tmp_path: &Path,
+        reservation: &mut Option<SizeReservation>,
+    ) -> Result<u64, GatewayError> {
+        let mut file = {
+            let _io_guard = self.size_tracker.io_lock.write().await;
+            let dest_dir = tmp_path.parent().unwrap_or(&self.cache_dir);
+            let root_before = dir_mtime(&self.cache_dir);
+            let dest_before = dir_mtime(dest_dir);
+            let file = fs::File::create(tmp_path)
+                .await
+                .map_err(cache_err("Failed to create file"))?;
+            self.size_tracker.record_own_dir_mutation(
+                &self.cache_dir,
+                dest_dir,
+                root_before,
+                dest_before,
+            );
+            file
+        };
+        let mut total = 0u64;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(cache_err("Failed to read response body"))?
+        {
+            total = total.saturating_add(chunk.len() as u64);
+            self.validate_max_file_size(total, "downloaded body")?;
+            if let Some(res) = reservation.as_mut() {
+                let extra = total.saturating_sub(res.reserved());
+                if extra != 0 {
+                    self.reserve_stream_bytes(res, safe_name, total, extra)
+                        .await?;
+                }
+            }
+            file.write_all(&chunk)
+                .await
+                .map_err(cache_err("Failed to write file"))?;
+        }
+        file.flush()
+            .await
+            .map_err(cache_err("Failed to flush file"))?;
+        Ok(total)
+    }
+
+    async fn commit_downloaded_file(
+        &self,
+        mut tmp_guard: TempFileGuard,
+        dest_path: &Path,
+        written_bytes: u64,
+        reservation: Option<SizeReservation>,
+    ) -> Result<(), GatewayError> {
+        let tracker = Arc::clone(&self.size_tracker);
+        let cache_dir = self.cache_dir.clone();
+        let dest_path = dest_path.to_path_buf();
+        tokio::spawn(async move {
+            let _io_guard = tracker.io_lock.write().await;
+            let dest_dir = dest_path.parent().unwrap_or(&cache_dir);
+            let root_before = dir_mtime(&cache_dir);
+            let dest_before = dir_mtime(dest_dir);
+            if let Ok(meta) = fs::symlink_metadata(&dest_path).await {
+                if let Err(err) = fs::remove_file(&dest_path).await {
+                    tmp_guard.remove_now().await;
+                    return Err(cache_err("Failed to replace existing cached file")(err));
+                }
+                if meta.file_type().is_file() {
+                    tracker.record_removed(meta.len());
+                }
+            }
+            if let Err(err) = fs::rename(tmp_guard.path(), &dest_path).await {
+                tmp_guard.remove_now().await;
+                return Err(cache_err("Failed to move cached file")(err));
+            }
+            tmp_guard.disarm();
+            tracker.record_own_dir_mutation(&cache_dir, dest_dir, root_before, dest_before);
+            match reservation {
+                Some(res) => res.commit(written_bytes),
+                None => tracker.record_commit_unreserved(written_bytes),
+            }
+            Ok(())
+        })
+        .await
+        .map_err(cache_err("Commit download task failed"))?
+    }
+
     async fn cache_file_from_request_with_modified(
         &self,
         url: &str,
@@ -825,105 +1020,38 @@ impl MediaCache {
         let dest_path = dest_dir.join(&safe_name);
         ensure_within(&dest_path, &dest_dir, &safe_name)?;
 
-        // If the file already exists and is not expired, return it
-        if dest_path.exists() {
-            if self.ttl_seconds > 0 {
-                if let Ok(modified) = fs::metadata(&dest_path).await.and_then(|m| modified_of(&m)) {
-                    let age = SystemTime::now()
-                        .duration_since(modified)
-                        .unwrap_or_default()
-                        .as_secs();
-                    if age < self.ttl_seconds {
-                        debug!("Cache hit for {}", file_name);
-                        return Ok(dest_path);
-                    }
-                }
-            } else {
-                // No TTL: file is always valid
-                debug!("Cache hit for {}", file_name);
-                return Ok(dest_path);
-            }
+        if self.is_fresh_cache_hit(&dest_path, modified_of).await {
+            debug!("Cache hit for {}", file_name);
+            return Ok(dest_path);
         }
 
-        // Download the file
         debug!("Downloading {} -> {:?}", url, dest_path);
-        let response = request.send().await.map_err(|e| {
-            // A refused redirect's reason is the error's source.
-            let cause = std::error::Error::source(&e)
-                .map(|cause| format!(": {cause}"))
-                .unwrap_or_default();
-            GatewayError::ConnectionFailed(format!("Failed to download {}: {}{}", url, e, cause))
-        })?;
+        let response = self.send_download_request(url, request).await?;
+        let mut reservation = self
+            .prepare_download_reservation(response.content_length(), &safe_name)
+            .await?;
 
-        if !response.status().is_success() {
-            return Err(GatewayError::ConnectionFailed(format!(
-                "HTTP {} when downloading {}",
-                response.status(),
-                url
-            )));
-        }
-
-        if self.max_file_size > 0 {
-            if let Some(content_length) = response.content_length() {
-                self.validate_max_file_size(content_length, "Content-Length")?;
-            }
-        }
-
-        let current_size = if self.max_size > 0 {
-            self.calculate_cache_size().await.unwrap_or(0)
-        } else {
-            0
-        };
         let tmp_path = dest_dir.join(format!(
             ".{}.{}.part",
             safe_name,
             uuid::Uuid::new_v4().simple()
         ));
         ensure_within(&tmp_path, &dest_dir, &safe_name)?;
+        let tmp_guard = TempFileGuard::tracked(tmp_path, &self.size_tracker).await;
 
-        let download_result: Result<u64, GatewayError> = async {
-            let mut file = fs::File::create(&tmp_path)
-                .await
-                .map_err(cache_err("Failed to create file"))?;
-            let mut response = response;
-            let mut total = 0u64;
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .map_err(cache_err("Failed to read response body"))?
-            {
-                total = total.saturating_add(chunk.len() as u64);
-                self.validate_max_file_size(total, "downloaded body")?;
-                if self.max_size > 0 && current_size.saturating_add(total) > self.max_size {
-                    return Err(GatewayError::ConnectionFailed(format!(
-                        "Cache size limit exceeded while caching {} (current={}, incoming={}, max={})",
-                        safe_name, current_size, total, self.max_size
-                    )));
-                }
-                file.write_all(&chunk)
-                    .await
-                    .map_err(cache_err("Failed to write file"))?;
-            }
-            file.flush()
-                .await
-                .map_err(cache_err("Failed to flush file"))?;
-            Ok(total)
-        }
-        .await;
-
-        if let Err(err) = download_result {
-            let _ = fs::remove_file(&tmp_path).await;
-            return Err(err);
-        }
-
-        if fs::try_exists(&dest_path).await.unwrap_or(false) {
-            fs::remove_file(&dest_path)
-                .await
-                .map_err(cache_err("Failed to replace existing cached file"))?;
-        }
-        fs::rename(&tmp_path, &dest_path)
+        let total = match self
+            .stream_download_to_temp(response, &safe_name, tmp_guard.path(), &mut reservation)
             .await
-            .map_err(cache_err("Failed to move cached file"))?;
+        {
+            Ok(total) => total,
+            Err(err) => {
+                tmp_guard.remove_now().await;
+                return Err(err);
+            }
+        };
+
+        self.commit_downloaded_file(tmp_guard, &dest_path, total, reservation)
+            .await?;
 
         debug!("Cached {} -> {:?}", url, dest_path);
         Ok(dest_path)
@@ -935,92 +1063,40 @@ impl MediaCache {
             return Ok(0);
         }
 
-        let mut removed = 0u64;
-        let now = SystemTime::now();
-
-        self.cleanup_dir(
-            &self.cache_dir,
-            ttl_seconds,
-            &now,
-            &mut removed,
-            Metadata::modified,
+        let _guard = self.size_tracker.io_lock.write().await;
+        let excluded = self.size_tracker.snapshot_active_temp_files();
+        let stats = scan_dir_async(
+            self.cache_dir.clone(),
+            Some((ttl_seconds, SystemTime::now(), Metadata::modified)),
+            excluded,
         )
         .await?;
-
-        Ok(removed)
+        let removed_files = stats.removed_files;
+        self.size_tracker.apply_scan(stats, true);
+        Ok(removed_files)
     }
 
-    /// Recursively clean up expired files in a directory.
-    fn cleanup_dir<'a>(
-        &'a self,
-        dir: &'a Path,
+    /// Clean up expired files in a directory off the async runtime.
+    #[cfg(test)]
+    async fn cleanup_dir_with_modified(
+        dir: &Path,
         ttl_seconds: u64,
-        now: &'a SystemTime,
-        removed: &'a mut u64,
+        now: SystemTime,
         modified_of: fn(&Metadata) -> std::io::Result<SystemTime>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), GatewayError>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            let mut entries = fs::read_dir(dir).await.map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Failed to read directory {:?}: {}", dir, e))
-            })?;
-
-            while let Some(entry) = entries
-                .next_entry()
-                .await
-                .map_err(cache_err("Failed to read directory entry"))?
-            {
-                let path = entry.path();
-                if path.is_dir() {
-                    self.cleanup_dir(&path, ttl_seconds, now, removed, modified_of)
-                        .await?;
-                } else if let Ok(modified) = entry.metadata().await.and_then(|m| modified_of(&m)) {
-                    let age = now.duration_since(modified).unwrap_or_default().as_secs();
-                    if age > ttl_seconds && fs::remove_file(&path).await.is_ok() {
-                        *removed += 1;
-                    }
-                }
-            }
-
-            Ok(())
-        })
+    ) -> Result<WalkStats, GatewayError> {
+        scan_dir_async(
+            dir.to_path_buf(),
+            Some((ttl_seconds, now, modified_of)),
+            HashSet::new(),
+        )
+        .await
     }
 
-    /// Calculate the total size of all cached files.
+    /// Calculate the total size of all cached files on disk.
+    #[cfg(test)]
     async fn calculate_cache_size(&self) -> Result<u64, GatewayError> {
-        let mut total_size: u64 = 0;
-        self.calculate_dir_size(&self.cache_dir, &mut total_size)
-            .await?;
-        Ok(total_size)
-    }
-
-    /// Recursively calculate directory size.
-    fn calculate_dir_size<'a>(
-        &'a self,
-        dir: &'a Path,
-        total_size: &'a mut u64,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), GatewayError>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            let mut entries = fs::read_dir(dir).await.map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Failed to read directory {:?}: {}", dir, e))
-            })?;
-
-            while let Some(entry) = entries
-                .next_entry()
-                .await
-                .map_err(cache_err("Failed to read directory entry"))?
-            {
-                let path = entry.path();
-                if path.is_dir() {
-                    self.calculate_dir_size(&path, total_size).await?;
-                } else if let Ok(metadata) = entry.metadata().await {
-                    *total_size += metadata.len();
-                }
-            }
-
-            Ok(())
-        })
+        let stats = scan_dir_async(self.cache_dir.clone(), None, HashSet::new()).await?;
+        Ok(stats.remaining_bytes)
     }
 
     /// Get the cache directory path.
@@ -1880,13 +1956,11 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("Failed to download"), "{err}");
-        let mut removed_err = 0;
         let now = SystemTime::now() + Duration::from_secs(60);
-        cache
-            .cleanup_dir(&sub, 1, &now, &mut removed_err, missing_mtime)
+        let stats = MediaCache::cleanup_dir_with_modified(&sub, 1, now, missing_mtime)
             .await
             .unwrap();
-        assert_eq!(removed_err, 0);
+        assert_eq!(stats.removed_files, 0);
         assert_eq!(std::fs::read(unstat).unwrap(), b"x");
     }
 
@@ -2034,6 +2108,18 @@ mod tests {
         assert_eq!(request.send().await.unwrap().status(), 404);
     }
 }
+
+#[cfg(test)]
+#[path = "media_cache_tests.rs"]
+mod cache_tests;
+
+#[cfg(test)]
+#[path = "media_cache_download_tests.rs"]
+mod cache_download_tests;
+
+#[cfg(test)]
+#[path = "media_cache_guard_tests.rs"]
+mod cache_guard_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "media_coverage_gen.rs"]

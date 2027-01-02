@@ -26,6 +26,7 @@ use crate::engine::migration;
 use crate::gateway;
 use crate::gateway::GatewayStatus;
 use crate::gateway::ValidatedGatewayUrl;
+use crate::images;
 use crate::links;
 use crate::markdown::MAX_INPUT_BYTES;
 use crate::onboarding::OnboardingStatus;
@@ -98,6 +99,9 @@ pub(crate) struct SendMessageArgs {
     #[serde(default)]
     session_id: Option<String>,
     text: String,
+    /// Base64, in the order that the person added them.
+    #[serde(default)]
+    images: Vec<String>,
     #[serde(default)]
     waited: bool,
     #[serde(default)]
@@ -231,7 +235,11 @@ pub async fn restore_session<R: Runtime>(
     let state = app.state::<AppState>();
     let client = state.active_client().await?;
     let page = connect::fetch_sessions_page(&client, None, None).await?;
-    connect::load_latest_session(&state, &client, &page.sessions).await
+    let mut chat = connect::load_latest_session(&state, &client, &page.sessions).await?;
+    if let Some(chat) = &mut chat {
+        chat.recovered_admission_id = app.state::<TurnLedger>().own_reply(&chat.session_id);
+    }
+    Ok(chat)
 }
 
 /// Resumes a saved or live session and returns its full Rust-sanitised transcript.
@@ -250,7 +258,8 @@ pub async fn load_session_history<R: Runtime>(
     let reply = so_far::open_chat(&client, trimmed)
         .await
         .map_err(|err| err.to_string())?;
-    let history = sessions::parse_session_history(trimmed, reply)?;
+    let mut history = sessions::parse_session_history(trimmed, reply)?;
+    history.recovered_admission_id = ledger.own_reply(&history.session_id);
     ledger.confirm_selection(&state, &client, selection, trimmed);
     Ok(history)
 }
@@ -299,7 +308,7 @@ pub(crate) async fn send_message<R: Runtime>(
         params["submission_id"] = json!(submission_id);
         params["approval_cards"] = json!(true);
     }
-    let mut reply = client.request::<Value>("prompt.submit", params).await;
+    let mut reply = images::submit(&client, &state, &sid, msg.images, params).await;
     ledger.settle_submit(&submission_id, &reply);
     if canonical && matches!(reply, Err(RpcError::Timeout | RpcError::Protocol(_))) {
         // A message that the gateway holds was sent, so the page must not offer it again.
@@ -394,12 +403,16 @@ async fn resolve_or_create_session(
 fn spawn_stream_forwarder<R: Runtime>(
     app: AppHandle<R>,
     generation: u64,
+    pending: Vec<RpcEvent>,
     mut events: mpsc::Receiver<RpcEvent>,
     replay_epoch: String,
     so_far: RepliesSoFar,
 ) {
     tokio::spawn(async move {
         let mut accumulator = StreamAccumulator::for_connection(replay_epoch, so_far);
+        for event in pending {
+            forward_rpc_event(&app, generation, &mut accumulator, event).await;
+        }
         while let Some(event) = events.recv().await {
             forward_rpc_event(&app, generation, &mut accumulator, event).await;
         }
@@ -491,6 +504,11 @@ pub fn configure_builder<R: Runtime>(builder: Builder<R>, state: AppState) -> Bu
                 "answer_approval" => dispatch_async(invoke, answer_approval),
                 "move_recovery_file" => dispatch_async(invoke, turns::move_recovery_file),
                 "load_unsent" | "save_unsent" => unsent::dispatch(invoke),
+                "finish_close" => {
+                    // Calling close here would trigger the page's close listener again.
+                    let result = invoke.message.webview().window().destroy();
+                    invoke.resolver.respond(result.map_err(Into::into));
+                }
                 "restore_session" => dispatch_async(invoke, |app, _: Value| restore_session(app)),
                 "load_session_history" => {
                     dispatch_async(invoke, |app, args: SessionIdArgs| {

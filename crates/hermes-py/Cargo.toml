@@ -13,3 +13,6 @@ finl_unicode = { version = "1.4", default-features = false, features = ["categor
 
 [dev-dependencies]
 tempfile = "3"
+
+[lints]
+workspace = true

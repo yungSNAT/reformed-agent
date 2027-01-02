@@ -7,13 +7,25 @@
 
 use serde::Deserialize;
 use serde_json::Value;
+use serde_json::json;
 
 use crate::markdown::MAX_INPUT_BYTES;
+use crate::rpc::RpcClient;
 use crate::rpc::RpcError;
 use crate::sessions;
 use crate::sessions::SessionHistory;
+use crate::so_far;
 
+use super::READ_ERROR;
+use super::RESUME_ERROR;
+use super::RecoveryNotice;
 use super::TurnRecord;
+
+const UNKNOWN: &str = "The app could not tell whether your last message arrived. A tool may already have run. \
+                       Check the chat before you send the message again.";
+const INTERRUPTED: &str = "The previous reply was interrupted. A tool may already have run.";
+const FAILED: &str = "The previous reply failed. A tool may already have run.";
+const UNSAVED: &str = "The previous reply finished but was not saved.";
 
 const SESSION_NOT_FOUND: i64 = 4001;
 
@@ -65,6 +77,37 @@ impl Outcome {
     }
 }
 
+/// The fixed message for an outcome; `None` shows nothing.
+fn wording(outcome: &Outcome) -> Option<&'static str> {
+    match outcome {
+        // Its chat shows a reply that still runs.
+        Outcome::Settled
+        | Outcome::Interrupted {
+            running: Some(_), ..
+        } => None,
+        Outcome::Unsaved(_) => Some(UNSAVED),
+        Outcome::Failed => Some(FAILED),
+        Outcome::Interrupted { .. } => Some(INTERRUPTED),
+        Outcome::Unknown => Some(UNKNOWN),
+        Outcome::Unconfirmed => Some(RESUME_ERROR),
+        Outcome::Unreadable => Some(READ_ERROR),
+    }
+}
+
+pub(super) fn notice_for(outcome: Outcome) -> Option<RecoveryNotice> {
+    let message = wording(&outcome)?;
+    let (prompt, reply) = match outcome {
+        Outcome::Unsaved(reply) => (None, reply),
+        Outcome::Interrupted { prompt, .. } => (Some(prompt), None),
+        _ => (None, None),
+    };
+    Some(RecoveryNotice {
+        message: message.to_owned(),
+        prompt,
+        reply,
+    })
+}
+
 #[derive(Deserialize)]
 struct Snapshot {
     session_id: String,
@@ -96,6 +139,32 @@ struct Admission {
     input_id: Option<String>,
     status: String,
     text: String,
+}
+
+/// Retrieves a recorded turn and, if available, the start of the reply.
+pub(super) async fn resume(
+    client: &RpcClient,
+    record: &TurnRecord,
+) -> (Outcome, Option<SessionHistory>) {
+    let params = json!({
+        "session_id": record.session_id,
+        "submission_id": record.submission_id,
+    });
+    let reply = client.request::<Value>("session.resume", params).await;
+    // This app's message can wait behind the reply to another one.
+    let from_start = match &reply {
+        Ok(chat) => so_far::with_start(client, &record.session_id, chat).await,
+        Err(_) => None,
+    };
+    let (outcome, history) = classify(record, reply, client.replay_epoch());
+    let from_start =
+        from_start.and_then(|chat| sessions::parse_session_history(&record.session_id, chat).ok());
+    let history = history.map(|shown| {
+        let mut chat = from_start.unwrap_or(shown);
+        chat.recovered_admission_id = outcome.running().map(|run| run.admission_id.clone());
+        chat
+    });
+    (outcome, history)
 }
 
 /// Classifies a `session.resume` reply for `record` on a connection announcing `epoch`, with the

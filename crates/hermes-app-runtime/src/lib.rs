@@ -141,7 +141,9 @@ fn configured_agent_max_tokens(provider_config: Option<&LlmProviderConfig>) -> O
 }
 
 pub fn build_agent_config(config: &GatewayConfig, model: &str) -> AgentConfig {
-    build_agent_config_with_reasoning(config, model, None)
+    let mut agent = build_agent_config_with_reasoning(config, model, None);
+    agent.platform = Some("cli".to_string());
+    agent
 }
 
 /// Builds an [`AgentConfig`] for `model`, optionally merging a validated per-turn
@@ -262,8 +264,8 @@ pub fn build_agent_config_with_reasoning(
             .map(str::to_string),
         skip_memory,
         skip_context_files,
+        // Leave platform unset (default None) so non-CLI callers do not inherit the CLI hint.
         coding_context: config.agent.coding_context.clone(),
-        platform: Some("cli".to_string()),
         enabled_skills: config.skills.enabled.clone(),
         disabled_skills: config.skills.disabled.clone(),
         skills_index_desc_limit: config.skills.index_desc_limit,
@@ -392,15 +394,17 @@ pub fn resolve_cli_chat_provider_model_for_config_with<S: AsRef<str>>(
         current_model = config.keep_settings_provider(config.model.as_deref(), &current_model);
     }
     if let Some(provider) = provider_override.as_deref() {
-        if let Some((_, model_name)) = hermes_core::providers::split_qualified_provider_model(
+        let qualified = hermes_core::providers::split_qualified_provider_model(
             &current_model,
             configured_providers,
             Some(provider),
-        ) {
-            current_model = format!("{provider}:{model_name}");
-        } else {
-            current_model = format!("{provider}:{}", current_model.trim());
-        }
+        );
+        current_model = match qualified {
+            Some((alias, name)) if !hermes_core::providers::is_known_provider(alias) => {
+                format!("{provider}:{name}")
+            }
+            _ => config.replace_provider(provider, &current_model),
+        };
     }
     if hermes_core::providers::split_qualified_provider_model(
         &current_model,

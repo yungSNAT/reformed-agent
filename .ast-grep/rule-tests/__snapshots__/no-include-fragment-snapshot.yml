@@ -1,0 +1,26 @@
+id: no-include-fragment
+snapshots:
+  "core::include!(\"fragment.rs\");\n":
+    labels:
+    - source: core::include!("fragment.rs")
+      style: primary
+      start: 0
+      end: 29
+    - source: include
+      style: secondary
+      start: 6
+      end: 13
+    - source: core::include
+      style: secondary
+      start: 0
+      end: 13
+  "include!(\"fragment.rs\");\n":
+    labels:
+    - source: include!("fragment.rs")
+      style: primary
+      start: 0
+      end: 23
+    - source: include
+      style: secondary
+      start: 0
+      end: 7

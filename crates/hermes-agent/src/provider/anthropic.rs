@@ -683,7 +683,7 @@ impl AnthropicProvider {
         let mut anthropic_content_blocks: Option<Vec<Value>> = None;
 
         if let Some(content_arr) = json.get("content").and_then(|c| c.as_array()) {
-            anthropic_content_blocks = Self::interleaved_anthropic_content_blocks(content_arr);
+            let mut settler = ToolCallIdSettler::new();
             for block in content_arr {
                 let block_type = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
                 match block_type {
@@ -696,24 +696,11 @@ impl AnthropicProvider {
                         }
                     }
                     "tool_use" => {
-                        let id = block
-                            .get("id")
-                            .and_then(|i| i.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let name = block
-                            .get("name")
-                            .and_then(|n| n.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let input = block.get("input").cloned().unwrap_or(serde_json::json!({}));
-                        let arguments =
-                            serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string());
-                        tool_calls.push(ToolCall {
-                            id,
-                            function: FunctionCall { name, arguments },
-                            extra_content: None,
-                        });
+                        if let Some(call) =
+                            Self::parse_anthropic_tool_use_block(block, &mut settler)
+                        {
+                            tool_calls.push(call);
+                        }
                     }
                     "thinking" => {
                         if let Some(thinking) = block.get("thinking").and_then(|t| t.as_str()) {
@@ -726,6 +713,8 @@ impl AnthropicProvider {
                     _ => {}
                 }
             }
+            anthropic_content_blocks =
+                Self::interleaved_anthropic_content_blocks(content_arr, &tool_calls);
         }
 
         let usage = json.get("usage").map(anthropic_usage);
@@ -773,17 +762,42 @@ impl AnthropicProvider {
         })
     }
 
-    fn interleaved_anthropic_content_blocks(content_arr: &[Value]) -> Option<Vec<Value>> {
-        let has_signed_thinking = content_arr.iter().any(|block| {
-            matches!(
-                block.get("type").and_then(Value::as_str),
-                Some("thinking" | "redacted_thinking")
-            ) && (block.get("signature").is_some() || block.get("data").is_some())
-        });
-        let has_tool_use = content_arr
-            .iter()
-            .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"));
-        (has_signed_thinking && has_tool_use).then(|| content_arr.to_vec())
+    fn parse_anthropic_tool_use_block(
+        block: &Value,
+        settler: &mut ToolCallIdSettler,
+    ) -> Option<ToolCall> {
+        let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+        let raw_id = block.get("id").and_then(Value::as_str).unwrap_or("");
+        let arguments = block
+            .get("input")
+            .map_or_else(|| "{}".to_string(), Value::to_string);
+        let id = settler.settle(raw_id, name, &arguments)?;
+        Some(ToolCall {
+            id,
+            function: FunctionCall {
+                name: name.to_string(),
+                arguments,
+            },
+            extra_content: None,
+        })
+    }
+
+    fn interleaved_anthropic_content_blocks(
+        content_arr: &[Value],
+        tool_calls: &[ToolCall],
+    ) -> Option<Vec<Value>> {
+        let has_signed_thinking = !tool_calls.is_empty()
+            && content_arr.iter().any(|block| {
+                matches!(
+                    block.get("type").and_then(Value::as_str),
+                    Some("thinking" | "redacted_thinking")
+                ) && (block.get("signature").is_some() || block.get("data").is_some())
+            });
+        has_signed_thinking.then(|| {
+            let mut blocks = content_arr.to_vec();
+            sync_anthropic_tool_use_blocks(&mut blocks, tool_calls);
+            blocks
+        })
     }
 }
 

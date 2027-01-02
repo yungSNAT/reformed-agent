@@ -171,6 +171,7 @@ pub mod serde_utc {
         use jiff::Timestamp;
         use serde::{Deserialize, Deserializer, Serializer};
 
+        #[expect(clippy::ref_option, reason = "serde(with) requires &Option<T>")]
         pub fn serialize<S: Serializer>(
             ts: &Option<Timestamp>,
             serializer: S,

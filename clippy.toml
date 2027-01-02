@@ -1,0 +1,5 @@
+avoid-breaking-exported-api = false
+disallowed-macros = [
+    { path = "ctor::ctor", allow-invalid = true, reason = "Google Rust Style Guide prohibits running code before main()" },
+    { path = "ctor::dtor", allow-invalid = true, reason = "Google Rust Style Guide prohibits running code outside main() lifecycle" },
+]

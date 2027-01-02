@@ -40,3 +40,6 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 hermes-config = { workspace = true, features = ["test-helpers"] }
+
+[lints]
+workspace = true

@@ -393,3 +393,45 @@ fn a_link_is_refused_and_only_the_owner_can_read_the_text() {
         .mode();
     assert_eq!(mode & 0o777, 0o600);
 }
+
+#[test]
+fn the_file_holds_the_number_of_images_and_never_an_image() {
+    let home = TempDir::new().expect("profile");
+    let server = gateway();
+    let window = connected(Some(&home), &server);
+    let save = |unsent| invoke_raw(&window, "save_unsent", unsent).expect("save");
+    let mut unsent = messages(1, &["one", "two"]);
+    unsent["images"] = json!(3);
+    unsent["messages"][1]["images"] = json!(2);
+    save(unsent);
+    let file = kept(home.path());
+    assert_eq!(file["images"], 3);
+    assert_eq!(file["messages"][0].get("images"), None);
+    assert_eq!(file["messages"][1]["images"], 2);
+
+    let chat = Value::Null;
+    let args =
+        json!({ "sessionId": chat, "text": "Text", "messageId": "two", "images": ["c2VjcmV0"] });
+    invoke_raw(&window, "send_message", args).expect("sent");
+    let bytes = fs::read_to_string(home.path().join(FILE)).expect("file");
+    assert!(!bytes.contains("c2VjcmV0"), "{bytes}");
+    assert_eq!(kept_ids(&home), ["one"]);
+
+    // Images without text are worth a word after a restart too.
+    save(json!({ "revision": 9, "text": "", "newChat": false, "messages": [], "images": 1 }));
+    assert_eq!(kept(home.path())["images"], 1);
+    save(revision(10, ""));
+    assert!(!home.path().join(FILE).exists());
+}
+
+#[test]
+fn a_draft_that_went_leaves_no_word_about_its_images() {
+    let home = TempDir::new().expect("profile");
+    let server = gateway();
+    let window = connected(Some(&home), &server);
+    let mut unsent = revision(1, "One");
+    unsent["images"] = json!(1);
+    invoke_raw(&window, "save_unsent", unsent).expect("save");
+    send(&window, &Value::Null, "one", "One").expect("sent");
+    assert!(!home.path().join(FILE).exists());
+}

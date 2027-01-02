@@ -1,0 +1,12 @@
+id: no-include-fragment
+valid:
+  - |
+    const TEMPLATE: &str = include_str!("template.txt");
+    const BYTES: &[u8] = include_bytes!("blob.bin");
+  - |
+    mod submodule;
+invalid:
+  - |
+    include!("fragment.rs");
+  - |
+    core::include!("fragment.rs");

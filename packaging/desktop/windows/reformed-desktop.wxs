@@ -1,15 +1,22 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <?define DesktopGuid="e4c83091-1f5a-4b18-9d2c-7a3f5c019e41" ?>
   <Package Name="Reformed Agent Desktop"
            Manufacturer="yungSNAT"
            Version="$(var.Version)"
            UpgradeCode="b6b28d1e-5c49-47f4-9b7a-81f73b0a4d2c"
-           Scope="perMachine">
+           Scope="perMachine"
+           InstallerVersion="500">
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
-
     <ui:WixUI Id="ReformedAgentUI" InstallDirectory="INSTALLFOLDER" />
+    <UIRef Id="WixUI_ErrorProgressText" />
     <WixVariable Id="WixUILicenseRtf" Value="$(var.StageDir)\license.rtf" />
+
+    <!-- On upgrade, start in the folder that holds the installed desktop. -->
+    <Property Id="INSTALLFOLDER" Secure="yes">
+      <ComponentSearch Id="PreviousDesktop" Guid="$(var.DesktopGuid)" Type="file" />
+    </Property>
 
     <!-- Public properties set by the options dialog, msiexec or the defaults below; Secure passes them to the elevated part. -->
     <Property Id="DESKTOP_SHORTCUT" Secure="yes" />
@@ -63,8 +70,12 @@
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Reformed Agent Desktop">
-        <Component Id="DesktopBinary" Guid="e4c83091-1f5a-4b18-9d2c-7a3f5c019e41">
+        <Component Id="DesktopBinary" Guid="$(var.DesktopGuid)">
+          <CreateFolder>
+            <PermissionEx Sddl="O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)" />
+          </CreateFolder>
           <File Id="ReformedDesktopExe" Source="$(var.StageDir)\reformed-desktop.exe" KeyPath="yes">
+            <PermissionEx Sddl="O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)" />
             <Shortcut Id="ApplicationStartMenuShortcut" Directory="ApplicationProgramsFolder"
                       Name="Reformed Agent Desktop" Advertise="yes" Icon="AppIcon.exe"
                       Description="Local-first desktop interface for Reformed Agent"
@@ -89,7 +100,9 @@
           <RegistryValue Root="HKLM" Key="Software\ReformedAgent\Reformed Agent Desktop" Name="StartAtLoginOn" Type="string" Value="1" KeyPath="yes" />
         </Component>
         <Component Id="EngineBinary" Guid="4c2f7b18-9e3a-4d61-b509-2f81d6c4a912">
-          <File Id="ReformedEngineExe" Source="$(var.StageDir)\reformed.exe" KeyPath="yes" />
+          <File Id="ReformedEngineExe" Source="$(var.StageDir)\reformed.exe" KeyPath="yes">
+            <PermissionEx Sddl="O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)" />
+          </File>
         </Component>
         <Component Id="LicenseFile" Guid="7d90e3a2-5b41-48c7-8f12-6b3a91c0e457">
           <File Id="LicenseTxt" Source="$(var.StageDir)\LICENSE" KeyPath="yes" />

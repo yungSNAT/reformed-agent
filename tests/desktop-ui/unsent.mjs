@@ -27,9 +27,10 @@ export function newProfile(file = null) {
 // What the person finds when the app is killed now and opens again.
 export const killed = (profile) => newProfile(structuredClone(profile.file));
 
-function write(profile, { text, newChat, messages }) {
+function write(profile, { messages, ...rest }) {
   const left = messages.filter(({ id }) => !profile.gone.has(id));
-  profile.file = text || left.length > 0 ? structuredClone({ text, newChat, messages: left }) : null;
+  const kept = rest.text || left.length > 0 || rest.images > 0;
+  profile.file = kept ? structuredClone({ ...rest, messages: left }) : null;
 }
 
 export const save = (profile) => ({ revision, ...unsent }) => {

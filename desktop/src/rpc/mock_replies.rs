@@ -18,6 +18,8 @@ use super::MockFaults;
 use super::MockSession;
 use super::ServerState;
 use super::SetupMode;
+use super::images::reply_image;
+use super::images::take;
 use super::settings::reply_model_options;
 use super::settings::reply_provider_key;
 use super::settings::reply_session_defaults;
@@ -37,6 +39,9 @@ pub(super) async fn handle_rpc_call(
         "session.create" => reply_session_create(ws, state, id).await,
         "session.resume" => return reply_session_resume(ws, state, id, params).await,
         "prompt.submit" => reply_prompt_submit(ws, state, id, params).await,
+        "image.attach_bytes" | "image.detach" => {
+            return reply_image(ws, state, id, method, params).await;
+        }
         "approval.respond" => reply_approval(ws, id, params).await,
         "session.interrupt" => reply_interrupt(ws, state, id, params).await,
         "model.options" => reply_model_options(ws, id).await,
@@ -268,6 +273,19 @@ fn add_submission(chat: &mut Value, submitted: &str, params: &Value) {
     });
 }
 
+fn approval_closed(session: &str, seq: usize) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+            "type": "approval.closed",
+            "session_id": session,
+            "seq": seq,
+            "payload": { "request_id": seq.to_string() }
+        }
+    })
+}
+
 async fn reply_session_resume(
     ws: &mut WebSocketStream<TcpStream>,
     state: &ServerState,
@@ -306,10 +324,32 @@ async fn reply_session_resume(
             "error": { "code": 4001, "message": "session_not_found" }
         }),
     };
+    drop(guard);
     if let Some(submitted) = state.faults.submitted {
         add_submission(&mut reply["result"], submitted, params);
     }
+    if params["submission_id"] == "elsewhere"
+        && send_pre_resume_events(ws, &state.faults, target_id).await
+    {
+        return true;
+    }
     let _ = ws.send(Message::text(reply.to_string())).await;
+    false
+}
+
+async fn send_pre_resume_events(
+    ws: &mut WebSocketStream<TcpStream>,
+    faults: &MockFaults,
+    target_id: &str,
+) -> bool {
+    for seq in 0..faults.events_before_resume {
+        let event = approval_closed(target_id, seq);
+        let _ = ws.send(Message::text(event.to_string())).await;
+    }
+    if faults.drop_before_prefix {
+        let _ = ws.send(Message::Close(None)).await;
+        return true;
+    }
     false
 }
 
@@ -333,7 +373,7 @@ async fn reply_prompt_submit(
     }
     let adm = format!("adm-{id}");
     let reply_text = format!("Echo: **{text}**");
-    record_mock_turn(state, &sid, &text, &reply_text).await;
+    record_mock_turn(state, &sid, &take(state, &sid, &text), &reply_text).await;
     emit_submit_turn(ws, state, id, &sid, &adm, &text, &reply_text).await;
 }
 

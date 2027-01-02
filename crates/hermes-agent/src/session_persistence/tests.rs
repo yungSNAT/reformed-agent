@@ -8,6 +8,8 @@ use jiff::{SignedDuration, Timestamp};
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::params;
 
+#[path = "tests/pre_upgrade.rs"]
+mod pre_upgrade;
 #[path = "prune_batch_tests.rs"]
 mod prune_batch_tests;
 
@@ -845,6 +847,154 @@ fn gateway_runs_keep_compressed_turns_searchable_and_the_system_prompt() {
         sp.get_system_prompt("live").unwrap().as_deref(),
         Some("be brief")
     );
+}
+
+#[test]
+fn saving_a_desktop_question_with_a_new_model_does_not_relabel_the_previous_prompt() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    let result = chat_run(vec![
+        Message::system("first prompt"),
+        Message::user("first"),
+    ]);
+    store
+        .persist_desktop_result("desktop", &result, "first".into())
+        .unwrap();
+    let mut config = crate::AgentConfig {
+        session_id: Some("desktop".into()),
+        model: "first".into(),
+        ..Default::default()
+    };
+    crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), None).unwrap();
+    assert_eq!(config.stored_system_prompt.as_deref(), Some("first prompt"));
+
+    store
+        .persist_session(
+            "desktop",
+            &[Message::user("second")],
+            Some("second"),
+            Some("desktop"),
+            None,
+            None,
+        )
+        .unwrap();
+    config.model = "second".into();
+    crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), None).unwrap();
+    assert!(config.stored_system_prompt.is_none());
+}
+
+#[test]
+fn restricted_desktop_compression_keeps_the_original_prompt_settings() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    let pinned = chat_run(vec![Message::system("pinned"), Message::user("first")]);
+    let settings = (String::from("original"), Some(String::from("coder")));
+    store
+        .persist_desktop_result("desktop", &pinned, (&settings).into())
+        .unwrap();
+    store
+        .persist_session_after_compression(
+            "desktop",
+            &[pinned.messages, vec![Message::user("second")]],
+            &[Message::user("restricted")],
+            Some("restricted"),
+            Some("desktop"),
+            None,
+        )
+        .unwrap();
+
+    for (model, personality, expected) in [
+        ("original", Some("coder"), Some("pinned")),
+        ("original", None, None),
+        ("restricted", Some("coder"), None),
+    ] {
+        let prompt = store
+            .chat_system_prompt("desktop", None, PromptSettings { model, personality })
+            .unwrap();
+        assert_eq!(prompt, expected.map(|text| ChatPrompt::Stored(text.into())));
+    }
+}
+
+#[test]
+fn compressed_prompts_keep_their_conversation_model_and_personality() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    let mut result = chat_run(vec![Message::system("cached"), Message::user("next")]);
+    result.compressed_transcripts = vec![vec![Message::user("first")]];
+    let settings = (String::from("m"), Some(String::from("coder")));
+    persist_gateway_result(
+        home.path().to_str(),
+        CHAT,
+        Some("c"),
+        &result,
+        &settings,
+        "telegram",
+    );
+    let mut config = crate::AgentConfig {
+        session_id: Some(CHAT.into()),
+        model: "m".into(),
+        personality: Some("coder".into()),
+        ..Default::default()
+    };
+    for (conversation, model, personality, expected) in [
+        (Some("c"), "m", Some("coder"), Some("cached")),
+        (Some("c"), "m", None, None),
+        (Some("c"), "m", Some("other"), None),
+        (Some("c"), "other", Some("coder"), None),
+        (Some("d"), "m", Some("coder"), None),
+        (None, "m", Some("coder"), None),
+    ] {
+        config.model = model.into();
+        config.personality = personality.map(String::from);
+        crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), conversation)
+            .unwrap();
+        assert_eq!(config.stored_system_prompt.as_deref(), expected);
+    }
+    result.messages = vec![Message::user("no new prompt")];
+    result.compressed_transcripts.clear();
+    persist_gateway_result(
+        home.path().to_str(),
+        CHAT,
+        Some("c"),
+        &result,
+        &settings.0,
+        "telegram",
+    );
+    config.personality = None;
+    crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), Some("c")).unwrap();
+    assert!(config.stored_system_prompt.is_none());
+    for metadata in ["bad json", r#"{"_conversation":"c"}"#] {
+        set_session_model_config(&store, CHAT, metadata);
+        crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), Some("c")).unwrap();
+        assert!(config.stored_system_prompt.is_none());
+    }
+}
+
+#[test]
+fn a_turn_without_a_session_clears_the_previous_prompt() {
+    let home = tempfile::tempdir().unwrap();
+    for session_id in [None, Some(" ".into())] {
+        let mut config = crate::AgentConfig {
+            session_id,
+            stored_system_prompt: Some("earlier".into()),
+            ..Default::default()
+        };
+        crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), None).unwrap();
+        assert!(config.stored_system_prompt.is_none());
+    }
+}
+
+#[test]
+fn a_failed_lookup_clears_the_previous_prompt_and_reports_the_error() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut config = crate::AgentConfig {
+        session_id: Some("desktop".into()),
+        stored_system_prompt: Some("earlier".into()),
+        ..Default::default()
+    };
+    let result = crate::AgentLoop::hydrate_chat_system_prompt(&mut config, file.path(), None);
+    assert!(result.is_err());
+    assert!(config.stored_system_prompt.is_none());
 }
 
 #[test]
@@ -3364,4 +3514,157 @@ fn batched_schema_init_skips_fresh_fts_when_entry_exists_and_propagates_errors()
     ro.execute_batch("PRAGMA query_only = ON;").unwrap();
     assert!(SessionPersistence::init_schema_in_tx(&ro, Path::new("ro")).is_err());
     assert!(SessionPersistence::create_fresh_fts_in_tx(&ro, Path::new("ro")).is_err());
+}
+
+fn message_rows(store: &SessionPersistence) -> Vec<(i64, String, String, Option<String>)> {
+    let conn = SessionPersistence::connect(&store.db_path).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT id, session_id, role, content FROM messages ORDER BY id")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+}
+
+fn seed_legacy_session(store: &SessionPersistence, id: &str, platform: &str, model: &str) {
+    let result = chat_run(vec![
+        Message::system("v0.25.11 prompt"),
+        Message::user("upgrade101"),
+        Message::assistant("Checked upgrade101"),
+    ]);
+    store
+        .persist_agent_result(id, &result, Some(model), Some(platform))
+        .unwrap();
+}
+
+#[test]
+fn pre_upgrade_desktop_session_reuses_pinned_prompt_and_preserves_ids() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    seed_legacy_session(&store, "desktop", "desktop", "fixture");
+    let before = message_rows(&store);
+    let direct = store
+        .chat_system_prompt(
+            "desktop",
+            None,
+            PromptSettings {
+                model: "fixture",
+                personality: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(direct, Some(ChatPrompt::Stored("v0.25.11 prompt".into())));
+
+    let mut msgs = store.load_session("desktop").unwrap();
+    msgs.push(Message::user("return102"));
+    store
+        .persist_session(
+            "desktop",
+            &msgs,
+            Some("fixture"),
+            Some("desktop"),
+            None,
+            None,
+        )
+        .unwrap();
+    let mut config = crate::AgentConfig {
+        session_id: Some("desktop".into()),
+        model: "fixture".into(),
+        ..Default::default()
+    };
+    crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), None).unwrap();
+    assert_eq!(
+        config.stored_system_prompt.as_deref(),
+        Some("v0.25.11 prompt")
+    );
+    assert_eq!(&message_rows(&store)[..before.len()], before.as_slice());
+}
+
+#[test]
+fn pre_upgrade_desktop_session_refreshes_on_changed_model_or_personality() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    seed_legacy_session(&store, "desktop", "desktop", "old-model");
+    let changed = PromptSettings {
+        model: "old-model",
+        personality: Some("coder"),
+    };
+    assert!(store
+        .chat_system_prompt("desktop", None, changed)
+        .unwrap()
+        .is_none());
+    assert!(store
+        .chat_system_prompt("desktop", None, "other-model".into())
+        .unwrap()
+        .is_none());
+
+    store
+        .persist_session(
+            "desktop",
+            &[Message::user("new")],
+            Some("new-model"),
+            Some("desktop"),
+            None,
+            None,
+        )
+        .unwrap();
+    let mut config = crate::AgentConfig {
+        session_id: Some("desktop".into()),
+        model: "new-model".into(),
+        ..Default::default()
+    };
+    crate::AgentLoop::hydrate_chat_system_prompt(&mut config, home.path(), None).unwrap();
+    assert!(config.stored_system_prompt.is_none());
+}
+
+#[test]
+fn pre_upgrade_desktop_session_with_new_prompt_does_not_freeze_old_model() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    seed_legacy_session(&store, "replaced", "desktop", "old-model");
+    store
+        .persist_session(
+            "replaced",
+            &[Message::user("new")],
+            Some("new-model"),
+            Some("desktop"),
+            None,
+            Some("fresh prompt"),
+        )
+        .unwrap();
+    assert!(store
+        .chat_system_prompt("replaced", None, "old-model".into())
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn pre_upgrade_null_model_config_is_desktop_and_main_conversation_only() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    seed_legacy_session(&store, "tg", "telegram", "fixture");
+    seed_legacy_session(&store, "desk", "desktop", "fixture");
+    assert!(store
+        .chat_system_prompt("tg", None, "fixture".into())
+        .unwrap()
+        .is_none());
+    assert!(store
+        .chat_system_prompt("desk", Some("c"), "fixture".into())
+        .unwrap()
+        .is_none());
+    store
+        .persist_session(
+            "tg",
+            &[Message::user("hi")],
+            Some("fixture"),
+            Some("telegram"),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(store
+        .chat_system_prompt("tg", None, "fixture".into())
+        .unwrap()
+        .is_none());
 }

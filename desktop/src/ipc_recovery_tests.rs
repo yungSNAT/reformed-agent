@@ -85,16 +85,15 @@ fn dismiss(webview: &tauri::WebviewWindow<tauri::test::MockRuntime>) -> Recovery
     invoke_ok(webview, "dismiss_recovery", json!({}))
 }
 
-/// An event about the turn that the gateway calls `current`.
-fn note(kind: &str) -> RpcEvent {
-    RpcEvent::Notification(GatewayNotification {
+fn notification(kind: &str, id: &str) -> GatewayNotification {
+    GatewayNotification {
         kind: kind.to_owned(),
         session_id: Some(SEEDED_SESSION.to_owned()),
         seq: None,
         replay_epoch: None,
-        admission_id: Some("current".to_owned()),
+        admission_id: Some(id.to_owned()),
         payload: json!({ "text": "reply" }),
-    })
+    }
 }
 
 #[test]
@@ -120,6 +119,7 @@ fn only_the_current_connection_can_start_or_finish_a_recorded_turn() {
         &Ok(json!({ "status": "queued", "admission_id": "current" })),
     );
     let stop_names = || app.state::<TurnLedger>().stop_target(SEEDED_SESSION);
+    let note = |kind| RpcEvent::Notification(notification(kind, "current"));
     tauri::async_runtime::block_on(async {
         let mut stream = StreamAccumulator::default();
         forward_rpc_event(app, 1, &mut stream, note("message.start")).await;
@@ -342,6 +342,7 @@ fn an_unconfirmed_turn_is_kept_for_the_next_connect_and_names_its_record() {
         json!({ "sessionId": SEEDED_SESSION }),
     );
     assert_eq!(history.messages.len(), 2, "the turn was never sent again");
+    assert!(json!(history).get("recovered_admission_id").is_none());
 
     fs::remove_file(&path).expect("remove record");
     fs::create_dir(&path).expect("a folder in the record's place");
@@ -417,14 +418,7 @@ fn a_damaged_record_is_let_go_only_once_its_reply_has_ended() {
         assert_eq!(view.dismissible, !runs, "{submitted}: {view:?}");
         assert!(!view.movable, "{submitted}: {view:?}");
         if runs {
-            ledger.complete(&GatewayNotification {
-                kind: "message.complete".to_owned(),
-                session_id: Some(SEEDED_SESSION.to_owned()),
-                seq: None,
-                replay_epoch: None,
-                admission_id: Some("adm-1".to_owned()),
-                payload: json!({}),
-            });
+            ledger.complete(&notification("message.complete", "adm-1"));
             assert!(notice(&webview).movable, "the reply has ended");
             assert!(move_file(&webview).dismissible, "the file can be read");
         }
@@ -484,7 +478,9 @@ fn stop_names_a_rejoined_message_only_once_it_is_being_answered() {
         let ledger = webview.state::<TurnLedger>();
         // The second connection finds the same message with a file that it cannot read.
         for file in ["whole", "damaged"] {
-            invoke_raw(&webview, "connect_gateway", json!({})).expect("connects");
+            let connected: ConnectOutcome = invoke_ok(&webview, "connect_gateway", json!({}));
+            let chat = connected.active_session.expect("recovered chat");
+            assert_eq!(chat.recovered_admission_id.as_deref(), Some("adm-1"));
             let target = ledger.stop_target(SEEDED_SESSION);
             assert_eq!(target.is_some(), named, "{submitted}, {file}");
             fs::write(&path, "{ corrupt").expect("damaged");
@@ -514,6 +510,16 @@ fn a_reply_that_this_apps_message_waits_behind_shows_from_its_start() {
             ("**One** two", MessageStatus::Streaming),
         ]
     );
+
+    let ledger = webview.state::<TurnLedger>();
+    let mut earlier = notification("message.complete", "adm-9");
+    earlier.payload = json!({"status": "error"});
+    ledger.complete(&earlier);
+    assert!(home.path().join(SHARED_RECORD).exists());
+    ledger.started(&notification("message.start", "adm-1"));
+    ledger.complete(&notification("message.complete", "adm-1"));
+    assert!(!home.path().join(SHARED_RECORD).exists());
+    assert_eq!(chat.recovered_admission_id.as_deref(), Some("adm-1"));
 }
 
 #[test]

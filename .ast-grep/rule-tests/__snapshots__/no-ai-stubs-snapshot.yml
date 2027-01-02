@@ -1,0 +1,46 @@
+id: no-ai-stubs
+snapshots:
+  "fn debug_macro(x: i32) -> i32 {\n    dbg!(x)\n}\n":
+    labels:
+    - source: dbg!(x)
+      style: primary
+      start: 36
+      end: 43
+    - source: dbg
+      style: secondary
+      start: 36
+      end: 39
+  "fn qualified_todo() {\n    std::todo!();\n}\n":
+    labels:
+    - source: std::todo!()
+      style: primary
+      start: 26
+      end: 38
+    - source: todo
+      style: secondary
+      start: 31
+      end: 35
+    - source: std::todo
+      style: secondary
+      start: 26
+      end: 35
+  "fn stub_todo() {\n    todo!();\n}\n":
+    labels:
+    - source: todo!()
+      style: primary
+      start: 21
+      end: 28
+    - source: todo
+      style: secondary
+      start: 21
+      end: 25
+  "fn stub_unimplemented() {\n    unimplemented!(\"later\");\n}\n":
+    labels:
+    - source: unimplemented!("later")
+      style: primary
+      start: 30
+      end: 53
+    - source: unimplemented
+      style: secondary
+      start: 30
+      end: 43

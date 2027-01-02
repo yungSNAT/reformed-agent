@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
+use sha2::Sha256;
 use tauri::AppHandle;
 use tauri::Manager;
 use tauri::Runtime;
@@ -63,6 +64,9 @@ pub(super) struct SessionSettings {
     provider: String,
     model: String,
     session: Option<SessionDefaults>,
+    /// Namespace for device preferences. Never send the profile path to the page.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    picker_scope: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -70,6 +74,38 @@ struct ProviderModels {
     slug: String,
     source: String,
     models: Vec<String>,
+    #[serde(default, skip_serializing)]
+    authenticated: bool,
+    #[serde(skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    suggestions: Vec<&'static str>,
+}
+
+#[path = "../../crates/hermes-cli/src/model_switch/curated_models.rs"]
+mod curated_models;
+use curated_models::{
+    CURATED_PROVIDER_MODELS, GEMINI_SETUP_DEFAULT_MODEL, VERTEX_SETUP_DEFAULT_MODEL,
+};
+
+impl ProviderModels {
+    fn suggest_models(&mut self) {
+        if self.source != "env" || !self.authenticated || !self.models.is_empty() {
+            return;
+        }
+        if let Some((_, models)) = CURATED_PROVIDER_MODELS
+            .iter()
+            .find(|(id, _)| *id == self.slug)
+        {
+            self.suggestions.extend_from_slice(models);
+            // Put the setup wizard's choice first where it has one.
+            for preset in [GEMINI_SETUP_DEFAULT_MODEL, VERTEX_SETUP_DEFAULT_MODEL] {
+                if let Some((slug, model)) = preset.split_once(':')
+                    && slug == self.slug
+                {
+                    self.suggestions.sort_by_key(|&name| name != model);
+                }
+            }
+        }
+    }
 }
 
 /// The part of the `session.defaults.get` reply that the page shows.
@@ -123,11 +159,24 @@ async fn session_settings<R: Runtime>(
     app: AppHandle<R>,
     args: SessionSettingsArgs,
 ) -> Result<SessionSettings, String> {
-    let client = app.state::<AppState>().active_client().await?;
+    use sha2::Digest;
+
+    let state = app.state::<AppState>();
+    let client = state.active_client().await?;
     let mut settings: SessionSettings = client
         .request("model.options", json!({}))
         .await
         .map_err(reason)?;
+    // Only the profile's own managed gateway shares local picker preferences.
+    if state.is_profile_gateway() {
+        settings.picker_scope = state.home_dir().map(|home| {
+            let digest = Sha256::digest(home.as_os_str().as_encoded_bytes());
+            format!("{digest:x}")
+        });
+    }
+    for provider in &mut settings.providers {
+        provider.suggest_models();
+    }
     settings.session = match args.session_id {
         Some(sid) => Some(session_defaults(&client, &sid).await?),
         None => None,
@@ -192,7 +241,7 @@ async fn save_provider_key<R: Runtime>(
     args: SaveProviderKeyArgs,
 ) -> Result<ProviderKeyOutcome, String> {
     let state = app.state::<AppState>();
-    let client = state.active_client().await?;
+    let (generation, client) = state.active_connection().await?;
     let provider = args.provider;
     // The check ignores spaces around a key, so save the same text that it checked.
     let api_key = args.api_key.trim();
@@ -217,12 +266,24 @@ async fn save_provider_key<R: Runtime>(
                 )
             })?;
     }
-    if let Some((ready, reason, configured)) = query_setup_status(&client).await {
-        state.apply_gateway_setup(ready, &reason, configured);
-    }
-    Ok(ProviderKeyOutcome {
-        valid: check.valid,
-        onboarding: state.onboarding_status(),
+    let setup = query_setup_status(&client).await;
+    let mut outcome = None;
+    state
+        .with_current_connection(generation, || {
+            let onboarding = match setup {
+                Some((ready, reason, configured)) => {
+                    state.apply_gateway_setup(ready, &reason, configured)
+                }
+                None => state.onboarding_status(),
+            };
+            outcome = Some(ProviderKeyOutcome {
+                valid: check.valid,
+                onboarding,
+            });
+        })
+        .await;
+    outcome.ok_or_else(|| {
+        "The gateway changed. Check the provider again on this connection.".to_owned()
     })
 }
 
