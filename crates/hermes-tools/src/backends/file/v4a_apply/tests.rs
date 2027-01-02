@@ -469,3 +469,55 @@ fn a_v4a_patch_applies_when_the_terminal_backend_is_remote() {
     result.expect("the patch applies");
     assert_eq!(read(&a), "x");
 }
+
+#[test]
+fn a_hunk_matches_whole_lines_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("cfg.ini");
+    let update = header("Update", &file);
+    let apply = |before: &str, hunk: &[&str]| {
+        std::fs::write(&file, before).unwrap();
+        let reply = v4a(&[&[update.as_str(), "@@"], hunk].concat());
+        (reply.map_err(|e| e.to_string()), read(&file))
+    };
+    let raise = ["-timeout = 30", "+timeout = 60"];
+
+    // Part of a longer line, at either end or with other spacing, is no match.
+    for before in [
+        "timeout = 300\n",
+        "read_timeout = 30\n",
+        "timeout  =  300\n",
+    ] {
+        let (reply, after) = apply(before, &raise);
+        let error = reply.expect_err(before);
+        assert!(error.contains("only part of a line"), "{before}: {error}");
+        assert_eq!(after, before);
+    }
+
+    for (before, hunk, expected) in [
+        // The longer lines do not make the whole line ambiguous.
+        (
+            "timeout = 300\ntimeout = 30\nread_timeout = 30\n",
+            &raise[..],
+            "timeout = 300\ntimeout = 60\nread_timeout = 30\n",
+        ),
+        // Indentation and trailing spaces the hunk leaves out are kept.
+        (
+            "[a]\n  timeout = 30  \n",
+            &raise[..],
+            "[a]\n  timeout = 60  \n",
+        ),
+        ("timeout = 30", &raise[..], "timeout = 60"),
+        // Blank context at the edges of a hunk.
+        ("a\nb\n", &["-a", "+c", " "][..], "c\nb\n"),
+        ("a\nb\n", &[" ", "-b", "+c"][..], "a\nc\n"),
+    ] {
+        let (reply, after) = apply(before, hunk);
+        reply.expect(before);
+        assert_eq!(after, expected, "{before:?}");
+    }
+
+    let (reply, _) = apply("timeout = 30\nx\ntimeout = 30\n", &raise);
+    let error = reply.expect_err("two whole lines");
+    assert!(error.contains("matches 2 places"), "{error}");
+}

@@ -18,14 +18,14 @@ fn synthetic_key_line() -> String {
 fn a_secret_completed_across_a_hunk_edge_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let code = tmp.path().join("notes.txt");
-    std::fs::write(&code, "key = sk-1234567890__SPLIT__").unwrap();
+    std::fs::write(&code, "password:\n__SPLIT__").unwrap();
 
-    let err = v4a(&[&header("Update", &code), "-__SPLIT__", "+abcdefghij"])
+    let err = v4a(&[&header("Update", &code), "-__SPLIT__", "+hunter2hunter2"])
         .expect_err("the patched file holds a whole secret")
         .to_string();
     assert!(err.contains("detected secret"), "{err}");
     assert!(err.contains("no files were modified"), "{err}");
-    assert_eq!(read(&code), "key = sk-1234567890__SPLIT__");
+    assert_eq!(read(&code), "password:\n__SPLIT__");
 
     // A secret the files already held is moved, not added.
     let (held, moved) = (tmp.path().join("held.txt"), tmp.path().join("moved.txt"));
@@ -65,39 +65,40 @@ fn a_secret_spanning_two_files_cannot_hide_one_written_into_a_third() {
 fn a_secret_dropped_from_one_file_cannot_hide_it_written_into_another() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, b) = (tmp.path().join("a.txt"), tmp.path().join("b.txt"));
-    let key_line = synthetic_key_line();
-    std::fs::write(&a, &key_line).unwrap();
-    std::fs::write(&b, "key = sk-1234567890__SPLIT__").unwrap();
+    let key_line = "password:\nhunter2hunter2";
+    std::fs::write(&a, key_line).unwrap();
+    std::fs::write(&b, "password:\n__SPLIT__").unwrap();
 
     let err = v4a(&[
         &header("Delete", &a),
         &header("Update", &b),
         "-__SPLIT__",
-        "+abcdefghij",
+        "+hunter2hunter2",
     ])
     .expect_err("b.txt gains the key a.txt held")
     .to_string();
     assert!(err.contains("detected secret"), "{err}");
     assert_eq!(read(&a), key_line);
-    assert_eq!(read(&b), "key = sk-1234567890__SPLIT__");
+    assert_eq!(read(&b), "password:\n__SPLIT__");
 }
 
 #[test]
 fn a_moved_secret_is_held_only_where_it_lands() {
     let tmp = tempfile::tempdir().unwrap();
     let (from, to) = (tmp.path().join("from.txt"), tmp.path().join("to.txt"));
-    let key_line = synthetic_key_line();
-    std::fs::write(&from, &key_line).unwrap();
+    let key_line = "password:\nhunter2hunter2";
+    std::fs::write(&from, key_line).unwrap();
     let moved = format!("*** Move File: {} -> {}", from.display(), to.display());
 
     // Completing the key again at the old name would hold it twice.
     let err = v4a(&[
         &moved,
         &header("Add", &from),
-        "+key = sk-1234567890__SPLIT__",
+        "+password:",
+        "+__SPLIT__",
         &header("Update", &from),
         "-__SPLIT__",
-        "+abcdefghij",
+        "+hunter2hunter2",
     ])
     .expect_err("from.txt regains a key that moved away")
     .to_string();
