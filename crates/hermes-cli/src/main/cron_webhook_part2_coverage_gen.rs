@@ -223,6 +223,46 @@
             );
         }
 
+        #[tokio::test]
+        async fn cron_tick_moves_a_due_job_to_its_next_run() {
+            let Some(state) = isolated_state(&[], |stdout| {
+                let ticks = stdout.matches("Tick complete: 1 job(s) processed.").count();
+                assert_eq!(ticks, 1, "{stdout}");
+                assert!(stdout.contains("No due jobs at "), "{stdout}");
+            }) else {
+                return;
+            };
+            CronArgs {
+                action: Some("create"),
+                no_agent: true,
+                script: Some("echo done"),
+                ..CronArgs::default()
+            }
+            .run(&state)
+            .await
+            .expect("create script fixture");
+            let scheduler = cron_scheduler_for_data_dir(cron_data_dir(&state));
+            scheduler.load_persisted_jobs().await.expect("load jobs");
+            let mut job = sole_job(&state).await;
+            job.next_run = Some(jiff::Timestamp::from_second(1).expect("past timestamp"));
+            let id = job.id.clone();
+            scheduler.update_job(&id, job).await.expect("save due time");
+
+            for _ in 0..2 {
+                CronArgs {
+                    action: Some("tick"),
+                    ..CronArgs::default()
+                }
+                .run(&state)
+                .await
+                .expect("tick");
+            }
+
+            let job = sole_job(&state).await;
+            assert_eq!(job.run_count, 1);
+            assert!(job.next_run > Some(jiff::Timestamp::now()), "{job:?}");
+        }
+
         #[cfg(unix)]
         #[tokio::test]
         async fn cron_run_and_tick_execute_only_due_local_scripts() {
@@ -294,13 +334,16 @@
             let persisted = persisted_jobs(&state).await;
             assert_eq!(persisted.len(), 3);
             for job in persisted {
-                if job.name.as_deref() == Some("success") {
-                    assert!(job.last_run.is_some());
-                    assert_eq!(job.last_output.as_deref(), Some("wattle cron ran"));
-                } else {
-                    assert!(job.last_run.is_none(), "{:?}", job.name);
-                    assert!(job.last_output.is_none(), "{:?}", job.name);
-                }
+                let paused = job.name.as_deref() == Some("paused");
+                let success = job.name.as_deref() == Some("success");
+                assert_eq!(job.last_run.is_none(), paused, "{:?}", job.name);
+                assert_eq!(job.run_count, u32::from(!paused), "{:?}", job.name);
+                assert_eq!(
+                    job.last_output.as_deref(),
+                    success.then_some("wattle cron ran"),
+                    "{:?}",
+                    job.name
+                );
             }
         }
 

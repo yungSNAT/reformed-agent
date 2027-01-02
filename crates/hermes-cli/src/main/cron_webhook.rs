@@ -333,14 +333,7 @@ async fn run_cron(
         }
         "tick" => {
             let now = jiff::Timestamp::now();
-            let due: Vec<String> = sched
-                .list_jobs()
-                .await
-                .into_iter()
-                .filter(|j| j.is_due(now))
-                .map(|j| j.id)
-                .collect();
-            if due.is_empty() {
+            if !sched.list_jobs().await.iter().any(|j| j.is_due(now)) {
                 println!("No due jobs at {}.", now);
                 return Ok(());
             }
@@ -349,14 +342,14 @@ async fn run_cron(
                 .load_persisted_jobs()
                 .await
                 .map_err(cron_cli_error)?;
-            for jid in &due {
-                let result = live_sched.run_job(jid).await;
+            let ran = live_sched.run_due_jobs().await;
+            for (jid, result) in &ran {
                 match result {
-                    Ok(_) => println!("tick: ran {}", jid),
+                    Ok(()) => println!("tick: ran {}", jid),
                     Err(e) => println!("tick: {} failed ({})", jid, e),
                 }
             }
-            println!("Tick complete: {} job(s) processed.", due.len());
+            println!("Tick complete: {} job(s) processed.", ran.len());
         }
         other => {
             return Err(AgentError::Config(format!(

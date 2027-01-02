@@ -80,6 +80,9 @@ pub trait ManagedCronProvider: Send + Sync {
     async fn cancel(&self, job_id: &str) -> Result<(), CronError>;
 }
 
+/// A job's ID and its background run, which gives the reason if it failed.
+type DispatchedRun = (String, tokio::task::JoinHandle<Result<(), String>>);
+
 struct ScheduledCronRun {
     lease: RunLease,
     job: CronJob,
@@ -608,7 +611,7 @@ impl CronScheduler {
         running_job_ids: Running,
         sequential_run_lock: Arc<Mutex<()>>,
         provider_sync_lock: Arc<Mutex<()>>,
-    ) -> usize {
+    ) -> Vec<DispatchedRun> {
         let now = Timestamp::now();
         let due_jobs = match Self::collect_due_runs(
             &jobs,
@@ -621,10 +624,10 @@ impl CronScheduler {
             Ok(runs) => runs,
             Err(error) => {
                 tracing::error!(%error, "skipping cron tick after storage error");
-                return 0;
+                return Vec::new();
             }
         };
-        let dispatched = due_jobs.len();
+        let mut dispatched = Vec::with_capacity(due_jobs.len());
 
         for due_run in due_jobs {
             let job_label = due_run.job.name.as_deref().unwrap_or(&due_run.job.id);
@@ -636,8 +639,9 @@ impl CronScheduler {
             let completion_tx = completion_tx.clone();
             let sequential_run_lock = sequential_run_lock.clone();
             let provider_sync_lock = provider_sync_lock.clone();
+            let id = due_run.job.id.clone();
 
-            tokio::spawn(async move {
+            let run = tokio::spawn(async move {
                 let job = due_run.job;
                 let runnable_job = due_run.runnable_job;
                 let finish_ctx = ScheduledJobFinishContext {
@@ -656,10 +660,16 @@ impl CronScheduler {
                     &run_id,
                 )
                 .await;
+                let outcome = match &run_result {
+                    Ok(_) => Ok(()),
+                    Err(error) => Err(error.to_string()),
+                };
 
                 Self::finish_scheduled_job(finish_ctx, job, now, &run_id, run_result).await;
                 drop(due_run.lease);
+                outcome
             });
+            dispatched.push((id, run));
         }
 
         dispatched
@@ -745,6 +755,27 @@ impl CronScheduler {
     /// later ticks do not enqueue duplicate runs while a prior invocation is
     /// still active.
     pub async fn tick_due_jobs(&self) -> usize {
+        self.dispatch_due_jobs().await.len()
+    }
+
+    /// Run the jobs that are due now and wait for them. Each run counts and
+    /// moves its job to the next time, as in the scheduler loop. Returns the
+    /// ID of each job that ran, with the reason if its run failed.
+    pub async fn run_due_jobs(&self) -> Vec<(String, Result<(), String>)> {
+        let mut finished = Vec::new();
+        for (id, run) in self.dispatch_due_jobs().await {
+            let outcome = run
+                .await
+                .unwrap_or_else(|error| Err(format!("scheduled job stopped: {error}")));
+            finished.push((id, outcome));
+        }
+        if !finished.is_empty() {
+            self.reconcile_managed_provider().await;
+        }
+        finished
+    }
+
+    async fn dispatch_due_jobs(&self) -> Vec<DispatchedRun> {
         Self::tick_due_jobs_from_parts(
             self.jobs.clone(),
             self.runner.clone(),
@@ -1264,6 +1295,7 @@ mod tests {
     include!("scheduler/completion_persistence_test.rs");
     include!("scheduler/coordination_tests.rs");
     include!("scheduler/storage_tests.rs");
+    include!("scheduler/run_due_tests.rs");
 
     fn make_test_scheduler() -> CronScheduler {
         let dir = tempdir().expect("tempdir");
