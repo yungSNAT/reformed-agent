@@ -32,6 +32,8 @@ pub struct GenericProvider {
     pub credential_pool: Option<Arc<CredentialPool>>,
     /// Optional OpenAI-compatible provider profile used for request shaping.
     pub provider_profile: Option<String>,
+    /// Set once the server refused the profile's default `max_tokens` and answered without it.
+    default_max_tokens_refused: Arc<AtomicBool>,
 }
 
 impl GenericProvider {
@@ -56,6 +58,7 @@ impl GenericProvider {
             rate_limiter: None,
             credential_pool: None,
             provider_profile: None,
+            default_max_tokens_refused: Arc::default(),
         }
     }
 
@@ -631,6 +634,76 @@ impl GenericProvider {
         ));
     }
 
+    /// Sends a chat request. If a custom or local server finds one that carries the default
+    /// `max_tokens` too long, sends it again without: a window no larger than that limit can
+    /// never fit it.
+    async fn send_chat_request(
+        &self,
+        url: &str,
+        api_key: &str,
+        mut body: Value,
+        max_tokens: Option<u32>,
+        extra_body: Option<&Value>,
+    ) -> Result<reqwest::Response, AgentError> {
+        let Some(limit) = self.droppable_max_tokens(&body, max_tokens, extra_body) else {
+            return self
+                .send_with_dead_connection_recovery(url, api_key, &body)
+                .await;
+        };
+        let mut never_fits = true;
+        if !self.default_max_tokens_refused.load(Ordering::Relaxed) {
+            let resp = self
+                .send_with_dead_connection_recovery(url, api_key, &body)
+                .await?;
+            if !matches!(resp.status().as_u16(), 400 | 422) {
+                return Ok(resp);
+            }
+            let status = resp.status();
+            let refusal = read_bounded_error_body(resp, MAX_ERROR_BODY_BYTES).await;
+            if !blames_length(&refusal) {
+                // A caller that bounds the reply does not want the server's text either.
+                let detail = match self.completion_response_limit {
+                    Some(_) => String::new(),
+                    None => format!(": {}", mask_with(&refusal, api_key)),
+                };
+                return Err(AgentError::LlmApi(format!("API error {status}{detail}")));
+            }
+            // A larger window takes the limit again once the conversation is shorter.
+            never_fits =
+                parse_context_limit_from_error(&refusal).is_none_or(|window| window <= limit);
+        }
+        if let Some(fields) = body.as_object_mut() {
+            fields.remove("max_tokens");
+        }
+        let resp = self
+            .send_with_dead_connection_recovery(url, api_key, &body)
+            .await?;
+        if never_fits && resp.status().is_success() {
+            self.default_max_tokens_refused
+                .store(true, Ordering::Relaxed);
+        }
+        Ok(resp)
+    }
+
+    /// The `max_tokens` in `body`, if it is the default for a custom or local server. A hosted
+    /// service keeps its own, which was chosen for its models.
+    fn droppable_max_tokens(
+        &self,
+        body: &Value,
+        max_tokens: Option<u32>,
+        extra_body: Option<&Value>,
+    ) -> Option<u64> {
+        let profile = self.profile_for_extra_body(extra_body)?;
+        let set_by_user = max_tokens.is_some()
+            || extra_body.is_some_and(|extra| extra.get("max_tokens").is_some());
+        if set_by_user
+            || provider_profiles::canonical_provider_profile_id(profile) != Some("custom")
+        {
+            return None;
+        }
+        body.get("max_tokens")?.as_u64()
+    }
+
     async fn send_with_dead_connection_recovery(
         &self,
         url: &str,
@@ -895,6 +968,15 @@ fn infer_moonshot_schema_type(obj: &serde_json::Map<String, Value>) -> &'static 
     "string"
 }
 
+/// Whether a refusal is about how long the request or its reply may be. Servers word it in many
+/// ways, but name the tokens or the context.
+fn blames_length(refusal: &str) -> bool {
+    let refusal = refusal.to_ascii_lowercase();
+    ["token", "context"]
+        .iter()
+        .any(|word| refusal.contains(word))
+}
+
 async fn bounded_completion_response(
     mut response: reqwest::Response,
     limit: usize,
@@ -953,7 +1035,7 @@ impl LlmProvider for GenericProvider {
         let url = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
 
         let resp = self
-            .send_with_dead_connection_recovery(&url, &api_key, &body)
+            .send_chat_request(&url, &api_key, body, max_tokens, extra_body)
             .await?;
 
         self.update_rate_limit(resp.headers());

@@ -336,7 +336,13 @@ async fn open_stream_events(
         provider.base_url.trim_end_matches('/')
     );
     let resp = provider
-        .send_with_dead_connection_recovery(&url, &api_key, &body)
+        .send_chat_request(
+            &url,
+            &api_key,
+            body,
+            request.max_tokens,
+            request.extra_body.as_ref(),
+        )
         .await?;
 
     provider.update_rate_limit(resp.headers());

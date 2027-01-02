@@ -655,7 +655,7 @@ model:
 **Tool calling:** Use `--tool-call-parser` with the appropriate parser for your model family: `qwen` (Qwen 2.5), `llama3`, `llama4`, `deepseekv3`, `mistral`, `glm`. Without this flag, tool calls come back as plain text.
 
 :::caution SGLang defaults to 128 max output tokens
-If responses seem truncated, add `max_tokens` to your requests or set `--default-max-tokens` on the server. SGLang's default is only 128 tokens per response if not specified in the request.
+Hermes asks for up to 65,536 tokens per response. If the context length is too small for that, the server refuses it and Hermes asks again without a limit. SGLang's default is then only 128 tokens per response. If responses seem truncated, set `--default-max-tokens` on the server or [`max_tokens` for the provider](#context-length-detection).
 :::
 
 ---
@@ -1013,6 +1013,8 @@ providers:
 ```
 
 `HERMES_MAX_TOKENS` in `~/.reformed-agent/.env` replaces this for every provider.
+
+If you set no cap, Hermes asks a custom or local server for up to 65,536 tokens. A server whose context is too small for that refuses the request. Hermes then sends it again without a cap. If the context can never fit that many tokens, or the server does not say how large it is, later requests leave the cap to the server too.
 
 Hermes takes a model's context length from [models.dev](https://models.dev) and its own model tables. If `/model` shows the wrong size for a model, set the right one:
 
