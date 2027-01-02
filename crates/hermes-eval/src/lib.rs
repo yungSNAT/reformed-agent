@@ -58,6 +58,8 @@ pub mod error;
 pub mod reporter;
 pub mod result;
 pub mod runner;
+#[cfg(feature = "agent-loop")]
+pub mod session_bench;
 pub mod tblite;
 pub mod verifier;
 
@@ -69,5 +71,10 @@ pub use error::{EvalError, EvalResult};
 pub use reporter::{JsonReporter, Reporter};
 pub use result::{AggregateMetrics, RunRecord, TaskResult, TaskStatus};
 pub use runner::{Runner, RunnerConfig, TaskRollout};
+#[cfg(feature = "agent-loop")]
+pub use session_bench::{
+    format_table, parse_session_counts, run_session_bench, LatencySummary, SessionBenchConfig,
+    SessionBenchReport, SessionScaleResult, SUMMARY_KEY_VARS,
+};
 pub use tblite::SmokeRollout;
 pub use verifier::{VerificationOutcome, Verifier};
