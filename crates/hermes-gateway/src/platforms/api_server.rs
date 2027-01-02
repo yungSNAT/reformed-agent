@@ -648,6 +648,10 @@ impl PlatformAdapter for ApiServerAdapter {
     fn is_running(&self) -> bool {
         self.base.is_running()
     }
+    /// An HTTP reply has no length limit, and the client cannot read a file on this host.
+    fn splits_long_messages(&self) -> bool {
+        true
+    }
     fn platform_name(&self) -> &str {
         "api-server"
     }

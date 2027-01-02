@@ -1763,3 +1763,9 @@ async fn runs_endpoints_require_bearer_auth_when_configured() {
 
 include!("job_contract_tests.rs");
 include!("run_event_contract_tests.rs");
+
+#[test]
+fn a_long_reply_is_not_cut_for_an_http_client() {
+    let adapter = ApiServerAdapter::new(ApiServerConfig::default());
+    assert!(PlatformAdapter::splits_long_messages(&adapter));
+}

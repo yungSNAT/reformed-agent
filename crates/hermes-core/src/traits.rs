@@ -368,7 +368,8 @@ pub trait PlatformAdapter: Send + Sync {
     /// Check whether the adapter is currently running.
     fn is_running(&self) -> bool;
 
-    /// Whether this adapter splits long outgoing text into multiple messages.
+    /// Whether this adapter takes outgoing text of any length, either whole or split into
+    /// multiple messages.
     ///
     /// The gateway uses this to preserve full long-form cron/tool output for
     /// adapters that chunk natively, while retaining truncation and audit-file
