@@ -54,5 +54,6 @@ Use `/mnt/c/...` only when you explicitly need to operate on Windows-side files.
 |---|---|
 | `reformed: command not found` | Reload your WSL shell or ensure `~/.local/bin` is on `PATH`. |
 | Terminal tools behave differently from Linux/macOS | Reproduce inside WSL2 before reporting it as a Reformed Agent bug. |
+| A Python script run by the native `terminal` tool opens older files as UTF-8 | The tool sets `PYTHONUTF8=1` so that Python output arrives intact. Pass an encoding to `open()`, or set `PYTHONUTF8=0` before you start Reformed Agent. |
 | Need to use Windows Chrome from WSL2 | Prefer an MCP bridge such as `chrome-devtools-mcp` launched through Windows. |
 | Native Windows build fails | Use WSL2 unless you are actively working on native Windows support. |

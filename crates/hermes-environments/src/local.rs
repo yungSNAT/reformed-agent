@@ -24,6 +24,8 @@ use hermes_core::{
     TerminalBackend,
 };
 
+#[cfg(windows)]
+mod console_text_windows;
 #[cfg(target_os = "macos")]
 mod macos_pty;
 pub mod piped;
@@ -372,6 +374,9 @@ impl LocalBackend {
 
     fn decode_output(bytes: &Arc<Mutex<Vec<u8>>>) -> String {
         let guard = bytes.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(windows)]
+        return console_text_windows::decode(&guard);
+        #[cfg(not(windows))]
         String::from_utf8_lossy(&guard).to_string()
     }
 
@@ -445,6 +450,8 @@ impl LocalBackend {
         };
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         scrub_subprocess_env(&mut cmd, &self.env_passthrough);
+        #[cfg(windows)]
+        console_text_windows::ask_python_for_utf8(&mut cmd);
         apply_subprocess_home_policy(&mut cmd, subprocess_home.as_ref());
         if let Some(dir) = workdir {
             cmd.current_dir(dir);
