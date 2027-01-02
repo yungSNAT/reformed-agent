@@ -384,7 +384,7 @@ async fn profile_create_with_alias_and_clones() {
     .unwrap();
     let v = load_profile_yaml(&pdir(tmp.path()).join("plain.yaml")).unwrap();
     assert_eq!(v["model"].as_str(), Some("openai:gpt-5.5"));
-    assert_eq!(v["max_turns"].as_u64(), Some(50));
+    assert_eq!(v["max_turns"].as_u64(), Some(250));
     assert_eq!(
         read_aliases(tmp.path()).get("pl").map(String::as_str),
         Some("plain")

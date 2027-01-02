@@ -169,11 +169,11 @@ pub(crate) fn ystr(s: &str) -> YamlValue {
 
 pub(crate) fn build_created_yaml(
     name: &str,
-    source: Option<YamlValue>,
+    source: &YamlValue,
     full: bool,
     no_skills: bool,
 ) -> YamlValue {
-    let mut map = match source.as_ref().and_then(YamlValue::as_mapping) {
+    let mut map = match source.as_mapping() {
         Some(src) if full => src.clone(),
         Some(src) => ["model", "personality", "max_turns"]
             .into_iter()
