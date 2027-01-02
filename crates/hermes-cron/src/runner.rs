@@ -87,7 +87,7 @@ const CRON_PLATFORM: &str = "cron";
 const CRON_DEFAULT_TOOLSET: &str = "hermes-cron";
 pub const CRON_HARD_DISABLED_TOOLS: &[&str] = &["cronjob", "send_message", "clarify"];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct ScriptControl {
     wake_agent: Option<bool>,
     stripped_output: String,
@@ -99,6 +99,7 @@ struct ScriptRun {
     stdout: String,
     stderr: String,
     code: String,
+    control: ScriptControl,
 }
 
 struct EnvVarGuard {
@@ -923,7 +924,8 @@ impl CronRunner {
 
         let workdir = resolve_job_workdir(job)?;
         let run = self.execute_script(job, script, workdir.as_deref()).await?;
-        let cleaned_stdout = trim_script_output(&run.stdout);
+        let control = &run.control;
+        let cleaned_stdout = trim_script_output(&control.stripped_output);
         let cleaned_stderr = trim_script_output(&run.stderr);
 
         if !run.success {
@@ -933,7 +935,8 @@ impl CronRunner {
             )));
         }
 
-        let final_text = if cleaned_stdout.is_empty() {
+        let should_silence = control.wake_agent == Some(false) || cleaned_stdout.trim().is_empty();
+        let final_text = if should_silence {
             "[SILENT]".to_string()
         } else {
             cleaned_stdout
@@ -988,22 +991,22 @@ impl CronRunner {
             })??;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
-        // Masking a long number can invalidate the JSON that controls delivery.
-        let control = job.no_agent.then(|| parse_script_control(&stdout));
-        let visible = match &control {
-            Some(control) if control.wake_agent == Some(false) => "",
-            Some(control) => control.stripped_output.as_str(),
-            None => stdout.as_ref(),
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let parsed_control = parse_script_control(stdout.as_ref());
+        let control = ScriptControl {
+            wake_agent: parsed_control.wake_agent,
+            stripped_output: redact_script_output(&parsed_control.stripped_output),
         };
         Ok(ScriptRun {
             success: output.status.success(),
-            stdout: redact_script_output(visible),
-            stderr: redact_script_output(&String::from_utf8_lossy(&output.stderr)),
+            stdout: redact_script_output(stdout.as_ref()),
+            stderr: redact_script_output(stderr.as_ref()),
             code: output
                 .status
                 .code()
                 .map(|c| c.to_string())
                 .unwrap_or_else(|| "signal".to_string()),
+            control,
         })
     }
 
@@ -1721,6 +1724,27 @@ tools_config:
         assert_eq!(control.stripped_output, "all good");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn no_agent_control_metadata_survives_output_redaction() {
+        let _lock = crate::test_env_lock();
+        let runner = CronRunner::new(
+            Arc::new(MockLlmProvider::Success),
+            Arc::new(ToolRegistry::new()),
+        );
+        let mut job = CronJob::new("* * * * *", "unused");
+        job.script = Some("echo '{\"wakeAgent\":false,\"timestamp\":1700000000}'".to_string());
+
+        let result = block_on(runner.run_script_only_job(&job)).expect("script-only result");
+        let reply = result
+            .messages
+            .iter()
+            .rev()
+            .find_map(|m| m.content.clone())
+            .unwrap_or_default();
+        assert_eq!(reply.trim(), "[SILENT]");
+    }
+
     #[test]
     fn test_no_agent_script_mode_executes_inline_script() {
         let _lock = crate::test_env_lock();
@@ -2169,6 +2193,48 @@ tools_config:
 
         let err = build_cron_skill_prompt(&["evil-skill".to_string()]).expect_err("blocked");
         assert!(err.to_string().contains("blocked cron skill"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn script_output_is_redacted_before_return() {
+        let _lock = crate::test_env_lock();
+        let home = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
+        let _ignore_user_config = EnvGuard::set("HERMES_IGNORE_USER_CONFIG", "1");
+        let runner = CronRunner::new(
+            Arc::new(MockLlmProvider::Success),
+            Arc::new(ToolRegistry::new()),
+        );
+        let mut job = CronJob::new("* * * * *", "unused");
+        job.script_shell = Some("/bin/sh".to_string());
+        job.script_timeout_seconds = Some(5);
+        let script = "printf 'token=abcdefghijklmnopqrstuvwxyz\\n'; printf 'password=abcdefghijklmnopqrstuvwxyz\\n' >&2";
+
+        let run = block_on(runner.execute_script(&job, script, Some(work.path())))
+            .expect("script execution");
+
+        assert!(
+            !run.stdout.contains("abcdefghijklmnopqrstuvwxyz"),
+            "stdout leaked: {}",
+            run.stdout
+        );
+        assert!(
+            !run.stderr.contains("abcdefghijklmnopqrstuvwxyz"),
+            "stderr leaked: {}",
+            run.stderr
+        );
+        assert!(
+            run.stdout.contains("...") || run.stdout.contains("[REDACTED"),
+            "stdout: {}",
+            run.stdout
+        );
+        assert!(
+            run.stderr.contains("...") || run.stderr.contains("[REDACTED"),
+            "stderr: {}",
+            run.stderr
+        );
     }
 
     pub(crate) struct EnvGuard {

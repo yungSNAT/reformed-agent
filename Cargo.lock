@@ -1804,6 +1804,7 @@ dependencies = [
  "hermes-agent",
  "hermes-config",
  "hermes-core",
+ "hermes-intelligence",
  "hermes-skills",
  "hermes-tools",
  "jiff",

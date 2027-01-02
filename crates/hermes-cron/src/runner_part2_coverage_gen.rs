@@ -12,6 +12,7 @@ fn build_script_augmented_prompt_failure_formats() {
         stdout: " partial ".to_string(),
         stderr: " boom ".to_string(),
         code: "2".to_string(),
+        control: Default::default(),
     };
     assert_eq!(
         build_script_augmented_prompt(" Do it ", &run),
@@ -23,6 +24,7 @@ fn build_script_augmented_prompt_failure_formats() {
         stdout: "  ".to_string(),
         stderr: String::new(),
         code: "signal".to_string(),
+        control: Default::default(),
     };
     assert_eq!(
         build_script_augmented_prompt("Do it", &run),
