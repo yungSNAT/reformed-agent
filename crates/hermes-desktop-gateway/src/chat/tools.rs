@@ -8,10 +8,10 @@
 //! The model chooses these calls, so this module holds these properties, each tested in
 //! `tools_tests.rs`, `tools_approval_tests.rs`, `tools_offered_tests.rs` or below:
 //!
-//! - Only the tools in [`OFFERED`] (read-only tools, a to-do list and the bound terminal) are
-//!   offered; any other tool, including one added later or from MCP or a plugin, is withheld, and
-//!   a call to it is refused as unknown before anything runs. The turn's agent starts no review
-//!   agent once it ends.
+//! - Only the tools in [`OFFERED`] (read-only tools, file edits, a to-do list and the bound
+//!   terminal) are offered; any other tool, including one added later or from MCP or a plugin,
+//!   is withheld, and a call to it is refused as unknown before anything runs. The turn's agent
+//!   starts no review agent once it ends.
 //! - Confirmation is selective, as in the CLI: only a command matching the approval patterns
 //!   needs one, and any other command runs at once. One that needs it never runs without a grant:
 //!   a local desktop can approve the exact waiting call once. Other connections cannot answer.
@@ -112,13 +112,15 @@ impl GatewayTools {
     }
 }
 
-/// The only tools a desktop turn may be offered: each is read-only, keeps only its own list in the
-/// gateway's home (`todo`), or (the terminal) is bound to the session's approvals and to the stop.
-/// Any other tool, including one added later or from MCP or a plugin, is withheld: the desktop
-/// cannot yet ask about it or stop it. Read-only is not enough:
+/// The only tools a desktop turn may be offered: each is read-only, edits files through the file
+/// tools' guards (`patch`, `write_file`), keeps only its own list in the gateway's home (`todo`),
+/// or (the terminal) is bound to the session's approvals and to the stop. Any other tool,
+/// including one added later or from MCP or a plugin, is withheld: the desktop cannot yet ask
+/// about it or stop it. Read-only is not enough:
 /// `session_search` is withheld until sending session text to a summariser needs explicit consent
 /// (the registry is built without it, so starting a session opens no sessions database).
 pub(super) const OFFERED: &[&str] = &[
+    "patch",
     "read_file",
     "search_files",
     "skill_view",
@@ -126,6 +128,7 @@ pub(super) const OFFERED: &[&str] = &[
     "terminal",
     "todo",
     "web_search",
+    "write_file",
 ];
 
 /// The schemas a turn under `config` is offered: the platform's toolsets, kept to [`OFFERED`].

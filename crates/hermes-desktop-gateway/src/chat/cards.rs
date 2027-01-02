@@ -21,10 +21,15 @@ use serde_json::{json, Value};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use super::{Conn, Handler, Origin, Outbox, Request, RpcError, Turn, INVALID_PARAMS};
-use crate::approval::{ApprovalChoice, ApprovalRespondParams};
+use super::{
+    Conn, Handler, Origin, Outbox, Request, RpcError, Turn, INVALID_PARAMS, SESSION_NOT_FOUND,
+};
+use crate::approval::{ApprovalChoice, ApprovalPendingParams, ApprovalRespondParams};
 
-pub(super) const METHODS: &[(&str, Handler)] = &[("approval.respond", |r| Box::pin(respond(r)))];
+pub(super) const METHODS: &[(&str, Handler)] = &[
+    ("approval.pending", |r| Box::pin(pending(r))),
+    ("approval.respond", |r| Box::pin(respond(r))),
+];
 
 // Leave time to report a lost confirmation before the desktop request times out.
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(5);
@@ -48,6 +53,7 @@ struct Pending {
     expires: Instant,
     generation: SessionGeneration,
     answer: oneshot::Sender<Answer>,
+    payload: Value,
 }
 
 impl Cards {
@@ -119,6 +125,49 @@ impl Cards {
             "ended"
         }
     }
+
+    /// The live cards this connection is waiting to answer for `session`, oldest expiry first.
+    fn pending(&self, owner: u64, session: &str) -> Vec<Value> {
+        let clients = self.0.lock_or_recover();
+        let Some(client) = clients.get(&owner) else {
+            return Vec::new();
+        };
+        if client.outbox.is_closed() {
+            return Vec::new();
+        }
+        let now = Instant::now();
+        let mut live: Vec<(&Instant, &Value)> = client
+            .pending
+            .values()
+            .filter(|pending| {
+                pending.session == session
+                    && !pending.generation.is_retired()
+                    && !pending.stop.is_interrupted()
+                    && now < pending.expires
+            })
+            .map(|pending| (&pending.expires, &pending.payload))
+            .collect();
+        live.sort_by_key(|(expires, _)| **expires);
+        live.into_iter()
+            .map(|(_, payload)| payload.clone())
+            .collect()
+    }
+}
+
+async fn pending(r: Request) -> Result<Value, RpcError> {
+    let invalid = || {
+        (
+            INVALID_PARAMS,
+            "Expected a session and optional profile.".to_owned(),
+        )
+    };
+    let params: ApprovalPendingParams =
+        serde_json::from_value(Value::Object(r.params)).map_err(|_| invalid())?;
+    if !r.chat.lock_sessions().contains_key(&params.session_id) {
+        return Err((SESSION_NOT_FOUND, "session not found".to_owned()));
+    }
+    let approvals = r.chat.cards.pending(r.conn.id, &params.session_id);
+    Ok(json!({"approvals": approvals}))
 }
 
 async fn respond(r: Request) -> Result<Value, RpcError> {
@@ -182,6 +231,7 @@ impl AskingTerminal {
         let (folder, mut payload) = card(params)?;
         let id = uuid::Uuid::new_v4().to_string();
         payload["request_id"] = json!(id);
+        payload["choices"] = json!([ApprovalChoice::Once, ApprovalChoice::Deny]);
         let (answer, response) = oneshot::channel();
         let expires = Instant::now() + PENDING_TTL;
         let outbox = {
@@ -189,7 +239,12 @@ impl AskingTerminal {
             let client = clients.get_mut(&self.owner)?;
             if self.stop.is_interrupted()
                 || self.generation.is_retired()
-                || !send(&client.outbox, &self.session, "approval.request", payload)
+                || !send(
+                    &client.outbox,
+                    &self.session,
+                    "approval.request",
+                    payload.clone(),
+                )
             {
                 return None;
             }
@@ -202,6 +257,7 @@ impl AskingTerminal {
                     expires,
                     generation: self.generation.clone(),
                     answer,
+                    payload: payload.clone(),
                 },
             );
             client.outbox.clone()

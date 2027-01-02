@@ -15,11 +15,12 @@
 //!
 //! Binding an answer to its request: [`ApprovalAnswer`] carries no id, so it answers only the
 //! server request whose JSON-RPC id it replies to, in that request's session.
-//! [`ApprovalRespondParams`] with neither `request_id` nor `all` resolves the session's oldest
-//! pending approval, so a folder or site card should be answered only through a `request_id`
-//! that names it. [`CanonicalApprovalRespondParams`] names the turn generation and the prompt;
-//! the handler refuses a generation other than the session's current one and a prompt that is
-//! not pending.
+//! [`ApprovalPendingParams`] lists the caller's pending command cards for a session, each with
+//! only the `once` and `deny` choices the desktop serves. [`ApprovalRespondParams`] with
+//! neither `request_id` nor `all` resolves the session's oldest pending approval, so a folder
+//! or site card should be answered only through a `request_id` that names it.
+//! [`CanonicalApprovalRespondParams`] names the turn generation and the prompt; the handler
+//! refuses a generation other than the session's current one and a prompt that is not pending.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -157,6 +158,15 @@ pub struct ApprovalAnswer {
     pub all: Option<bool>,
     #[serde(default)]
     pub reason: Option<String>,
+}
+
+/// Params of the `approval.pending` method: the session whose pending approvals to list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalPendingParams {
+    pub session_id: String,
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 /// Params of the `approval.respond` method: `all` resolves every pending approval,
