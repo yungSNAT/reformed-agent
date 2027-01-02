@@ -12,7 +12,7 @@ The implementation is Rust-native in `crates/hermes-mcp` and is surfaced through
 Add MCP servers with the CLI:
 
 ```bash
-reformed mcp add filesystem --command npx --parallel-tools
+reformed mcp add filesystem --command "npx -y @modelcontextprotocol/server-filesystem /tmp" --parallel-tools
 reformed mcp add remote-api --url https://example.com/mcp
 reformed mcp list
 reformed mcp test remote-api
@@ -41,6 +41,7 @@ Equivalent JSON shape:
 Validation rules:
 
 - Every server must have either `url` or `command`.
+- A `command` with no `args` in `mcp_servers.json` is a command line: spaces separate the program from its arguments. Put quotes around an argument, or a program path, that holds spaces. A `command` that is the path of an existing file is used whole.
 - `url` must use `http` or `https`.
 - If both `url` and `command` are present, HTTP wins and the CLI prints a warning.
 - `supports_parallel_tool_calls` is preserved and displayed by `mcp list` and `mcp test`.
