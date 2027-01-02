@@ -263,7 +263,7 @@ fn browser_use_config_honors_browser_use_gateway_preference() {
     let home = tempfile::tempdir().expect("temp hermes home");
     std::fs::write(
         home.path().join("config.yaml"),
-        "browser:\n  cloud_provider: browser-use\n  use_gateway: true\n",
+        "\u{feff}name: x\nbrowser:\n  cloud_provider: browser-use\n  use_gateway: true\n",
     )
     .expect("write config");
     std::env::set_var("HERMES_HOME", home.path());

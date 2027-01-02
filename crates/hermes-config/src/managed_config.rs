@@ -18,10 +18,11 @@ pub fn managed_config_yaml(dir: &Path) -> Result<Option<serde_yaml::Value>, Stri
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("Failed to read {}: {e}", path.display())),
     };
+    let text = crate::loader::skip_byte_order_mark(&text);
     if text.trim().is_empty() {
         return Ok(None);
     }
-    let mut root = match serde_yaml::from_str::<serde_yaml::Value>(&text) {
+    let mut root = match serde_yaml::from_str::<serde_yaml::Value>(text) {
         Err(e) => return Err(format!("Invalid YAML in {}: {e}", path.display())),
         Ok(serde_yaml::Value::Null) => return Ok(None),
         Ok(root) => root,
@@ -61,6 +62,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.yaml"), text).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_managed_config_behind_a_byte_order_mark_is_read() {
+        let read = |text: &str| managed_config_yaml(managed(text).path());
+        let root = read("\u{feff}name: x\nmax_turns: 3\n").unwrap().unwrap();
+        assert_eq!(root["max_turns"], 3);
+        assert_eq!(read("\u{feff}"), Ok(None));
     }
 
     #[test]

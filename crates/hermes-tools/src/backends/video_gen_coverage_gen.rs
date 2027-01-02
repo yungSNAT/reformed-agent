@@ -169,7 +169,7 @@ fn invalid_or_unrelated_yaml_preserves_video_candidates() {
 
     std::fs::write(
         &config,
-        "video_gen:\n  fal:\n    model: veo3.1\n  model: happy-horse\n  provider: FAL-AI\n  backend: grok\n",
+        "\u{feff}name: x\nvideo_gen:\n  fal:\n    model: veo3.1\n  model: happy-horse\n  provider: FAL-AI\n  backend: grok\n",
     )
     .unwrap();
     collect_video_model_candidates(&config, &mut models);

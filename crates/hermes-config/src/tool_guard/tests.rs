@@ -557,6 +557,18 @@ async fn invalid_initial_profile_config_refuses_without_pinning() {
     );
 }
 
+#[tokio::test]
+async fn a_guard_behind_a_byte_order_mark_still_applies() {
+    let text = "\u{feff}name: x\nsecurity:\n  tool_guard: 5\n";
+    assert_eq!(raw_tool_guard(text), Ok(Some(5.into())));
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.yaml");
+    std::fs::write(&path, text).expect("write config");
+    let err = guard_in(&path).await.expect_err("invalid guard");
+    assert!(err.contains("security.tool_guard is invalid"), "{err}");
+}
+
 #[test]
 fn raw_tool_guard_handles_yaml_merge_json_nulls_and_errors() {
     for empty in [

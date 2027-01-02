@@ -8,7 +8,8 @@ use serde_json::Value;
 
 use super::config_files::CONFIG_FILES;
 use super::{
-    read_config_document, try_load_managed_config_overlay, user_config_ignored, MANAGED_SCOPE_ENV,
+    read_config_document, skip_byte_order_mark, try_load_managed_config_overlay,
+    user_config_ignored, MANAGED_SCOPE_ENV,
 };
 use crate::managed_policy::schema::NoDupJson;
 use crate::safety::section_allows_cloud;
@@ -69,7 +70,7 @@ fn read_root(path: &Path) -> Result<Value, String> {
             .map_err(|err| unreadable(&err))?
     } else {
         let mut root: serde_yaml::Value =
-            serde_yaml::from_str(&text).map_err(|err| unreadable(&err))?;
+            serde_yaml::from_str(skip_byte_order_mark(&text)).map_err(|err| unreadable(&err))?;
         if let Some(root) = root.as_mapping_mut() {
             root.retain(|key, _| matches!(key.as_str(), Some("safety" | "<<")));
         }

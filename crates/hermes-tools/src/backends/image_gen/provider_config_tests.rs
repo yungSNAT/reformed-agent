@@ -74,7 +74,8 @@ async fn image_provider_selection_preserves_scoped_settings() {
 fn assert_openai_image_config(home: &Path) {
     std::fs::write(
         home.join("config.yaml"),
-        r#"image_gen:
+        "\u{feff}name: x\n".to_string()
+            + r#"image_gen:
   backend: " OpenAI-Images "
   model: gpt-image-2-high
   openai:

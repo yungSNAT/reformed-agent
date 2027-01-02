@@ -165,7 +165,7 @@ fn load_website_blocklist_honours_the_managed_scope() {
     // The profile cannot switch it off.
     std::fs::write(
         &config,
-        "security:\n  website_blocklist:\n    enabled: false\n    domains: []\n",
+        "\u{feff}name: x\nsecurity:\n  website_blocklist:\n    enabled: false\n    domains: []\n",
     )
     .unwrap();
     let policy = load_website_blocklist(Some(&config)).unwrap();

@@ -32,6 +32,7 @@ use std::time::Duration;
 use serde_json::json;
 
 use crate::config::ToolGuardConfig;
+use crate::loader::skip_byte_order_mark;
 
 mod exec_guard;
 
@@ -164,7 +165,7 @@ async fn guard_in(path: &Path) -> Result<Option<ToolGuardConfig>, String> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(undecided(format!("{name} could not be read ({e})"))),
     };
-    let mut config: serde_yaml::Value = serde_yaml::from_str(&text)
+    let mut config: serde_yaml::Value = serde_yaml::from_str(skip_byte_order_mark(&text))
         .map_err(|e| undecided(format!("{name} could not be parsed ({e})")))?;
     apply_merges_bounded(&mut config).map_err(undecided)?;
     crate::loader::expand_env_vars_in_yaml(&mut config);
@@ -231,8 +232,8 @@ fn extract_raw_tool_guard(
 /// The raw `security.tool_guard` YAML value from `text`, without expanding
 /// `${VAR}` references, so file-write guards can detect any change to it.
 pub fn raw_tool_guard(text: &str) -> Result<Option<serde_yaml::Value>, String> {
-    let mut config: serde_yaml::Value =
-        serde_yaml::from_str(text).map_err(|e| format!("config could not be parsed ({e})"))?;
+    let mut config: serde_yaml::Value = serde_yaml::from_str(skip_byte_order_mark(text))
+        .map_err(|e| format!("config could not be parsed ({e})"))?;
     apply_merges_bounded(&mut config)?;
     Ok(extract_raw_tool_guard(&config)?.cloned())
 }

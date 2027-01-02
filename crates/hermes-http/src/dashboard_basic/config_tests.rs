@@ -102,7 +102,7 @@ fn settings_resolution_enforces_precedence_and_yaml_loading() {
     let cfg_pass = random_test_value();
     let cfg_hash = fast_hash(&cfg_pass);
     let yaml = format!(
-        "dashboard:\n  basic_auth:\n    username: cfg-admin\n    password_hash: \"{cfg_hash}\"\n    session_ttl_seconds: 900\n    secret: true\n"
+        "\u{feff}name: x\ndashboard:\n  basic_auth:\n    username: cfg-admin\n    password_hash: \"{cfg_hash}\"\n    session_ttl_seconds: 900\n    secret: true\n"
     );
     std::fs::write(dir.path().join("config.yaml"), yaml).unwrap();
     let cfg = load_config_section(dir.path());

@@ -494,12 +494,13 @@ fn config_yaml_problem(path: &Path) -> Option<String> {
         Ok(text) => text,
         Err(e) => return Some(format!("cannot be read: {}", e.kind())),
     };
-    let (kind, location) = match serde_yaml::from_str::<serde_yaml::Value>(&text) {
+    let text = hermes_config::loader::skip_byte_order_mark(&text);
+    let (kind, location) = match serde_yaml::from_str::<serde_yaml::Value>(text) {
         Err(e) => ("not valid YAML", e.location()),
         // The loader's own error has no place: take it from the same fault in the raw text.
         Ok(_) => (
             "a setting is not valid",
-            serde_yaml::from_str::<GatewayConfig>(&text)
+            serde_yaml::from_str::<GatewayConfig>(text)
                 .err()
                 .filter(|raw| {
                     // The loader's error gives the key and expected type; anchor the key prefix and

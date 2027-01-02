@@ -48,7 +48,7 @@ fn read_codex_runtime_config(path: &Path) -> Result<serde_yaml::Value, AgentErro
     }
     let raw = std::fs::read_to_string(path)
         .map_err(|e| AgentError::Io(format!("read {}: {}", path.display(), e)))?;
-    serde_yaml::from_str::<serde_yaml::Value>(&raw)
+    serde_yaml::from_str::<serde_yaml::Value>(hermes_config::loader::skip_byte_order_mark(&raw))
         .map_err(|e| AgentError::Config(format!("parse {}: {}", path.display(), e)))
 }
 

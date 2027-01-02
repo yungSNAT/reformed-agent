@@ -32,6 +32,7 @@ pub(super) fn read_user_config_yaml(
     else {
         return Ok(None);
     };
+    let raw = hermes_config::loader::skip_byte_order_mark(&raw).to_string();
     let root: serde_yaml::Value = serde_yaml::from_str(&raw)
         .map_err(|e| WebsitePolicyError::new(format!("Invalid config YAML: {e}")))?;
     if !root.is_mapping() {
