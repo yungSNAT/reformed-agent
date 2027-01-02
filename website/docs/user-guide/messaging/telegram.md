@@ -549,7 +549,7 @@ Behavior:
 - `TELEGRAM_GROUP_ALLOWED_USERS` only authorizes the listed senders in groups/forums. They still can't DM the bot unless listed in `TELEGRAM_ALLOWED_USERS`.
 - A chat in `TELEGRAM_GROUP_ALLOWED_CHATS` authorizes every member of that chat, regardless of sender.
 - With no allowed users or chats, group messages are ignored and the gateway logs a warning once. To let every group member use the agent, set `group_policy: open` in the same block and restart the gateway.
-- `allowed_chats` limits the bot to the chats you list. If you list no users or `group_allowed_chats`, every member of those chats can use the agent.
+- `allowed_chats` limits the bot to the chats you list, including every topic of a listed forum. Use `ignored_threads` to leave topics out. If you list no users or `group_allowed_chats`, every member of those chats can use the agent.
 - Anyone allowed in a group can approve their own flagged commands.
 - User IDs must be numeric. An `@username` does not match.
 - A forum's chat ID in `group_allowed_chats` covers only its General topic. For the other topics, list user IDs or set `group_policy: open`.

@@ -695,6 +695,62 @@ async fn gateway_allowed_channel_policy_blocks_mentions_but_not_dms() {
 }
 
 #[tokio::test]
+async fn gateway_allowed_telegram_chat_covers_its_topics_only() {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let adapter = Arc::new(TestAdapter {
+        messages: sent.clone(),
+    });
+    let gw = Gateway::new(
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        DmManager::with_ignore_behavior(),
+        GatewayConfig::default(),
+    );
+    gw.set_message_handler(Arc::new(|_messages| {
+        Box::pin(async { Ok("handled".to_string()) })
+    }))
+    .await;
+    let mut policies = HashMap::new();
+    for platform in ["telegram", "discord"] {
+        gw.register_adapter(platform, adapter.clone()).await;
+        let policy = PlatformAccessPolicy {
+            group_mode: GroupAccessMode::Open,
+            allowed_channels: ["-1001".to_string(), "-1003:7".to_string()].into(),
+            ..PlatformAccessPolicy::default()
+        };
+        policies.insert(platform.to_string(), policy);
+    }
+    gw.set_platform_access_policies(policies).await;
+
+    for (platform, chat_id, thread_id, answered) in [
+        ("telegram", "-1001", None, true),
+        ("telegram", "-1001:42", Some("42"), true),
+        ("telegram", "-1003:7", Some("7"), true),
+        ("telegram", "-1002:42", Some("42"), false),
+        ("telegram", "-1003:8", Some("8"), false),
+        ("telegram", "-100142", Some("42"), false),
+        ("telegram", "-1001:42", None, false),
+        ("discord", "-1001:42", Some("42"), false),
+    ] {
+        sent.lock().unwrap().clear();
+        let message = IncomingMessage {
+            platform: platform.into(),
+            chat_id: chat_id.into(),
+            user_id: "user1".into(),
+            text: "hello".into(),
+            message_id: None,
+            thread_id: thread_id.map(Into::into),
+            is_dm: false,
+        };
+        gw.route_message(&message).await.unwrap();
+        assert_eq!(
+            !sent.lock().unwrap().is_empty(),
+            answered,
+            "{platform} {chat_id} {thread_id:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn gateway_discord_slash_requires_allowlist() {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let adapter = Arc::new(TestAdapter {
