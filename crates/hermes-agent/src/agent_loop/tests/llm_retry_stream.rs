@@ -1211,7 +1211,7 @@
         TextOnlyDrop,
         MemoryContextLeak,
         BufferedContextTail { text: &'static str, finish: bool },
-        MalformedToolArgs { finish: Option<&'static str> },
+        CutToolCall { finish: Option<&'static str>, arguments: &'static str },
         TruncatedToolArguments,
         InvalidArgumentBatch,
         SlowStream,
@@ -1581,9 +1581,9 @@
                     }
                     events
                 }
-                StreamRetryScenario::MalformedToolArgs { finish } => [
+                StreamRetryScenario::CutToolCall { finish, arguments } => [
                     stream_chunk_tool_name(0, "call_repair", "terminal"),
-                    stream_chunk_tool_args(0, "{\"command\":\"ls -la\",\"timeout\":30"),
+                    stream_chunk_tool_args(0, arguments),
                 ]
                 .into_iter()
                 .chain(finish.map(stream_chunk_finish))
@@ -2394,7 +2394,7 @@
 
     #[tokio::test]
     async fn stream_tool_call_arguments_are_repaired_before_truncation_retry_gate() {
-        let resp = collect_malformed_tool_args(Some("tool_calls")).await;
+        let resp = collect_tool_call(Some("tool_calls"), CUT_ARGUMENTS, &[]).await;
         assert_eq!(resp.finish_reason.as_deref(), Some("tool_calls"));
         let tc = resp
             .message
@@ -2409,19 +2409,32 @@
 
     #[tokio::test]
     async fn a_stream_that_ends_inside_a_tool_call_is_marked_truncated() {
-        let resp = collect_malformed_tool_args(None).await;
+        let resp = collect_tool_call(None, CUT_ARGUMENTS, &[]).await;
         assert_eq!(resp.finish_reason.as_deref(), Some("length"));
+    }
+
+    #[tokio::test]
+    async fn a_blank_call_with_no_reason_given_is_cut_if_its_tool_takes_arguments() {
+        let command = [("command".to_string(), serde_json::json!({}))];
+        for (properties, reason) in [(vec![], None), (command.to_vec(), Some("length"))] {
+            let taken = hermes_core::JsonSchema::object(properties.into_iter().collect(), vec![]);
+            let tools = [ToolSchema::new("terminal", "fixture", taken)];
+            let resp = collect_tool_call(None, "", &tools).await;
+            assert_eq!(resp.finish_reason.as_deref(), reason);
+        }
     }
 
     #[tokio::test]
     async fn a_cut_off_tool_call_never_runs() {
         use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
 
-        let cut = "{\"command\":\"ls -la\",\"timeout\":30";
+        let cut = CUT_ARGUMENTS;
         for (streaming, finish, tool, arguments) in [
             (true, None, "terminal", cut),
             (true, Some("length"), "terminal", cut),
             (true, Some("content_filter"), "terminal", cut),
+            (true, None, "terminal", ""),
+            (true, Some("length"), "terminal", ""),
             (false, Some("length"), "terminal", cut),
             (false, Some("content_filter"), "terminal", cut),
             (false, Some("length"), "terminal", ""),
@@ -2434,9 +2447,11 @@
             let mut registry = ToolRegistry::new();
             for name in ["terminal", "session_search"] {
                 let counted = Arc::clone(&counted);
+                let query = [("query".to_string(), serde_json::json!({}))];
+                let taken = hermes_core::JsonSchema::object(query.into_iter().collect(), vec![]);
                 registry.register(
                     name,
-                    ToolSchema::new(name, "fixture", hermes_core::JsonSchema::new("object")),
+                    ToolSchema::new(name, "fixture", taken),
                     Arc::new(move |_| {
                         counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         Ok("ran".into())
@@ -2468,7 +2483,7 @@
                 .await;
             let provider: Arc<dyn LlmProvider> = if streaming {
                 Arc::new(StreamRetryProvider::new(
-                    StreamRetryScenario::MalformedToolArgs { finish },
+                    StreamRetryScenario::CutToolCall { finish, arguments },
                 ))
             } else {
                 Arc::new(GenericProvider::new(server.uri(), "fixture-key", "fixture-model"))
@@ -2504,9 +2519,73 @@
         }
     }
 
-    async fn collect_malformed_tool_args(finish: Option<&'static str>) -> LlmResponse {
+    #[tokio::test]
+    async fn a_cut_chatgpt_reply_runs_none_of_its_calls() {
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        let item = |event: &str, n: u32, arguments: &str| {
+            let data = serde_json::json!({"output_index": n, "item": {"type": "function_call",
+                "call_id": format!("call_{n}"), "name": "terminal", "arguments": arguments}});
+            format!("event: response.output_item.{event}\ndata: {data}\n\n")
+        };
+        let (one, two) = (item("added", 1, ""), item("added", 2, ""));
+        let piece = "event: response.function_call_arguments.delta\n\
+            data: {\"output_index\":1,\"delta\":\"{\\\"query\"}\n\n";
+        let end = "event: response.incomplete\ndata: {\"response\":{}}\n\n";
+        for (case, body) in [
+            ("dropped", format!("{one}{}{two}", item("done", 1, "{}"))),
+            ("dropped inside the arguments", format!("{one}{piece}")),
+            ("the first of 2 is unfinished", format!("{one}{two}{}{end}", item("done", 2, "{}"))),
+            ("no reason is given", format!("{one}{end}")),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+                .mount(&server)
+                .await;
+            let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = Arc::clone(&runs);
+            let mut registry = ToolRegistry::new();
+            registry.register(
+                "terminal",
+                ToolSchema::new("terminal", "fixture", hermes_core::JsonSchema::new("object")),
+                Arc::new(move |_| {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok("ran".into())
+                }),
+            );
+            let mut config = AgentConfig {
+                model: "openai:fixture-model".into(),
+                session_id: Some("fixture-session".into()),
+                max_turns: 2,
+                truncated_tool_call_max_retries: 0,
+                skip_memory: true,
+                skip_context_files: true,
+                ..AgentConfig::default()
+            };
+            let _home = isolate_route_learning_home(&mut config);
+            let provider = crate::api_bridge::CodexProvider::new("k").with_base_url(server.uri());
+            let result = AgentLoop::new(config, Arc::new(registry), Arc::new(provider))
+                .run_stream(vec![Message::user("run")], None, Some(Box::new(|_| {})))
+                .await
+                .unwrap();
+            assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0, "{case}");
+            let told = result.messages.iter().any(|message| {
+                (message.content.as_deref()).is_some_and(|text| text.contains("was cut off"))
+            });
+            assert!(told, "{case}: {:?}", result.messages);
+        }
+    }
+
+    const CUT_ARGUMENTS: &str = "{\"command\":\"ls -la\",\"timeout\":30";
+
+    async fn collect_tool_call(
+        finish: Option<&'static str>,
+        arguments: &'static str,
+        tools: &[ToolSchema],
+    ) -> LlmResponse {
         let provider = Arc::new(StreamRetryProvider::new(
-            StreamRetryScenario::MalformedToolArgs { finish },
+            StreamRetryScenario::CutToolCall { finish, arguments },
         ));
         let cfg = AgentConfig {
             stream_read_max_retries: 0,
@@ -2518,7 +2597,7 @@
         ctx.add_message(Message::user("run"));
 
         let out = agent
-            .collect_stream_llm_response(&ctx, &[], None, "dummy-model", None, &|_| {})
+            .collect_stream_llm_response(&ctx, tools, None, "dummy-model", None, &|_| {})
             .await
             .expect("stream should collect");
 

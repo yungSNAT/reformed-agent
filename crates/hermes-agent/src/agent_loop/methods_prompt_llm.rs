@@ -1489,9 +1489,16 @@ impl AgentLoop {
             let count = tool_calls.len();
             for (n, tc) in tool_calls.iter_mut().enumerate() {
                 let raw = &tc.function.arguments;
-                // An earlier blank one is a call that takes none.
-                let blank = stopped && n + 1 == count && raw.trim().is_empty();
-                if blank || (cut && arguments_end_early(raw)) {
+                // An earlier blank one is a call that takes none. So is the last when no reason was
+                // given and its tool takes none, as some servers never give one.
+                let blank = cut && n + 1 == count && raw.trim().is_empty();
+                let takes_none = |tool: &ToolSchema| {
+                    tool.name == tc.function.name
+                        && (tool.parameters.properties.as_ref()).is_none_or(|all| all.is_empty())
+                };
+                if (blank && (stopped || !tool_schemas.iter().any(takes_none)))
+                    || (cut && arguments_end_early(raw))
+                {
                     continue;
                 }
                 let (normalized, _) = repair_tool_call_arguments(&tc.function.arguments);
@@ -1499,10 +1506,8 @@ impl AgentLoop {
             }
             crate::provider::settle_tool_call_ids(&mut tool_calls);
 
-            let has_truncated_tool_args = tool_calls.iter().any(|tc| {
-                let trimmed = tc.function.arguments.trim();
-                !trimmed.is_empty() && serde_json::from_str::<Value>(trimmed).is_err()
-            });
+            let has_truncated_tool_args = (tool_calls.iter())
+                .any(|tc| serde_json::from_str::<Value>(&tc.function.arguments).is_err());
             if has_truncated_tool_args {
                 finish_reason = Some("length".to_string());
             }
