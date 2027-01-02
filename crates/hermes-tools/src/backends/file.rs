@@ -1443,7 +1443,9 @@ mod tests {
     #[tokio::test]
     async fn common_globs_find_their_files() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp.path().join("src/deep")).unwrap();
+        tokio::fs::create_dir_all(tmp.path().join("src/deep"))
+            .await
+            .unwrap();
         for file in [
             "a.ts",
             "b.tsx",
@@ -1454,7 +1456,9 @@ mod tests {
             "src/c.rs",
             "src/deep/m.rs",
         ] {
-            std::fs::write(tmp.path().join(file), "needle").unwrap();
+            tokio::fs::write(tmp.path().join(file), "needle")
+                .await
+                .unwrap();
         }
         for (glob, expected) in [
             ("*.{ts,tsx}", vec!["[id].tsx", "a.ts", "b.tsx"]),
