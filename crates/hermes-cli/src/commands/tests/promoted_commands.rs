@@ -1044,84 +1044,15 @@
     }
 
     #[test]
-    fn test_acp_events_from_agent_messages_pairs_tool_results_by_call_id() {
-        let messages = vec![
-            hermes_core::Message::assistant_with_tool_calls(
-                Some("checking files".to_string()),
-                vec![
-                    hermes_core::ToolCall {
-                        id: "tc-read".to_string(),
-                        function: hermes_core::FunctionCall {
-                            name: "read_file".to_string(),
-                            arguments: r#"{"path":"/etc/hosts"}"#.to_string(),
-                        },
-                        extra_content: None,
-                    },
-                    hermes_core::ToolCall {
-                        id: "tc-web".to_string(),
-                        function: hermes_core::FunctionCall {
-                            name: "web_search".to_string(),
-                            arguments: r#"{"query":"rust acp"}"#.to_string(),
-                        },
-                        extra_content: None,
-                    },
-                ],
-            ),
-            hermes_core::Message::tool_result("tc-read", "127.0.0.1 localhost"),
-            hermes_core::Message::tool_result("tc-web", r#"{"data":{"web":[]}}"#),
-        ];
-
-        let events = acp_events_from_agent_messages("session-1", &messages);
-
-        assert_eq!(events.len(), 4);
-        assert_eq!(events[0].tool_call_id.as_deref(), Some("tc-read"));
-        assert_eq!(events[0].tool_name.as_deref(), Some("read_file"));
-        assert_eq!(events[0].arguments.as_ref().unwrap()["path"], "/etc/hosts");
-        assert_eq!(events[1].tool_call_id.as_deref(), Some("tc-web"));
-        assert_eq!(events[2].tool_call_id.as_deref(), Some("tc-read"));
-        assert_eq!(events[2].tool_name.as_deref(), Some("read_file"));
-        assert_eq!(events[2].result.as_deref(), Some("127.0.0.1 localhost"));
-        assert_eq!(events[3].tool_call_id.as_deref(), Some("tc-web"));
-        assert_eq!(events[3].tool_name.as_deref(), Some("web_search"));
-    }
-
-    #[test]
-    fn test_acp_events_from_agent_messages_emits_native_todo_plan() {
-        let todo_result = r#"{"todos":[{"id":"inspect","content":"Inspect ACP","status":"completed"},{"id":"patch","content":"Patch renderer","status":"in_progress"}]}"#;
-        let messages = vec![
-            hermes_core::Message::assistant_with_tool_calls(
-                None,
-                vec![hermes_core::ToolCall {
-                    id: "tc-todo".to_string(),
-                    function: hermes_core::FunctionCall {
-                        name: "todo".to_string(),
-                        arguments: r#"{"todos":[]}"#.to_string(),
-                    },
-                    extra_content: None,
-                }],
-            ),
-            hermes_core::Message::tool_result("tc-todo", todo_result),
-        ];
-
-        let events = acp_events_from_agent_messages("session-1", &messages);
-
-        assert_eq!(events.len(), 3);
-        assert_eq!(events[0].kind, hermes_acp::AcpEventKind::ToolCallStart);
-        assert_eq!(events[1].kind, hermes_acp::AcpEventKind::ToolCallComplete);
-        assert_eq!(events[2].kind, hermes_acp::AcpEventKind::PlanUpdate);
-        assert_eq!(events[2].session_update.as_deref(), Some("plan"));
-        let entries = events[2].entries.as_ref().expect("plan entries");
-        assert_eq!(entries[0].content, "Inspect ACP");
-        assert_eq!(entries[0].status, "completed");
-        assert_eq!(entries[1].content, "Patch renderer");
-        assert_eq!(entries[1].status, "in_progress");
-    }
-
-    #[test]
     fn test_acp_stream_callbacks_route_reasoning_and_message_deltas() {
         let sink = Arc::new(hermes_acp::EventSink::default());
         let streamed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let callbacks = acp_stream_callbacks("session-1", sink.clone(), streamed.clone());
+        let callbacks = acp_stream_callbacks(
+            "session-1",
+            sink.clone(),
+            streamed.clone(),
+            AcpRunningCalls::default(),
+        );
 
         callbacks.on_thinking.as_ref().unwrap()("actual reasoning");
         callbacks.on_stream_delta.as_ref().unwrap()("streamed answer");
@@ -1141,17 +1072,192 @@
         assert_eq!(events[1].text.as_deref(), Some("streamed answer"));
     }
 
+    /// Each pushed tool event as its kind, call ID, name and status.
+    fn acp_tool_events(
+        sink: &hermes_acp::EventSink,
+    ) -> Vec<(hermes_acp::AcpEventKind, String, String, String)> {
+        let text = |value: Option<String>| value.unwrap_or_default();
+        sink.drain_all()
+            .into_iter()
+            .map(|e| {
+                (
+                    e.kind,
+                    text(e.tool_call_id),
+                    text(e.tool_name),
+                    text(e.status),
+                )
+            })
+            .collect()
+    }
+
     #[test]
-    fn test_acp_events_from_agent_messages_uses_fallback_for_untracked_tool_result() {
-        let mut result = hermes_core::Message::tool_result("tc-untracked", "ok");
-        result.name = Some("terminal".to_string());
+    fn acp_tool_events_go_out_as_each_call_starts_and_ends() {
+        use hermes_acp::AcpEventKind::{PlanUpdate, ToolCallComplete, ToolCallStart};
+        let sink = Arc::new(hermes_acp::EventSink::default());
+        let running = AcpRunningCalls::default();
+        let callbacks =
+            acp_stream_callbacks("session-1", sink.clone(), Arc::default(), running.clone());
+        let start = callbacks.on_tool_call_start.as_ref().unwrap();
+        let end = callbacks.on_tool_call_outcome.as_ref().unwrap();
 
-        let events = acp_events_from_agent_messages("session-1", &[result]);
+        start(
+            "tc-read",
+            "read_file",
+            &serde_json::json!({"path": "/etc/hosts"}),
+        );
+        start("tc-todo", "todo", &serde_json::Value::Null);
+        let started = sink.drain_all();
+        assert_eq!(started.len(), 2);
+        assert_eq!(started[0].kind, ToolCallStart);
+        assert_eq!(started[0].session_id, "session-1");
+        assert_eq!(started[0].tool_call_id.as_deref(), Some("tc-read"));
+        assert_eq!(started[0].tool_name.as_deref(), Some("read_file"));
+        assert_eq!(started[0].arguments.as_ref().unwrap()["path"], "/etc/hosts");
 
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].tool_call_id.as_deref(), Some("tc-untracked"));
-        assert_eq!(events[0].tool_name.as_deref(), Some("terminal"));
-        assert_eq!(events[0].result.as_deref(), Some("ok"));
+        // The results come back in any order.
+        let todos = r#"{"todos":[{"id":"patch","content":"Patch renderer","status":"in_progress"}]}"#;
+        end("tc-todo", "todo", todos, false);
+        end("tc-read", "read_file", "127.0.0.1 localhost", false);
+        let ended = sink.drain_all();
+        let kinds: Vec<_> = ended.iter().map(|event| event.kind.clone()).collect();
+        assert_eq!(kinds, [ToolCallComplete, PlanUpdate, ToolCallComplete]);
+        assert_eq!(ended[0].tool_call_id.as_deref(), Some("tc-todo"));
+        let entries = ended[1].entries.as_ref().unwrap();
+        assert_eq!(entries[0].content, "Patch renderer");
+        assert_eq!(ended[2].tool_call_id.as_deref(), Some("tc-read"));
+        assert_eq!(ended[2].result.as_deref(), Some("127.0.0.1 localhost"));
+
+        running.end_all("session-1", &sink);
+        assert!(sink.is_empty(), "a finished call was ended twice");
+    }
+
+    #[test]
+    fn acp_calls_without_an_id_pair_up_and_a_stopped_call_ends_as_failed() {
+        use hermes_acp::AcpEventKind::{ToolCallComplete, ToolCallStart};
+        let sink = Arc::new(hermes_acp::EventSink::default());
+        let running = AcpRunningCalls::default();
+        let callbacks =
+            acp_stream_callbacks("session-1", sink.clone(), Arc::default(), running.clone());
+        let start = callbacks.on_tool_call_start.as_ref().unwrap();
+        let end = callbacks.on_tool_call_outcome.as_ref().unwrap();
+
+        start(" ", "terminal", &serde_json::Value::Null);
+        end(" ", "terminal", "ok", false);
+        start("tc-2", "terminal", &serde_json::Value::Null);
+        running.end_all("session-1", &sink);
+
+        let events = acp_tool_events(&sink);
+        let id = events[0].1.clone();
+        assert!(id.starts_with("tc-") && id.len() > 3, "{id}");
+        let event = |kind, id: &str, status: &str| {
+            (kind, id.to_string(), "terminal".to_string(), status.to_string())
+        };
+        assert_eq!(
+            events,
+            [
+                event(ToolCallStart, &id, ""),
+                event(ToolCallComplete, &id, "completed"),
+                event(ToolCallStart, "tc-2", ""),
+                event(ToolCallComplete, "tc-2", "failed"),
+            ]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn acp_turn_shows_a_tool_call_before_the_answer_that_follows_it() {
+        use hermes_acp::AcpEventKind::{MessageDelta, ToolCallComplete, ToolCallStart};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _guard = test_env_lock::lock_async().await;
+        let home = tempdir().expect("tempdir");
+        let _home_guard = TempHomeGuard::new(home.path());
+        let server = MockServer::start().await;
+        let reply = |delta: serde_json::Value, finish: &str| {
+            let chunk = serde_json::json!({
+                "id": "1",
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+            });
+            ResponseTemplate::new(200).set_body_raw(
+                format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+                "text/event-stream",
+            )
+        };
+        let call = serde_json::json!({"role": "assistant", "tool_calls": [{
+            "index": 0,
+            "id": "call-1",
+            "type": "function",
+            "function": {"name": "read_file", "arguments": "{\"path\":\"a.txt\"}"},
+        }]});
+        let answer = serde_json::json!({"role": "assistant", "content": "final answer"});
+        for (body, calls) in [(reply(call, "tool_calls"), 1), (reply(answer, "stop"), 9)] {
+            Mock::given(method("POST"))
+                .and(path("/v1/chat/completions"))
+                .respond_with(body)
+                .up_to_n_times(calls)
+                .mount(&server)
+                .await;
+        }
+
+        let mut config = GatewayConfig {
+            model: Some("openai:gpt-4o-mini".into()),
+            ..Default::default()
+        };
+        config
+            .platform_toolsets
+            .insert("cli".into(), vec!["file".into()]);
+        config.llm_providers.insert(
+            "openai".into(),
+            hermes_config::LlmProviderConfig {
+                api_key: Some("test-key".into()),
+                base_url: Some(format!("{}/v1", server.uri())),
+                ..Default::default()
+            },
+        );
+        let tool_registry = Arc::new(hermes_tools::ToolRegistry::new());
+        let schema = hermes_core::tool_schema(
+            "read_file",
+            "Read file",
+            hermes_core::JsonSchema::new("object"),
+        );
+        tool_registry.register(
+            "read_file",
+            "file",
+            schema.clone(),
+            Arc::new(CliNoopTool { schema }),
+            Arc::new(|| true),
+            Vec::new(),
+            true,
+            "Read file",
+            "file",
+            None,
+        );
+        let sink = Arc::new(hermes_acp::EventSink::default());
+        let executor = CliAcpPromptExecutor {
+            terminal_backend: crate::terminal_backend::build_terminal_backend(&config),
+            config: Arc::new(config),
+            tool_registry,
+            interrupts: Arc::new(Mutex::new(HashMap::new())),
+            event_sink: sink.clone(),
+            session_manager: Arc::new(hermes_acp::SessionManager::new()),
+        };
+        let session = hermes_acp::SessionState::new("session-1".into(), ".".into());
+        let output =
+            hermes_acp::AcpPromptExecutor::execute_prompt(&executor, &session, "read a.txt", &[])
+                .await
+                .expect("turn");
+
+        assert_eq!(output.response_text, "final answer");
+        assert!(output.events.is_empty(), "an event is sent twice");
+        let kinds: Vec<_> = acp_tool_events(&sink)
+            .into_iter()
+            .map(|(kind, ..)| kind)
+            .collect();
+        let at = |kind| kinds.iter().position(|k| *k == kind);
+        assert_eq!(at(ToolCallStart), Some(0), "{kinds:?}");
+        assert_eq!(at(ToolCallComplete), Some(1), "{kinds:?}");
+        assert_eq!(at(MessageDelta), Some(2), "{kinds:?}");
     }
 
     #[test]

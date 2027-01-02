@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use hermes_core::sync::MutexExt;
+
 const ACP_MULTIMODAL_PREFIX: &str = "__hermes_acp_parts_json__:";
 
 fn looks_like_openai_parts(parts: &[serde_json::Value]) -> bool {
@@ -135,74 +137,6 @@ fn acp_history_to_messages(
     messages
 }
 
-fn acp_tool_arguments(arguments: &str) -> Option<serde_json::Value> {
-    let trimmed = arguments.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    Some(
-        serde_json::from_str(trimmed)
-            .unwrap_or_else(|_| serde_json::Value::String(arguments.to_string())),
-    )
-}
-
-fn acp_events_from_agent_messages(
-    session_id: &str,
-    messages: &[hermes_core::Message],
-) -> Vec<hermes_acp::AcpEvent> {
-    let mut events = Vec::new();
-    let mut tool_names_by_id: HashMap<String, String> = HashMap::new();
-    let mut generated_ids = 0u64;
-
-    for message in messages {
-        match message.role {
-            hermes_core::MessageRole::Assistant => {
-                for tool_call in message.tool_calls.as_deref().unwrap_or(&[]) {
-                    let tool_call_id = if tool_call.id.trim().is_empty() {
-                        generated_ids = generated_ids.saturating_add(1);
-                        format!("tc-{:08x}", generated_ids)
-                    } else {
-                        tool_call.id.clone()
-                    };
-                    tool_names_by_id.insert(tool_call_id.clone(), tool_call.function.name.clone());
-                    events.push(hermes_acp::AcpEvent::tool_call_start(
-                        session_id,
-                        &tool_call_id,
-                        &tool_call.function.name,
-                        acp_tool_arguments(&tool_call.function.arguments),
-                    ));
-                }
-            }
-            hermes_core::MessageRole::Tool => {
-                let Some(tool_call_id) = message.tool_call_id.as_deref() else {
-                    continue;
-                };
-                let tool_name = tool_names_by_id
-                    .get(tool_call_id)
-                    .cloned()
-                    .or_else(|| message.name.clone())
-                    .unwrap_or_else(|| "tool".to_string());
-                events.push(hermes_acp::AcpEvent::tool_call_complete(
-                    session_id,
-                    tool_call_id,
-                    &tool_name,
-                    message.content.clone(),
-                ));
-                if tool_name == "todo" {
-                    if let Some(entries) =
-                        hermes_acp::plan_entries_from_todo_result(message.content.as_deref())
-                    {
-                        events.push(hermes_acp::AcpEvent::plan_update(session_id, entries));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    events
-}
-
 fn acp_usage_from_agent_usage(usage: &hermes_core::UsageStats) -> hermes_acp::Usage {
     hermes_acp::Usage {
         input_tokens: usage.prompt_tokens,
@@ -294,13 +228,86 @@ impl CliAcpPromptExecutor {
     }
 }
 
-/// Push reasoning and reply text to the server's sink as they stream, and
-/// set `streamed` once any reply text has gone out.
+/// A tool call the editor shows as running.
+struct AcpRunningCall {
+    call_id: String,
+    /// The ID the editor knows it by.
+    shown_id: String,
+    name: String,
+}
+
+/// The tool calls of a turn that have started and not ended.
+#[derive(Clone, Default)]
+struct AcpRunningCalls(Arc<Mutex<Vec<AcpRunningCall>>>);
+
+impl AcpRunningCalls {
+    /// Records a call and returns the ID to show. A model may send no ID.
+    fn start(&self, call_id: &str, name: &str) -> String {
+        let shown_id = if call_id.trim().is_empty() {
+            format!("tc-{}", uuid::Uuid::new_v4().simple())
+        } else {
+            call_id.to_string()
+        };
+        self.0.lock_or_recover().push(AcpRunningCall {
+            call_id: call_id.to_string(),
+            shown_id: shown_id.clone(),
+            name: name.to_string(),
+        });
+        shown_id
+    }
+
+    fn end(&self, call_id: &str) -> Option<String> {
+        let mut running = self.0.lock_or_recover();
+        let at = running.iter().position(|call| call.call_id == call_id)?;
+        Some(running.remove(at).shown_id)
+    }
+
+    /// Ends, as failed, the calls a stop or a rollback left without a result,
+    /// so the editor does not show them running after the turn.
+    fn end_all(&self, session_id: &str, event_sink: &hermes_acp::EventSink) {
+        for call in self.0.lock_or_recover().drain(..) {
+            event_sink.push(hermes_acp::AcpEvent::tool_call_complete(
+                session_id,
+                &call.shown_id,
+                &call.name,
+                Some(r#"{"error":"The call ended without a result."}"#.to_string()),
+            ));
+        }
+    }
+}
+
+/// Push a finished call, and the plan a `todo` call leaves, to the sink.
+fn push_acp_tool_result(
+    event_sink: &hermes_acp::EventSink,
+    session_id: &str,
+    shown_id: &str,
+    name: &str,
+    result: &str,
+) {
+    event_sink.push(hermes_acp::AcpEvent::tool_call_complete(
+        session_id,
+        shown_id,
+        name,
+        Some(result.to_string()),
+    ));
+    if name == "todo" {
+        if let Some(entries) = hermes_acp::plan_entries_from_todo_result(Some(result)) {
+            event_sink.push(hermes_acp::AcpEvent::plan_update(session_id, entries));
+        }
+    }
+}
+
+/// Push reasoning, reply text and tool calls to the server's sink as they
+/// happen, and set `streamed` once any reply text has gone out.
 fn acp_stream_callbacks(
     session_id: &str,
     event_sink: Arc<hermes_acp::EventSink>,
     streamed: Arc<std::sync::atomic::AtomicBool>,
+    running: AcpRunningCalls,
 ) -> hermes_agent::AgentCallbacks {
+    let (start_sink, start_session_id) = (event_sink.clone(), session_id.to_string());
+    let (end_sink, end_session_id) = (event_sink.clone(), session_id.to_string());
+    let started = running.clone();
     let thought_sink = event_sink.clone();
     let thought_session_id = session_id.to_string();
     let stream_session_id = session_id.to_string();
@@ -323,6 +330,18 @@ fn acp_stream_callbacks(
                 delta,
             ));
             streamed.store(true, std::sync::atomic::Ordering::Release);
+        })),
+        on_tool_call_start: Some(Box::new(move |call_id, name, arguments| {
+            start_sink.push(hermes_acp::AcpEvent::tool_call_start(
+                &start_session_id,
+                &started.start(call_id, name),
+                name,
+                Some(arguments.clone()),
+            ));
+        })),
+        on_tool_call_outcome: Some(Box::new(move |call_id, name, result, _failed| {
+            let shown_id = running.end(call_id).unwrap_or_else(|| call_id.to_string());
+            push_acp_tool_result(&end_sink, &end_session_id, &shown_id, name, result);
         })),
         ..hermes_agent::AgentCallbacks::default()
     }
@@ -355,10 +374,12 @@ impl hermes_acp::AcpPromptExecutor for CliAcpPromptExecutor {
         let interrupt =
             register_interrupt(&self.interrupts, &self.session_manager, &session.session_id);
         let streamed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let running = AcpRunningCalls::default();
         let callbacks = acp_stream_callbacks(
             &session.session_id,
             self.event_sink.clone(),
             streamed.clone(),
+            running.clone(),
         );
         let agent = hermes_agent::attach_discovered_memory(
             hermes_agent::AgentLoop::with_interrupt(
@@ -377,6 +398,7 @@ impl hermes_acp::AcpPromptExecutor for CliAcpPromptExecutor {
         let result = agent
             .run_stream(messages, Some(tool_schemas), Some(Box::new(|_| {})))
             .await;
+        running.end_all(&session.session_id, &self.event_sink);
         if let Ok(mut active) = self.interrupts.lock() {
             active.remove(&session.session_id);
         }
@@ -391,13 +413,13 @@ impl hermes_acp::AcpPromptExecutor for CliAcpPromptExecutor {
             .unwrap_or_default();
 
         let usage = result.usage.as_ref().map(acp_usage_from_agent_usage);
-        let events = acp_events_from_agent_messages(&session.session_id, &result.messages);
 
         Ok(hermes_acp::PromptExecutionOutput {
             response_text,
             usage,
             total_turns: Some(result.total_turns),
-            events,
+            // Every event went to the sink as it happened.
+            events: Vec::new(),
             streamed_text: streamed.load(std::sync::atomic::Ordering::Acquire),
         })
     }
