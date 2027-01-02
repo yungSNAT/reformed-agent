@@ -205,6 +205,75 @@ async fn handle_run_approval(
     Ok(())
 }
 
+const SSE_CONTENT_CHUNK_BYTES: usize = 1024;
+const SSE_FLUSH_THRESHOLD_BYTES: usize = 128 * 1024;
+
+fn push_sse_data<T: Serialize>(out: &mut Vec<u8>, value: &T) -> serde_json::Result<()> {
+    out.extend_from_slice(b"data: ");
+    serde_json::to_writer(&mut *out, value)?;
+    out.extend_from_slice(b"\n\n");
+    Ok(())
+}
+
+fn build_sse_content_prefix(
+    request_id: &str,
+    model: &str,
+    created: i64,
+) -> serde_json::Result<Vec<u8>> {
+    use std::io::Write as _;
+
+    let mut prefix = Vec::with_capacity(128 + request_id.len() + model.len());
+    prefix.extend_from_slice(br#"data: {"id":"#);
+    serde_json::to_writer(&mut prefix, request_id)?;
+    prefix.extend_from_slice(br#","object":"chat.completion.chunk","created":"#);
+    let _ = write!(prefix, "{created}");
+    prefix.extend_from_slice(br#","model":"#);
+    serde_json::to_writer(&mut prefix, model)?;
+    prefix.extend_from_slice(br#","choices":[{"index":0,"delta":{"content":"#);
+    Ok(prefix)
+}
+
+async fn write_chat_completion_sse(
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    request_id: &str,
+    model: &str,
+    reply: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use tokio::io::AsyncWriteExt;
+
+    let header = sse_http_header();
+    let chunk_count = reply.len().div_ceil(SSE_CONTENT_CHUNK_BYTES);
+    let cap = (header.len() + reply.len() + chunk_count * 220 + 512)
+        .min(SSE_FLUSH_THRESHOLD_BYTES + 4096);
+    let mut out = Vec::with_capacity(cap);
+    out.extend_from_slice(header.as_bytes());
+
+    let role_chunk = ApiServerAdapter::make_stream_chunk(request_id, model, None, false);
+    push_sse_data(&mut out, &role_chunk)?;
+
+    if !reply.is_empty() {
+        let prefix = build_sse_content_prefix(request_id, model, role_chunk.created)?;
+        let mut rest = reply;
+        while !rest.is_empty() {
+            let (text, tail) = rest.split_at(rest.floor_char_boundary(SSE_CONTENT_CHUNK_BYTES));
+            rest = tail;
+            out.extend_from_slice(&prefix);
+            serde_json::to_writer(&mut out, text)?;
+            out.extend_from_slice(b"},\"finish_reason\":null}]}\n\n");
+            if out.len() >= SSE_FLUSH_THRESHOLD_BYTES {
+                writer.write_all(&out).await?;
+                out.clear();
+            }
+        }
+    }
+
+    let done_chunk = ApiServerAdapter::make_stream_chunk(request_id, model, None, true);
+    push_sse_data(&mut out, &done_chunk)?;
+    out.extend_from_slice(b"data: [DONE]\n\n");
+    writer.write_all(&out).await?;
+    Ok(())
+}
+
 async fn handle_post_chat_completions(
     writer: &mut tokio::net::tcp::OwnedWriteHalf,
     runtime: &ApiServerRuntime,
@@ -276,34 +345,7 @@ async fn handle_post_chat_completions(
             };
 
             if req.stream {
-                let header = sse_http_header();
-                writer.write_all(header.as_bytes()).await?;
-
-                // Role chunk
-                let role_chunk =
-                    ApiServerAdapter::make_stream_chunk(&request_id, &model, None, false);
-                let data = format!("data: {}\n\n", serde_json::to_string(&role_chunk)?);
-                writer.write_all(data.as_bytes()).await?;
-
-                // Content chunks of at most 20 bytes, split on character boundaries
-                let mut rest = reply.as_str();
-                while !rest.is_empty() {
-                    let (text, tail) = rest.split_at(rest.floor_char_boundary(20));
-                    rest = tail;
-                    let sc =
-                        ApiServerAdapter::make_stream_chunk(&request_id, &model, Some(text), false);
-                    let data = format!("data: {}\n\n", serde_json::to_string(&sc)?);
-                    writer.write_all(data.as_bytes()).await?;
-                }
-
-                // Finish chunk
-                let done_chunk =
-                    ApiServerAdapter::make_stream_chunk(&request_id, &model, None, true);
-                let data = format!(
-                    "data: {}\n\ndata: [DONE]\n\n",
-                    serde_json::to_string(&done_chunk)?
-                );
-                writer.write_all(data.as_bytes()).await?;
+                write_chat_completion_sse(writer, &request_id, &model, &reply).await?;
             } else {
                 let response =
                     ApiServerAdapter::make_non_streaming_response(&request_id, &model, &reply);
@@ -467,10 +509,11 @@ async fn handle_post_responses(
             }
 
             if req.stream {
-                let header = sse_http_header();
-                writer.write_all(header.as_bytes()).await?;
-                let data = format!("data: {}\n\ndata: [DONE]\n\n", response);
-                writer.write_all(data.as_bytes()).await?;
+                use std::fmt::Write as _;
+
+                let mut out = sse_http_header();
+                let _ = write!(out, "data: {response}\n\ndata: [DONE]\n\n");
+                writer.write_all(out.as_bytes()).await?;
             } else {
                 let resp = json_http_response(HTTP_OK, &response)?;
                 writer.write_all(resp.as_bytes()).await?;

@@ -194,16 +194,94 @@ struct SkillListEntry {
     category: String,
 }
 
-fn discover_skill_entries() -> Vec<SkillListEntry> {
-    let mut roots = Vec::new();
+const SKILLS_CATALOG_TTL: Duration = Duration::from_secs(2);
+const MAX_WATCHED_SKILL_DIRS: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PathStamp {
+    path: std::path::PathBuf,
+    exists: bool,
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+}
+
+struct SkillsCatalogSnapshot {
+    #[cfg(test)]
+    body: Arc<serde_json::Value>,
+    http_response: Arc<String>,
+}
+
+struct CachedSkillsCatalog {
+    roots: Vec<std::path::PathBuf>,
+    watched_stamps: Vec<PathStamp>,
+    descriptions: HashMap<std::path::PathBuf, (FileStamp, String)>,
+    validated_at: std::time::Instant,
+    snapshot: SkillsCatalogSnapshot,
+}
+
+#[derive(Default)]
+struct SkillsCatalogCache {
+    entry: Option<CachedSkillsCatalog>,
+    #[cfg(test)]
+    scans: usize,
+}
+
+static SKILLS_CATALOG_CACHE: std::sync::LazyLock<std::sync::Mutex<SkillsCatalogCache>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(SkillsCatalogCache::default()));
+
+fn read_path_stamp(path: &Path) -> PathStamp {
+    match std::fs::metadata(path) {
+        Ok(meta) => PathStamp {
+            path: path.to_path_buf(),
+            exists: true,
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        },
+        Err(_) => PathStamp {
+            path: path.to_path_buf(),
+            exists: false,
+            modified: None,
+            len: 0,
+        },
+    }
+}
+
+fn path_stamp_matches(expected: &PathStamp) -> bool {
+    match std::fs::metadata(&expected.path) {
+        Ok(meta) => {
+            expected.exists
+                && meta.modified().ok() == expected.modified
+                && meta.len() == expected.len
+        }
+        Err(_) => !expected.exists,
+    }
+}
+
+fn read_file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileStamp {
+        modified: meta.modified().ok(),
+        len: meta.len(),
+    })
+}
+
+fn default_skill_roots() -> Vec<std::path::PathBuf> {
+    let mut roots = Vec::with_capacity(3);
     if let Ok(cwd) = std::env::current_dir() {
         roots.push(cwd.join("skills"));
         roots.push(cwd.join("optional-skills"));
     }
     roots.push(hermes_config::paths::skills_dir());
-    discover_skill_entries_in(&roots)
+    roots
 }
 
+#[cfg(test)]
 fn discover_skill_entries_in(roots: &[std::path::PathBuf]) -> Vec<SkillListEntry> {
     let root_refs: Vec<&Path> = roots.iter().map(std::path::PathBuf::as_path).collect();
     let revoked = RevokedInstalls::read(&root_refs);
@@ -216,25 +294,69 @@ fn discover_skill_entries_in(roots: &[std::path::PathBuf]) -> Vec<SkillListEntry
     out
 }
 
-fn collect_skill_entries(
-    root: &Path,
-    dir: &Path,
-    revoked: &RevokedInstalls,
-    seen: &mut HashSet<String>,
-    out: &mut Vec<SkillListEntry>,
-) {
+fn is_dir_entry(entry: &std::fs::DirEntry, path: &Path) -> bool {
+    entry
+        .file_type()
+        .map_or_else(|_| path.is_dir(), |ft| ft.is_dir() || (ft.is_symlink() && path.is_dir()))
+}
+
+fn skill_category(root: &Path, path: &Path) -> String {
+    path.parent()
+        .and_then(|parent| parent.strip_prefix(root).ok())
+        .and_then(|relative| relative.components().next())
+        .and_then(|component| component.as_os_str().to_str())
+        .filter(|value| !value.is_empty())
+        .unwrap_or("general")
+        .to_string()
+}
+
+struct SkillScanContext<'a> {
+    revoked: &'a RevokedInstalls,
+    seen: &'a mut HashSet<String>,
+    out: &'a mut Vec<SkillListEntry>,
+    watched_stamps: Option<&'a mut Vec<PathStamp>>,
+    prev_descriptions: Option<&'a HashMap<std::path::PathBuf, (FileStamp, String)>>,
+    next_descriptions: Option<&'a mut HashMap<std::path::PathBuf, (FileStamp, String)>>,
+}
+
+fn resolve_cached_skill_description(
+    skill_md: &Path,
+    prev_descriptions: Option<&HashMap<std::path::PathBuf, (FileStamp, String)>>,
+    next_descriptions: Option<&mut HashMap<std::path::PathBuf, (FileStamp, String)>>,
+) -> String {
+    let Some(next) = next_descriptions else {
+        return skill_description(skill_md);
+    };
+    let stamp = read_file_stamp(skill_md);
+    let cached = stamp.and_then(|cur| {
+        prev_descriptions
+            .and_then(|prev| prev.get(skill_md))
+            .filter(|(prev_stamp, _)| *prev_stamp == cur)
+            .map(|(_, desc)| desc.clone())
+    });
+    let desc = cached.unwrap_or_else(|| skill_description(skill_md));
+    if let Some(cur) = stamp {
+        next.insert(skill_md.to_path_buf(), (cur, desc.clone()));
+    }
+    desc
+}
+
+fn walk_skill_entries(root: &Path, dir: &Path, ctx: &mut SkillScanContext<'_>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        let path = entry.path();
         // Hidden folders hold archived skills and half-copied imports, as in the skill store.
-        if !path.is_dir() || entry.file_name().to_string_lossy().starts_with('.') {
+        if entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if !is_dir_entry(&entry, &path) {
             continue;
         }
         let skill_md = path.join("SKILL.md");
         if skill_md.is_file() {
-            if revoked.refusal(&path).is_some() {
+            if ctx.revoked.refusal(&path).is_some() {
                 continue;
             }
             let name = path
@@ -242,24 +364,124 @@ fn collect_skill_entries(
                 .and_then(|value| value.to_str())
                 .unwrap_or("unknown")
                 .to_string();
-            if seen.insert(name.clone()) {
-                let category = path
-                    .parent()
-                    .and_then(|parent| parent.strip_prefix(root).ok())
-                    .and_then(|relative| relative.components().next())
-                    .and_then(|component| component.as_os_str().to_str())
-                    .filter(|value| !value.is_empty())
-                    .unwrap_or("general")
-                    .to_string();
-                out.push(SkillListEntry {
+            if ctx.seen.insert(name.clone()) {
+                let description = resolve_cached_skill_description(
+                    &skill_md,
+                    ctx.prev_descriptions,
+                    ctx.next_descriptions.as_deref_mut(),
+                );
+                ctx.out.push(SkillListEntry {
                     name,
-                    description: skill_description(&skill_md),
-                    category,
+                    description,
+                    category: skill_category(root, &path),
                 });
             }
         } else {
-            collect_skill_entries(root, &path, revoked, seen, out);
+            if let Some(stamps) = ctx.watched_stamps.as_deref_mut() {
+                if stamps.len() < MAX_WATCHED_SKILL_DIRS {
+                    stamps.push(read_path_stamp(&path));
+                }
+            }
+            walk_skill_entries(root, &path, ctx);
         }
+    }
+}
+
+#[cfg(test)]
+fn collect_skill_entries(
+    root: &Path,
+    dir: &Path,
+    revoked: &RevokedInstalls,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<SkillListEntry>,
+) {
+    let mut ctx = SkillScanContext {
+        revoked,
+        seen,
+        out,
+        watched_stamps: None,
+        prev_descriptions: None,
+        next_descriptions: None,
+    };
+    walk_skill_entries(root, dir, &mut ctx);
+}
+
+impl SkillsCatalogCache {
+    fn is_fresh(
+        &self,
+        roots: &[std::path::PathBuf],
+        now: std::time::Instant,
+        ttl: Duration,
+    ) -> bool {
+        let Some(cached) = self.entry.as_ref() else {
+            return false;
+        };
+        cached.roots == roots
+            && now.saturating_duration_since(cached.validated_at) < ttl
+            && cached.watched_stamps.iter().all(path_stamp_matches)
+    }
+
+    fn scan_roots(
+        roots: &[std::path::PathBuf],
+        prev_descriptions: Option<&HashMap<std::path::PathBuf, (FileStamp, String)>>,
+        now: std::time::Instant,
+    ) -> CachedSkillsCatalog {
+        let root_refs: Vec<&Path> = roots.iter().map(std::path::PathBuf::as_path).collect();
+        let revoked = RevokedInstalls::read(&root_refs);
+        let mut watched_stamps = Vec::with_capacity(roots.len() * 3);
+        for root in roots {
+            let root_stamp = read_path_stamp(root);
+            let exists = root_stamp.exists;
+            watched_stamps.push(root_stamp);
+            if exists {
+                watched_stamps.push(read_path_stamp(&root.join(".hub")));
+                watched_stamps.push(read_path_stamp(&root.join(".hub").join("lock.json")));
+            }
+        }
+        let (mut seen, mut out, mut next_descriptions) =
+            (HashSet::new(), Vec::new(), HashMap::new());
+        let mut ctx = SkillScanContext {
+            revoked: &revoked,
+            seen: &mut seen,
+            out: &mut out,
+            watched_stamps: Some(&mut watched_stamps),
+            prev_descriptions,
+            next_descriptions: Some(&mut next_descriptions),
+        };
+        for root in roots {
+            walk_skill_entries(root, root, &mut ctx);
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        let body = serde_json::json!({ "object": "list", "data": out });
+        let http_response = Arc::new(http_response(HTTP_OK, "application/json", &body.to_string()));
+        CachedSkillsCatalog {
+            roots: roots.to_vec(),
+            watched_stamps,
+            descriptions: next_descriptions,
+            validated_at: now,
+            snapshot: SkillsCatalogSnapshot {
+                #[cfg(test)]
+                body: Arc::new(body),
+                http_response,
+            },
+        }
+    }
+
+    fn get_or_load_at(
+        &mut self,
+        roots: &[std::path::PathBuf],
+        now: std::time::Instant,
+        ttl: Duration,
+    ) -> &SkillsCatalogSnapshot {
+        if !self.is_fresh(roots, now, ttl) {
+            let prev = self.entry.as_ref().map(|entry| &entry.descriptions);
+            self.entry = Some(Self::scan_roots(roots, prev, now));
+            #[cfg(test)]
+            {
+                self.scans += 1;
+            }
+        }
+        &self.entry.as_ref().expect("skills catalog populated").snapshot
     }
 }
 
@@ -311,11 +533,31 @@ fn skill_description(path: &Path) -> String {
     extract_skill_description(&text)
 }
 
+#[cfg(test)]
 fn skills_response_body() -> serde_json::Value {
-    serde_json::json!({
-        "object": "list",
-        "data": discover_skill_entries(),
+    let roots = default_skill_roots();
+    let mut cache = SKILLS_CATALOG_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (*cache
+        .get_or_load_at(&roots, std::time::Instant::now(), SKILLS_CATALOG_TTL)
+        .body)
+        .clone()
+}
+
+async fn skills_response_body_async() -> Result<Arc<String>, tokio::task::JoinError> {
+    tokio::task::spawn_blocking(|| {
+        let roots = default_skill_roots();
+        let mut cache = SKILLS_CATALOG_CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(
+            &cache
+                .get_or_load_at(&roots, std::time::Instant::now(), SKILLS_CATALOG_TTL)
+                .http_response,
+        )
     })
+    .await
 }
 
 const TOOLSET_ALIASES: &[(&str, &str)] = &[
@@ -461,9 +703,183 @@ fn toolsets_response_body_for_config(cfg: &hermes_config::GatewayConfig) -> serd
     })
 }
 
+const TOOLSETS_RACY_MTIME_GUARD: Duration = Duration::from_secs(2);
+
+struct ToolsetsCatalogSnapshot {
+    #[cfg(test)]
+    body: Arc<serde_json::Value>,
+    http_response: Arc<String>,
+}
+
+struct CachedToolsetsCatalog {
+    home_dir: std::path::PathBuf,
+    ignore_user_config: bool,
+    managed_dir: Option<std::path::PathBuf>,
+    watched_stamps: Vec<PathStamp>,
+    snapshot: ToolsetsCatalogSnapshot,
+}
+
+#[derive(Default)]
+struct ToolsetsCatalogCache {
+    entry: Option<CachedToolsetsCatalog>,
+    #[cfg(test)]
+    rebuilds: usize,
+}
+
+static TOOLSETS_CATALOG_CACHE: std::sync::LazyLock<std::sync::Mutex<ToolsetsCatalogCache>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(ToolsetsCatalogCache::default()));
+
+fn is_safe_mtime(modified: Option<std::time::SystemTime>, now: std::time::SystemTime) -> bool {
+    modified.is_some_and(|mtime| {
+        now.duration_since(mtime)
+            .is_ok_and(|age| age >= TOOLSETS_RACY_MTIME_GUARD)
+    })
+}
+
+fn path_stamp_matches_non_racy(expected: &PathStamp, now: std::time::SystemTime) -> bool {
+    match std::fs::metadata(&expected.path) {
+        Ok(meta) => {
+            let modified = meta.modified().ok();
+            expected.exists
+                && modified == expected.modified
+                && meta.len() == expected.len
+                && is_safe_mtime(modified, now)
+        }
+        Err(_) => !expected.exists,
+    }
+}
+
+fn active_toolsets_config_scope() -> (std::path::PathBuf, bool, Option<std::path::PathBuf>) {
+    let home_dir = std::env::var_os("HERMES_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(hermes_config::paths::hermes_home);
+    (
+        home_dir,
+        hermes_config::user_config_ignored(),
+        hermes_config::managed_scope_dir(),
+    )
+}
+
+fn toolsets_watched_stamps(
+    home_dir: &Path,
+    ignore_user_config: bool,
+    managed_dir: Option<&Path>,
+) -> Vec<PathStamp> {
+    let mut stamps = Vec::with_capacity(5);
+    if !ignore_user_config {
+        for name in ["gateway.json", "config.yaml", "cli-config.yaml", ".env"] {
+            stamps.push(read_path_stamp(&home_dir.join(name)));
+        }
+    }
+    if let Some(dir) = managed_dir {
+        stamps.push(read_path_stamp(&dir.join("config.yaml")));
+    }
+    stamps
+}
+
+impl ToolsetsCatalogCache {
+    fn is_fresh(
+        &self,
+        home_dir: &Path,
+        ignore_user_config: bool,
+        managed_dir: Option<&Path>,
+        now: std::time::SystemTime,
+    ) -> bool {
+        let Some(cached) = self.entry.as_ref() else {
+            return false;
+        };
+        cached.home_dir == home_dir
+            && cached.ignore_user_config == ignore_user_config
+            && cached.managed_dir.as_deref() == managed_dir
+            && cached
+                .watched_stamps
+                .iter()
+                .all(|stamp| path_stamp_matches_non_racy(stamp, now))
+    }
+
+    fn get_or_load_at(
+        &mut self,
+        home_dir: &Path,
+        ignore_user_config: bool,
+        managed_dir: Option<&Path>,
+        now: std::time::SystemTime,
+        load: impl FnOnce() -> hermes_config::GatewayConfig,
+    ) -> &ToolsetsCatalogSnapshot {
+        if !self.is_fresh(home_dir, ignore_user_config, managed_dir, now) {
+            let watched_stamps = toolsets_watched_stamps(home_dir, ignore_user_config, managed_dir);
+            let cfg = load();
+            let body = toolsets_response_body_for_config(&cfg);
+            let http_response = Arc::new(http_response(
+                HTTP_OK,
+                "application/json",
+                &body.to_string(),
+            ));
+            self.entry = Some(CachedToolsetsCatalog {
+                home_dir: home_dir.to_path_buf(),
+                ignore_user_config,
+                managed_dir: managed_dir.map(Path::to_path_buf),
+                watched_stamps,
+                snapshot: ToolsetsCatalogSnapshot {
+                    #[cfg(test)]
+                    body: Arc::new(body),
+                    http_response,
+                },
+            });
+            #[cfg(test)]
+            {
+                self.rebuilds += 1;
+            }
+        }
+        &self
+            .entry
+            .as_ref()
+            .expect("toolsets catalog populated")
+            .snapshot
+    }
+}
+
+fn load_default_toolsets_config() -> hermes_config::GatewayConfig {
+    hermes_config::load_config(None).unwrap_or_default()
+}
+
+fn cached_toolsets_http_response() -> Arc<String> {
+    let (home_dir, ignore_user_config, managed_dir) = active_toolsets_config_scope();
+    let mut cache = TOOLSETS_CATALOG_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(
+        &cache
+            .get_or_load_at(
+                &home_dir,
+                ignore_user_config,
+                managed_dir.as_deref(),
+                std::time::SystemTime::now(),
+                load_default_toolsets_config,
+            )
+            .http_response,
+    )
+}
+
+async fn toolsets_response_body_async() -> Result<Arc<String>, tokio::task::JoinError> {
+    tokio::task::spawn_blocking(cached_toolsets_http_response).await
+}
+
+#[cfg(test)]
 fn toolsets_response_body() -> serde_json::Value {
-    let cfg = hermes_config::load_config(None).unwrap_or_default();
-    toolsets_response_body_for_config(&cfg)
+    let (home_dir, ignore_user_config, managed_dir) = active_toolsets_config_scope();
+    let mut cache = TOOLSETS_CATALOG_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    (*cache
+        .get_or_load_at(
+            &home_dir,
+            ignore_user_config,
+            managed_dir.as_deref(),
+            std::time::SystemTime::now(),
+            load_default_toolsets_config,
+        )
+        .body)
+        .clone()
 }
 
 #[cfg(all(test, unix))]
@@ -660,4 +1076,12 @@ mod catalog_listing_tests {
         assert_eq!(find_toolset(&partial_body, "terminal")["enabled"], true);
     }
 }
+
+#[cfg(test)]
+#[path = "sse_catalog_perf_tests.rs"]
+mod sse_catalog_perf_tests;
+
+#[cfg(test)]
+#[path = "toolsets_catalog_cache_tests.rs"]
+mod toolsets_catalog_cache_tests;
 

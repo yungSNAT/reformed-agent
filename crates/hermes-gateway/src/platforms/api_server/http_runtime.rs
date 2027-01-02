@@ -97,12 +97,12 @@ async fn handle_connection(
         }
         ("GET", "/v1/skills") => {
             let _category_filter = query_param(query, "category");
-            let resp = json_http_response(HTTP_OK, &skills_response_body())?;
+            let resp = skills_response_body_async().await?;
             writer.write_all(resp.as_bytes()).await?;
         }
         ("GET", "/v1/toolsets") => {
             let _enabled_filter = query_param(query, "enabled");
-            let resp = json_http_response(HTTP_OK, &toolsets_response_body())?;
+            let resp = toolsets_response_body_async().await?;
             writer.write_all(resp.as_bytes()).await?;
         }
         ("GET", _) if path.starts_with("/v1/responses/") => {

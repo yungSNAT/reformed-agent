@@ -7,7 +7,7 @@
 //! and routes JSON payloads to the gateway. Outbound messages are queued
 //! for the next poll from the external service.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -142,6 +142,40 @@ struct RateWindow {
     count: u32,
 }
 
+#[derive(Default)]
+struct SeenDeliveries {
+    keys: HashSet<Arc<str>>,
+    order: VecDeque<(Arc<str>, Instant)>,
+}
+
+impl SeenDeliveries {
+    fn prune_at(&mut self, now: Instant) {
+        while let Some((_, recorded_at)) = self.order.front() {
+            if now.saturating_duration_since(*recorded_at) <= DELIVERY_TTL {
+                break;
+            }
+            if let Some((old_key, _)) = self.order.pop_front() {
+                self.keys.remove(&old_key);
+            }
+        }
+    }
+
+    fn record_if_new_at(&mut self, key: &str, now: Instant) -> bool {
+        self.prune_at(now);
+        if self.keys.contains(key) {
+            return false;
+        }
+        let shared: Arc<str> = Arc::from(key);
+        self.keys.insert(Arc::clone(&shared));
+        self.order.push_back((shared, now));
+        true
+    }
+
+    fn record_if_new(&mut self, key: &str) -> bool {
+        self.record_if_new_at(key, Instant::now())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // WebhookAdapter
 // ---------------------------------------------------------------------------
@@ -153,7 +187,7 @@ pub struct WebhookAdapter {
     shutdown_tx: RwLock<Option<tokio::sync::oneshot::Sender<()>>>,
     outbound_queue: Arc<RwLock<VecDeque<OutboundMessage>>>,
     inbound_tx: Arc<RwLock<Option<tokio::sync::mpsc::Sender<WebhookPayload>>>>,
-    seen_deliveries: Arc<RwLock<HashMap<String, Instant>>>,
+    seen_deliveries: Arc<RwLock<SeenDeliveries>>,
     rate_windows: Arc<RwLock<HashMap<String, RateWindow>>>,
     replay_store: Result<Arc<WebhookReplayStore>, String>,
     clock: WebhookClock,
@@ -175,7 +209,7 @@ impl WebhookAdapter {
             shutdown_tx: RwLock::new(None),
             outbound_queue: Arc::new(RwLock::new(VecDeque::new())),
             inbound_tx: Arc::new(RwLock::new(None)),
-            seen_deliveries: Arc::new(RwLock::new(HashMap::new())),
+            seen_deliveries: Arc::new(RwLock::new(SeenDeliveries::default())),
             rate_windows: Arc::new(RwLock::new(HashMap::new())),
             replay_store,
             clock: system_clock(),
@@ -411,6 +445,90 @@ fn image_marker_message(image_url: &str, caption: Option<&str>) -> String {
 // HTTP request handler
 // ---------------------------------------------------------------------------
 
+enum WebhookHeadRead {
+    Ready { buf: Vec<u8>, header_end: usize },
+    Empty,
+    Error(&'static str),
+}
+
+async fn read_webhook_head(
+    reader: &mut (impl tokio::io::AsyncRead + Unpin),
+    deadline: tokio::time::Instant,
+) -> std::io::Result<WebhookHeadRead> {
+    use tokio::io::AsyncReadExt;
+
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 4096];
+    let mut scan_from = 0usize;
+    let head_cap = MAX_HEADER_BYTES + 4;
+    loop {
+        if let Some(rel) = find_header_end(&buf[scan_from..]) {
+            let header_end = scan_from + rel;
+            if header_end > MAX_HEADER_BYTES {
+                return Ok(WebhookHeadRead::Error(
+                    r#"{"error":"request head too large"}"#,
+                ));
+            }
+            return Ok(WebhookHeadRead::Ready { buf, header_end });
+        }
+        if buf.len() >= head_cap {
+            return Ok(WebhookHeadRead::Error(
+                r#"{"error":"request head too large"}"#,
+            ));
+        }
+        let Ok(read) = tokio::time::timeout_at(deadline, reader.read(&mut chunk)).await else {
+            return Ok(WebhookHeadRead::Error(
+                r#"{"error":"request head timeout"}"#,
+            ));
+        };
+        let n = read?;
+        if n == 0 {
+            return Ok(if buf.is_empty() {
+                WebhookHeadRead::Empty
+            } else {
+                WebhookHeadRead::Error(r#"{"error":"malformed request head"}"#)
+            });
+        }
+        let prev_len = buf.len();
+        buf.extend_from_slice(&chunk[..n]);
+        scan_from = prev_len.saturating_sub(3);
+    }
+}
+
+async fn read_webhook_body(
+    reader: &mut (impl tokio::io::AsyncRead + Unpin),
+    buf: &mut Vec<u8>,
+    body_start: usize,
+    content_len: usize,
+    deadline: tokio::time::Instant,
+) -> std::io::Result<Option<&'static str>> {
+    use tokio::io::AsyncReadExt;
+
+    let already = buf.len().saturating_sub(body_start);
+    if already < content_len {
+        let reserve = content_len.min(64 * 1024).saturating_sub(already);
+        buf.reserve(reserve);
+    }
+    let mut chunk = [0u8; 8192];
+    while buf.len().saturating_sub(body_start) < content_len {
+        let remaining = content_len - buf.len().saturating_sub(body_start);
+        let cap = remaining.min(chunk.len());
+        let Ok(read) = tokio::time::timeout_at(deadline, reader.read(&mut chunk[..cap])).await
+        else {
+            return Ok(Some(r#"{"error":"body read timeout"}"#));
+        };
+        let n = read?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    if buf.len().saturating_sub(body_start) != content_len {
+        return Ok(Some(r#"{"error":"body length mismatch"}"#));
+    }
+    Ok(None)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_webhook_request(
     stream: tokio::net::TcpStream,
@@ -418,46 +536,21 @@ async fn handle_webhook_request(
     config: WebhookConfig,
     outbound_queue: Arc<RwLock<VecDeque<OutboundMessage>>>,
     inbound_tx: Arc<RwLock<Option<tokio::sync::mpsc::Sender<WebhookPayload>>>>,
-    seen_deliveries: Arc<RwLock<HashMap<String, Instant>>>,
+    seen_deliveries: Arc<RwLock<SeenDeliveries>>,
     rate_windows: Arc<RwLock<HashMap<String, RateWindow>>>,
     replay_store: Result<Arc<WebhookReplayStore>, String>,
     clock: WebhookClock,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    use tokio::io::AsyncReadExt;
-
-    let mut buf = Vec::with_capacity(4096);
     let (mut reader, mut writer) = stream.into_split();
     let deadline = tokio::time::Instant::now() + REQUEST_READ_TIMEOUT;
-    let header_end = loop {
-        if let Some(pos) = find_header_end(&buf) {
-            break pos;
-        }
-        if buf.len() > MAX_HEADER_BYTES {
-            write_json_response(&mut writer, 400, r#"{"error":"request head too large"}"#).await?;
+    let (mut buf, header_end) = match read_webhook_head(&mut reader, deadline).await? {
+        WebhookHeadRead::Ready { buf, header_end } => (buf, header_end),
+        WebhookHeadRead::Empty => return Ok(()),
+        WebhookHeadRead::Error(body) => {
+            write_json_response(&mut writer, 400, body).await?;
             return Ok(());
         }
-        let mut chunk = [0u8; 4096];
-        let read = match tokio::time::timeout_at(deadline, reader.read(&mut chunk)).await {
-            Ok(res) => res?,
-            Err(_) => {
-                write_json_response(&mut writer, 400, r#"{"error":"request head timeout"}"#)
-                    .await?;
-                return Ok(());
-            }
-        };
-        if read == 0 {
-            if buf.is_empty() {
-                return Ok(());
-            }
-            write_json_response(&mut writer, 400, r#"{"error":"malformed request head"}"#).await?;
-            return Ok(());
-        }
-        buf.extend_from_slice(&chunk[..read]);
     };
-    if header_end > MAX_HEADER_BYTES {
-        write_json_response(&mut writer, 400, r#"{"error":"request head too large"}"#).await?;
-        return Ok(());
-    }
     let (method, path, headers) = match ParsedHeaders::parse_strict(&buf[..header_end]) {
         Ok(parsed) => parsed,
         Err(_) => {
@@ -488,24 +581,10 @@ async fn handle_webhook_request(
         write_json_response(&mut writer, 413, r#"{"error":"body too large"}"#).await?;
         return Ok(());
     }
-    while buf.len().saturating_sub(body_start) < content_len {
-        let remaining = content_len - buf.len().saturating_sub(body_start);
-        let mut chunk = vec![0u8; remaining.min(8192)];
-        let read = match tokio::time::timeout_at(deadline, reader.read(&mut chunk)).await {
-            Ok(res) => res?,
-            Err(_) => {
-                write_json_response(&mut writer, 400, r#"{"error":"body read timeout"}"#).await?;
-                return Ok(());
-            }
-        };
-        if read == 0 {
-            break;
-        }
-        buf.extend_from_slice(&chunk[..read]);
-    }
-    let received_body_len = buf.len().saturating_sub(body_start);
-    if received_body_len != content_len {
-        write_json_response(&mut writer, 400, r#"{"error":"body length mismatch"}"#).await?;
+    if let Some(err_body) =
+        read_webhook_body(&mut reader, &mut buf, body_start, content_len, deadline).await?
+    {
+        write_json_response(&mut writer, 400, err_body).await?;
         return Ok(());
     }
 
@@ -730,7 +809,7 @@ struct RoutePayloadContext<'a> {
     config: &'a WebhookConfig,
     outbound_queue: Arc<RwLock<VecDeque<OutboundMessage>>>,
     inbound_tx: Arc<RwLock<Option<tokio::sync::mpsc::Sender<WebhookPayload>>>>,
-    seen_deliveries: Arc<RwLock<HashMap<String, Instant>>>,
+    seen_deliveries: Arc<RwLock<SeenDeliveries>>,
     rate_windows: Arc<RwLock<HashMap<String, RateWindow>>>,
     replay_store: Result<Arc<WebhookReplayStore>, String>,
     clock: WebhookClock,
@@ -804,12 +883,10 @@ async fn handle_route_payload(
     if let Some(delivery_id) = delivery_id_opt {
         let key = format!("{route_name}:{delivery_id}");
         let mut seen = ctx.seen_deliveries.write().await;
-        prune_seen(&mut seen);
-        if seen.contains_key(&key) {
+        if !seen.record_if_new(&key) {
             write_json_response(writer, 202, r#"{"status":"duplicate"}"#).await?;
             return Ok(());
         }
-        seen.insert(key, Instant::now());
     }
 
     if !check_rate_limit(
@@ -936,11 +1013,6 @@ fn delivery_id(headers: &ParsedHeaders, route: &WebhookRouteConfig) -> Option<St
         }
     }
     None
-}
-
-fn prune_seen(seen: &mut HashMap<String, Instant>) {
-    let now = Instant::now();
-    seen.retain(|_, at| now.duration_since(*at) <= DELIVERY_TTL);
 }
 
 async fn check_rate_limit(
@@ -1612,7 +1684,7 @@ mod tests {
             config,
             outbound_queue: Arc::new(RwLock::new(VecDeque::new())),
             inbound_tx: Arc::new(RwLock::new(None)),
-            seen_deliveries: Arc::new(RwLock::new(HashMap::new())),
+            seen_deliveries: Arc::new(RwLock::new(SeenDeliveries::default())),
             rate_windows: Arc::new(RwLock::new(HashMap::new())),
             replay_store: WebhookReplayStore::open(dir.path().join("replay.sqlite3")).map(Arc::new),
             clock: test_clock(),
@@ -2402,3 +2474,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "webhook_perf_tests.rs"]
+mod webhook_perf_tests;
