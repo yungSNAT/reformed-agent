@@ -27,6 +27,10 @@ grep -Fxq "    if: github.event_name != 'pull_request' && (github.event_name != 
     echo "Rust must run on main pushes, weekly and on demand only" >&2
     exit 1
 }
+grep -Fxq "  group: codeql-\${{ github.event_name }}-\${{ github.event.pull_request.number || github.sha }}" <<< "$routing" || {
+    echo "Each CodeQL push needs its own concurrency group" >&2
+    exit 1
+}
 grep -Fxq "  cancel-in-progress: \${{ github.event_name == 'pull_request' }}" <<< "$routing" || {
     echo "Only a newer pull request run may cancel a running scan" >&2
     exit 1

@@ -14,9 +14,10 @@ on:
 
 permissions: {}
 
+# A pull request keeps only its newest run. Each push gets its own concurrency
+# group keyed on the commit, so every main scan finishes.
 concurrency:
-  group: codeql-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  # Let the running main scan finish, keeping only the latest pending push.
+  group: codeql-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

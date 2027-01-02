@@ -1,8 +1,9 @@
 name: Scheduled Prerelease
 
-# Publishes a signed, attested GitHub prerelease twice daily UTC when the
-# triggering main commit qualifies. Never triggers on pull requests or per-push
-# events, never overwrites an existing tag or release, and never moves `latest`.
+# Publishes a signed, attested GitHub prerelease twice daily UTC from the newest
+# main commit that passed every required check. Never triggers on pull requests
+# or per-push events, never overwrites an existing tag or release, and never
+# moves `latest`. Warns when it publishes nothing.
 on:
   schedule:
     - cron: "6 7,19 * * *"
@@ -33,15 +34,15 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Qualify the triggering main commit
+      - name: Select the newest qualified main commit
         id: select
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # Attestations identify the triggering commit, even after a different checkout.
-          sha="$GITHUB_SHA"
-          if [[ $GITHUB_REF != refs/heads/main || ! $sha =~ ^[0-9a-f]{40}$ ]]; then
+          # The workflow must be triggered on main; the published commit is chosen from main history.
+          trigger_sha="$GITHUB_SHA"
+          if [[ $GITHUB_REF != refs/heads/main || ! $trigger_sha =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::A main commit is required for prerelease provenance."
             exit 1
           fi
@@ -53,45 +54,95 @@ jobs:
                 | if length == $count then . else error("Incomplete \($key)") end'
           }
 
-          # Wait at most 55 minutes for this push. A missing, failed or ambiguous
-          # run must never fall back to a different commit.
-          for remaining in {55..0}; do
-            runs="$(records "runs?event=push&branch=main&head_sha=$sha&per_page=100" workflow_runs |
-              jq -er --arg sha "$sha" '
-                def valid_id: type == "number" and . > 0 and . == floor;
-                def required($file):
-                  ".github/workflows/\($file).yml" as $path
-                  | map(select(.path == $path))
-                  | if length != 1 then error("Expected one push run of \($file) for \($sha)") else .[0] end
-                  | if .event != "push" or .head_branch != "main" or .head_sha != $sha or
-                       (.id | valid_id | not) or (.run_number | valid_id | not)
-                    then error("Invalid \($file) push run for \($sha)")
-                    elif .status == "completed" and .conclusion == "success" then .
-                    elif .conclusion == null and (.status | IN("queued", "in_progress", "pending", "requested", "waiting"))
-                    then null
-                    else error("\($file) did not pass for \($sha): \(.status) / \(.conclusion)") end;
-                [required("ci"), required("ci-ready"), required("secrets")]
-                | if any(. == null) then "pending" else [.[0].run_number, .[].id] | @tsv end')"
-            [[ $runs == pending ]] || break
-            if ((remaining == 0)); then
-              echo "::error::Timed out waiting for the required push workflows for $sha."
-              exit 1
-            fi
-            sleep 60
-          done
-          read -r run_number run_id ready_run_id sec_run_id <<< "$runs"
-
-          require_job() {
-            records "runs/$1/jobs?per_page=100" jobs |
-              jq -e --arg name "$2" --arg sha "$sha" --argjson id "$1" '
-                map(select(.name == $name))
-                | if length == 1 and .[0].run_id == $id and .[0].head_sha == $sha and
-                     .[0].status == "completed" and .[0].conclusion == "success"
-                  then true else error("Expected one passing \($name) job on run \($id) for \($sha)") end' >/dev/null
+          skip() {
+            echo "::warning::$1"
+            echo "publish=false" >> "${GITHUB_OUTPUT}"
+            exit 0
           }
-          require_job "$run_id" test
-          require_job "$ready_run_id" windows-test
-          require_job "$sec_run_id" secrets
+
+          job_state() {
+            records "runs/$1/jobs?per_page=100" jobs |
+              jq -er --arg name "$2" --arg sha "$3" --argjson id "$1" '
+                map(select(.name == $name)) as $jobs
+                | if ($jobs | length) == 0 then "missing"
+                  elif ($jobs | length) != 1 or $jobs[0].run_id != $id or $jobs[0].head_sha != $sha
+                    then error("Expected one passing \($name) job on run \($id) for \($sha)")
+                  elif $jobs[0].status == "completed" and $jobs[0].conclusion == "success" then "passed"
+                  elif $jobs[0].status == "completed" then "rejected"
+                  elif $jobs[0].conclusion == null and ($jobs[0].status | IN("queued", "in_progress", "pending", "requested", "waiting"))
+                    then "pending"
+                  else error("Expected one passing \($name) job on run \($id) for \($sha)")
+                  end'
+          }
+
+          # Walk main newest first and pick the newest commit whose required push
+          # workflows and jobs all passed. Wait up to 55 minutes for pending checks.
+          git fetch --no-tags origin main
+          candidates="$(git rev-list --first-parent --max-count=50 origin/main)"
+          remaining=55
+          selected=""
+          while IFS= read -r candidate; do
+            [[ -n $candidate ]] || continue
+            while :; do
+              status="$(records "runs?event=push&branch=main&head_sha=$candidate&per_page=100" workflow_runs |
+                jq -er --arg sha "$candidate" '
+                  def valid_id: type == "number" and . > 0 and . == floor;
+                  def required($file):
+                    ".github/workflows/\($file).yml" as $path
+                    | map(select(.path == $path))
+                    | if length == 0 then {state: "missing"}
+                      elif length != 1 then error("Expected one push run of \($file) for \($sha)")
+                      else .[0]
+                        | if .event != "push" or .head_branch != "main" or .head_sha != $sha or
+                             (.id | valid_id | not) or (.run_number | valid_id | not)
+                          then error("Invalid \($file) push run for \($sha)")
+                          elif .status == "completed" and .conclusion == "success" then {state: "passed", run: .}
+                          elif .conclusion == null and (.status | IN("queued", "in_progress", "pending", "requested", "waiting"))
+                          then {state: "pending"}
+                          elif .status == "completed" then {state: "rejected"}
+                          else error("\($file) did not pass for \($sha): \(.status) / \(.conclusion)")
+                          end
+                      end;
+                  [required("ci"), required("ci-ready"), required("secrets")] as $runs
+                  | if any($runs[]; .state == "rejected" or .state == "missing") then "rejected"
+                    elif any($runs[]; .state == "pending") then "pending"
+                    else [$runs[0].run.run_number, $runs[0].run.id, $runs[1].run.id, $runs[2].run.id] | @tsv
+                    end')"
+              if [[ $status == rejected ]]; then
+                break
+              elif [[ $status == pending ]]; then
+                if ((remaining == 0)); then
+                  break
+                fi
+                sleep 60
+                remaining=$((remaining - 1))
+                continue
+              fi
+              read -r run_number run_id ready_run_id sec_run_id <<< "$status"
+
+              ci_job="$(job_state "$run_id" test "$candidate")"
+              ready_job="$(job_state "$ready_run_id" windows-test "$candidate")"
+              sec_job="$(job_state "$sec_run_id" secrets "$candidate")"
+              if [[ $ci_job == rejected || $ready_job == rejected || $sec_job == rejected ||
+                    $ci_job == missing || $ready_job == missing || $sec_job == missing ]]; then
+                break
+              elif [[ $ci_job == pending || $ready_job == pending || $sec_job == pending ]]; then
+                if ((remaining == 0)); then
+                  break
+                fi
+                sleep 60
+                remaining=$((remaining - 1))
+                continue
+              fi
+              selected=$candidate
+              break 2
+            done
+          done <<< "$candidates"
+
+          if [[ -z $selected ]]; then
+            skip "No main commit has passed every required check; publishing nothing."
+          fi
+          sha="$selected"
 
           # Recheck main after the wait so a new workflow or a removed commit cannot qualify.
           git fetch --no-tags origin main
@@ -127,9 +178,7 @@ jobs:
               exit 1
             fi
             if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-              echo "Release ${tag} already published for ${sha}; skipping."
-              echo "publish=false" >> "${GITHUB_OUTPUT}"
-              exit 0
+              skip "Release ${tag} already published for ${sha}; skipping."
             fi
             echo "Tag ${tag} exists at ${sha} without a release; resuming publication."
             resuming_tag="true"
@@ -139,14 +188,10 @@ jobs:
             --jq '[.[].ref | capture("^refs/tags/v[0-9]+\\.[0-9]+\\.[0-9]+-main\\.(?<run>[0-9]+)$") | .run | tonumber] | max // 0')"
           if [ "${resuming_tag}" = "true" ]; then
             if [ "${run_number}" -lt "${latest_run}" ]; then
-              echo "Unpublished tag run ${run_number} is older than tagged run ${latest_run}; skipping."
-              echo "publish=false" >> "${GITHUB_OUTPUT}"
-              exit 0
+              skip "Unpublished tag run ${run_number} is older than tagged run ${latest_run}; skipping."
             fi
           elif [ "${run_number}" -le "${latest_run}" ]; then
-            echo "Latest passing run ${run_number} is not newer than tagged run ${latest_run}; skipping."
-            echo "publish=false" >> "${GITHUB_OUTPUT}"
-            exit 0
+            skip "Latest passing run ${run_number} is not newer than tagged run ${latest_run}; skipping."
           fi
 
           {

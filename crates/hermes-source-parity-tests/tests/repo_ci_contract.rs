@@ -497,3 +497,37 @@ fn linux_coverage_runs_the_given_slice_or_every_test() {
         assert!(command.ends_with(end), "{command}");
     }
 }
+
+#[test]
+fn main_builds_finish_and_prerelease_warns_when_publishing_nothing() {
+    for (file, prefix) in [
+        ("ci.yml", "ci"),
+        ("ci-ready.yml", "ci-ready"),
+        ("codeql.yml", "codeql"),
+    ] {
+        let workflow = read(&format!(".github/workflows/{file}"));
+        let concurrency = workflow
+            .split_once("concurrency:\n")
+            .map(|(_, rest)| rest.split_once("\njobs:\n").unwrap().0)
+            .unwrap_or_else(|| panic!("{file} lacks a concurrency block"));
+        assert!(
+            concurrency.contains(&format!("group: {prefix}-")),
+            "{file} concurrency group lacks its prefix"
+        );
+        assert!(
+            concurrency.contains("${{ github.event.pull_request.number || github.sha }}"),
+            "{file} must key each main push on its commit"
+        );
+        assert!(
+            concurrency.contains("cancel-in-progress: ${{ github.event_name == 'pull_request' }}"),
+            "{file} must cancel only pull request runs"
+        );
+        assert!(!concurrency.contains("github.ref_type"), "{file}");
+    }
+
+    let prerelease = read(".github/workflows/prerelease.yml");
+    assert!(prerelease.contains("git rev-list --first-parent --max-count=50 origin/main"));
+    assert!(prerelease.contains("skip() {"));
+    assert_eq!(prerelease.matches("echo \"publish=false\"").count(), 1);
+    assert!(prerelease.contains("::warning::"));
+}

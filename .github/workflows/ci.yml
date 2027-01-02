@@ -12,12 +12,12 @@ on:
 permissions:
   contents: read
 
-# A pull request keeps only its newest run, and pushes to main cancel
-# superseded main runs whilst tag pushes never cancel; release tagging waits
-# for the final main push run to pass.
+# A pull request keeps only its newest run. Each push gets its own concurrency
+# group keyed on the commit, so every main commit's build finishes; release
+# tagging waits for the final main push run to pass.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type != 'tag') }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Classifies changed paths so docs/YAML-only pull requests fast-pass without
@@ -145,6 +145,9 @@ jobs:
           fi
           if ! git diff --quiet HEAD^1 HEAD -- .github/workflows/mutants.yml scripts/{,test-}ci-mutants-draft.sh; then
             bash scripts/test-ci-mutants-draft.sh
+          fi
+          if ! git diff --quiet HEAD^1 HEAD -- .github/workflows/prerelease.yml scripts/test-prerelease-ready.sh; then
+            bash scripts/test-prerelease-ready.sh
           fi
 
   test-core:

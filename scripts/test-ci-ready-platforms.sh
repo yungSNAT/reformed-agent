@@ -2,6 +2,17 @@
 # Exercise the actual platform selector offline, including both sides of the hand-off.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+routing=$(tr -d '\r' < .github/workflows/ci-ready.yml)
+grep -Fxq "  group: ci-ready-\${{ github.event_name }}-\${{ github.event.pull_request.number || github.sha }}" <<< "$routing" || {
+    echo "Each ci-ready push needs its own concurrency group" >&2
+    exit 1
+}
+grep -Fxq "  cancel-in-progress: \${{ github.event_name == 'pull_request' }}" <<< "$routing" || {
+    echo "Only a newer pull request run may cancel a running ci-ready build" >&2
+    exit 1
+}
+
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export FIXTURE="$tmp" GITHUB_OUTPUT="$tmp/output" GITHUB_STEP_SUMMARY="$tmp/summary"
