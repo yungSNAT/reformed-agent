@@ -576,6 +576,143 @@ fn compound_background_rewrite_only_wraps_top_level_chain_tails() {
     }
 }
 
+#[test]
+fn test_rewrite_compound_background_single_quote_backslash() {
+    // Inside single quotes the shell does no escape processing, so the
+    // backslash before the closing quote stays literal and closes it
+    // (verified: bash -c "echo 'foo\' && echo bar" prints foo\ then bar).
+    assert_eq!(
+        rewrite_compound_background("echo 'foo\\' && echo done &"),
+        "echo 'foo\\' && { echo done & }"
+    );
+    // An even backslash run already worked; keep it covered.
+    assert_eq!(
+        rewrite_compound_background("echo 'foo\\\\' && echo done &"),
+        "echo 'foo\\\\' && { echo done & }"
+    );
+    // A line whose quotes bash itself rejects (unterminated, EOF error) must
+    // not be rewritten.
+    let unbalanced = "echo 'a\\'' && echo b &";
+    assert_eq!(rewrite_compound_background(unbalanced), unbalanced);
+    // ANSI-C `$'...'` quotes process escapes: `\'` stays inside the string,
+    // so the `&&` within it is not top-level (bash prints "it's && data"
+    // then "done").
+    let ansi_c = "echo $'it\\'s && data' &";
+    assert_eq!(rewrite_compound_background(ansi_c), ansi_c);
+    // An ANSI-C string without escapes still rewrites normally.
+    assert_eq!(
+        rewrite_compound_background("echo $'foo' && bar &"),
+        "echo $'foo' && { bar & }"
+    );
+}
+
+#[test]
+fn test_rewrite_compound_background_command_sub_depth_balance() {
+    // $(...) inside double quotes must pop its scan context at the closing
+    // ), or later top-level operators are missed (verified: bash -c
+    // 'echo "a $(echo b) c" && echo done' runs both segments).
+    assert_eq!(
+        rewrite_compound_background("echo \"$(date)\" && sleep 1 &"),
+        "echo \"$(date)\" && { sleep 1 & }"
+    );
+    // Nested substitutions inside double quotes balance too.
+    assert_eq!(
+        rewrite_compound_background("echo \"$(echo \"$(echo inner)\")\" && echo done &"),
+        "echo \"$(echo \"$(echo inner)\")\" && { echo done & }"
+    );
+    // A literal ) inside double quotes must not underflow the depth.
+    assert_eq!(
+        rewrite_compound_background("echo \"a)b\" && printf done &"),
+        "echo \"a)b\" && { printf done & }"
+    );
+    // A literal ')' inside a string within a substitution stays inside: the
+    // '&&' is not top-level and the substitution's own ')' closes it (bash
+    // prints ")done").
+    let quoted_paren = "echo $(printf \")\" && echo done) &";
+    assert_eq!(rewrite_compound_background(quoted_paren), quoted_paren);
+    // The same literal ')' nested inside an outer double-quoted string
+    // (bash prints "x)y").
+    let nested_paren = "echo \"x$(printf \")\")y\" && printf done &";
+    assert_eq!(
+        rewrite_compound_background(nested_paren),
+        "echo \"x$(printf \")\")y\" && { printf done & }"
+    );
+    // A nested subshell inside a double-quoted substitution keeps its own
+    // grouping: the inner ')' must not pop the substitution early, so the
+    // quoted '&&' stays inside (bash prints "x" then "foo && bar").
+    let nested_group = "echo \"$( (echo x) && echo \"foo && bar\")\" &";
+    assert_eq!(rewrite_compound_background(nested_group), nested_group);
+    // A case block inside a substitution: arm patterns end in ')' but do not
+    // close the substitution, so the inner operators stay inside (bash prints
+    // "foo && bar"). The inner quotes are bare: bash nests them in the
+    // substitution.
+    let case_sub = "echo \"$(case x in x) echo \"foo && bar\";; esac)\" &";
+    assert_eq!(rewrite_compound_background(case_sub), case_sub);
+    // The same line with a real top-level operator after the string still
+    // rewrites.
+    assert_eq!(
+        rewrite_compound_background(
+            "echo \"$(case x in x) echo \"foo && bar\";; esac)\" && echo done &"
+        ),
+        "echo \"$(case x in x) echo \"foo && bar\";; esac)\" && { echo done & }"
+    );
+    // A parameter-expansion default containing ')' inside a substitution:
+    // the expansion must keep the substitution open so the '&&' after it
+    // stays inside the substitution (bash prints "a)b" then "done").
+    let expansion_sub = "echo $(printf a${m:-)b} && echo done) &";
+    assert_eq!(rewrite_compound_background(expansion_sub), expansion_sub);
+    // Backtick substitutions get their own quote context: quotes inside the
+    // backticks do not toggle the surrounding double quote, so the inner
+    // '&&' is not top-level (bash prints "xfoo && bar").
+    let backticks = "echo \"$(printf x)`echo \"foo && bar\"`\" &";
+    assert_eq!(rewrite_compound_background(backticks), backticks);
+    // With a real top-level operator after the word, the rewrite still works.
+    assert_eq!(
+        rewrite_compound_background("echo \"$(printf x)`echo \"foo && bar\"`\" && echo done &"),
+        "echo \"$(printf x)`echo \"foo && bar\"`\" && { echo done & }"
+    );
+    // Identity guard: with no top-level operator, nothing is rewritten.
+    let no_top_operator = "printf '%s' \"$(printf a && printf b)\" &";
+    assert_eq!(
+        rewrite_compound_background(no_top_operator),
+        no_top_operator
+    );
+}
+
+#[test]
+fn test_rewrite_compound_background_reserved_word_positions() {
+    // Reserved words are recognized only in shell reserved-word positions.
+    let reserved_word_argument =
+        r#"echo "$(case x in y) echo esac;; x) echo "foo && bar";; esac)" &"#;
+    assert_eq!(
+        rewrite_compound_background(reserved_word_argument),
+        reserved_word_argument
+    );
+    assert_eq!(
+        rewrite_compound_background(r#"echo "$(printf case)" && echo done &"#),
+        r#"echo "$(printf case)" && { echo done & }"#
+    );
+}
+
+#[test]
+fn test_rewrite_compound_background_expansion_word_parentheses() {
+    // Parentheses in a parameter-expansion word do not group the substitution.
+    assert_eq!(
+        rewrite_compound_background(r#"value=$(printf ${missing:-a(b}) && true &"#),
+        r#"value=$(printf ${missing:-a(b}) && { true & }"#
+    );
+}
+
+#[test]
+fn test_rewrite_compound_background_backtick_escape_decoding() {
+    // Backtick extraction removes one backslash before quote classification.
+    let backtick_escapes = r#"value="`printf %s \\'`" && true &"#;
+    assert_eq!(
+        rewrite_compound_background(backtick_escapes),
+        r#"value="`printf %s \\'`" && { true & }"#
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn test_foreground_process_group_avoids_fork_hook() {
