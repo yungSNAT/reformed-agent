@@ -7,8 +7,9 @@
 //! reset policies, cross-platform session continuity, and group-session
 //! per-user isolation.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Weak};
+use std::borrow::Cow;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, LazyLock, RwLock as StdRwLock, Weak};
 
 use hermes_core::time::utc_civil;
 use jiff::Timestamp;
@@ -228,41 +229,97 @@ impl RedactionRule {
     }
 }
 
+const PII_EMAIL_PATTERN: &str = r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}";
+const PII_CREDIT_CARD_PATTERN: &str = r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b";
+const PII_SSN_PATTERN: &str = r"\b\d{3}-\d{2}-\d{4}\b";
+const PII_IP_ADDRESS_PATTERN: &str = r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b";
+const PII_PHONE_PATTERN: &str = r"\+\d[\d\s\-()]{7,}\d";
+const CUSTOM_REDACTION_CACHE_CAPACITY: usize = 64;
+
+static PII_EMAIL_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(PII_EMAIL_PATTERN).expect("valid email regex"));
+static PII_CREDIT_CARD_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(PII_CREDIT_CARD_PATTERN).expect("valid credit card regex"));
+static PII_SSN_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(PII_SSN_PATTERN).expect("valid ssn regex"));
+static PII_IP_ADDRESS_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(PII_IP_ADDRESS_PATTERN).expect("valid ip address regex"));
+static PII_PHONE_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(PII_PHONE_PATTERN).expect("valid phone regex"));
+
+type CustomRedactionCacheEntry = (String, Option<Arc<regex::Regex>>);
+
+static CUSTOM_REDACTION_REGEX_CACHE: LazyLock<StdRwLock<VecDeque<CustomRedactionCacheEntry>>> =
+    LazyLock::new(|| StdRwLock::new(VecDeque::new()));
+
+fn builtin_redaction_rule(pattern: &str) -> Option<(&'static regex::Regex, Option<char>)> {
+    match pattern {
+        PII_EMAIL_PATTERN => Some((&PII_EMAIL_RE, Some('@'))),
+        PII_CREDIT_CARD_PATTERN => Some((&PII_CREDIT_CARD_RE, None)),
+        PII_SSN_PATTERN => Some((&PII_SSN_RE, Some('-'))),
+        PII_IP_ADDRESS_PATTERN => Some((&PII_IP_ADDRESS_RE, Some('.'))),
+        PII_PHONE_PATTERN => Some((&PII_PHONE_RE, Some('+'))),
+        _ => None,
+    }
+}
+
+fn cached_custom_redaction_regex(pattern: &str) -> Option<Arc<regex::Regex>> {
+    {
+        let cache = CUSTOM_REDACTION_REGEX_CACHE
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, compiled)) = cache.iter().find(|(cached, _)| cached == pattern) {
+            return compiled.clone();
+        }
+    }
+    let compiled = regex::Regex::new(pattern).ok().map(Arc::new);
+    let mut cache = CUSTOM_REDACTION_REGEX_CACHE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.retain(|(cached, _)| cached != pattern);
+    if cache.len() >= CUSTOM_REDACTION_CACHE_CAPACITY {
+        cache.pop_front();
+    }
+    cache.push_back((pattern.to_string(), compiled.clone()));
+    compiled
+}
+
+fn apply_redaction<'a>(
+    current: Cow<'a, str>,
+    re: &regex::Regex,
+    replacement: &str,
+) -> Cow<'a, str> {
+    match re.replace_all(&current, replacement) {
+        Cow::Borrowed(_) => current,
+        Cow::Owned(replaced) => Cow::Owned(replaced),
+    }
+}
+
 /// Common built-in redaction rules.
 pub fn default_redaction_rules() -> Vec<RedactionRule> {
     // Order matters: more specific patterns first to avoid partial matches
     vec![
-        RedactionRule::new(
-            "email",
-            r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}",
-            "[EMAIL]",
-        ),
-        RedactionRule::new(
-            "credit_card",
-            r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b",
-            "[CREDIT_CARD]",
-        ),
-        RedactionRule::new("ssn", r"\b\d{3}-\d{2}-\d{4}\b", "[SSN]"),
-        RedactionRule::new(
-            "ip_address",
-            r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b",
-            "[IP_ADDR]",
-        ),
-        RedactionRule::new("phone", r"\+\d[\d\s\-()]{7,}\d", "[PHONE]"),
+        RedactionRule::new("email", PII_EMAIL_PATTERN, "[EMAIL]"),
+        RedactionRule::new("credit_card", PII_CREDIT_CARD_PATTERN, "[CREDIT_CARD]"),
+        RedactionRule::new("ssn", PII_SSN_PATTERN, "[SSN]"),
+        RedactionRule::new("ip_address", PII_IP_ADDRESS_PATTERN, "[IP_ADDR]"),
+        RedactionRule::new("phone", PII_PHONE_PATTERN, "[PHONE]"),
     ]
 }
 
 /// Apply redaction rules to a text, returning the redacted version.
 pub fn redact_pii(text: &str, rules: &[RedactionRule]) -> String {
-    let mut result = text.to_string();
+    let mut result = Cow::Borrowed(text);
     for rule in rules {
-        if let Ok(re) = regex::Regex::new(&rule.pattern) {
-            result = re
-                .replace_all(&result, rule.replacement.as_str())
-                .to_string();
+        if let Some((re, required_char)) = builtin_redaction_rule(&rule.pattern) {
+            if required_char.is_none_or(|ch| result.contains(ch)) {
+                result = apply_redaction(result, re, rule.replacement.as_str());
+            }
+        } else if let Some(re) = cached_custom_redaction_regex(&rule.pattern) {
+            result = apply_redaction(result, &re, rule.replacement.as_str());
         }
     }
-    result
+    result.into_owned()
 }
 
 // ---------------------------------------------------------------------------
@@ -859,6 +916,15 @@ impl SessionManager {
             .unwrap_or_default()
     }
 
+    /// Return the number of messages stored for a session without cloning its
+    /// transcript.
+    pub async fn message_count(&self, session_id: &str) -> usize {
+        let sessions = self.sessions.read().await;
+        sessions
+            .get(session_id)
+            .map_or(0, |entry| entry.session.messages.len())
+    }
+
     /// Replace all messages for a session.
     pub async fn replace_messages(&self, session_id: &str, messages: Vec<Message>) -> bool {
         let mut sessions = self.sessions.write().await;
@@ -1270,6 +1336,10 @@ fn session_matches_query(
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_message_count;
+#[cfg(test)]
 mod tests_privacy;
+#[cfg(test)]
+mod tests_redact_regex;
 #[cfg(test)]
 mod tests_store;

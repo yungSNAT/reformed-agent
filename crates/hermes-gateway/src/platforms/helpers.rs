@@ -5,9 +5,29 @@
 //!
 //! Common text manipulation utilities used across platform adapters.
 
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
 use regex::Regex;
 
 use crate::adapter::BasePlatformAdapter;
+
+static URL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"https?://[^\s<>\[\](){}]+").expect("valid regex"));
+static MARKDOWN_IMAGE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"!\[[^\]]*\]\(([^)]+)\)").expect("valid regex"));
+static INLINE_MD_IMAGE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"([ \t]*)!\[([^\]]*)\]\((https?://[^\s)]+)\)([ \t]*)").expect("valid regex")
+});
+static INLINE_HTML_IMAGE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"([ \t]*)<img[^>]*\bsrc=["']?(https?://[^"' >]+)["']?[^>]*>([ \t]*)"#)
+        .expect("valid regex")
+});
+
+const IMAGE_URL_EXTENSIONS: &[&str] = &[
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif", ".heic", ".heif", ".tiff",
+    ".tif",
+];
 
 #[path = "media_markers.rs"]
 mod media_markers;
@@ -235,10 +255,62 @@ pub fn truncate_with_ellipsis(text: &str, max_len: usize) -> String {
     format!("{}...", &truncated[..break_at])
 }
 
+struct MarkdownImageReplacer<'a>(&'a mut Vec<String>);
+
+impl regex::Replacer for MarkdownImageReplacer<'_> {
+    fn replace_append(&mut self, caps: &regex::Captures<'_>, _dst: &mut String) {
+        self.0.push(caps[1].trim().to_string());
+    }
+}
+
+fn is_already_collapsed_ascii(text: &str) -> bool {
+    let mut prev_space = false;
+    for &b in text.as_bytes() {
+        if b >= 0x80 || (b != b' ' && b.is_ascii_whitespace()) {
+            return false;
+        }
+        if b == b' ' {
+            if prev_space {
+                return false;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+    }
+    true
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    let trimmed = text.trim();
+    if is_already_collapsed_ascii(trimmed) {
+        return trimmed.to_string();
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    for word in trimmed.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+fn contains_ascii_case_insensitive(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
 /// Extract all URLs from text.
 pub fn extract_urls(text: &str) -> Vec<String> {
-    let re = Regex::new(r"https?://[^\s<>\[\](){}]+").expect("valid regex");
-    re.find_iter(text).map(|m| m.as_str().to_string()).collect()
+    if !text.contains("://") {
+        return Vec::new();
+    }
+    URL_RE
+        .find_iter(text)
+        .map(|m| m.as_str().to_string())
+        .collect()
 }
 
 /// Extract markdown image links from text.
@@ -247,42 +319,27 @@ pub fn extract_urls(text: &str) -> Vec<String> {
 /// `![alt](url)` are removed from the cleaned text. Normal markdown links
 /// `[text](url)` are preserved.
 pub fn extract_markdown_images(text: &str) -> (String, Vec<String>) {
-    let image_re = Regex::new(r"!\[[^\]]*\]\(([^)]+)\)").expect("valid regex");
+    if !text.contains("![") {
+        return (collapse_whitespace(text), Vec::new());
+    }
     let mut images = Vec::new();
-
-    let cleaned = image_re
-        .replace_all(text, |caps: &regex::Captures| {
-            if let Some(url) = caps.get(1).map(|m| m.as_str().trim()) {
-                images.push(url.to_string());
-            }
-            ""
-        })
-        .to_string();
-
-    let cleaned = cleaned
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .trim()
-        .to_string();
-    (cleaned, images)
+    let cleaned = MARKDOWN_IMAGE_RE.replace_all(text, MarkdownImageReplacer(&mut images));
+    (collapse_whitespace(&cleaned), images)
 }
 
 fn looks_like_image_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    if lower.contains("fal.media")
-        || lower.contains("fal-cdn")
-        || lower.contains("replicate.delivery")
-    {
+    let trimmed = url.trim();
+    let base = trimmed.split('?').next().unwrap_or(trimmed).as_bytes();
+    if IMAGE_URL_EXTENSIONS.iter().any(|ext| {
+        base.len() >= ext.len()
+            && base[base.len() - ext.len()..].eq_ignore_ascii_case(ext.as_bytes())
+    }) {
         return true;
     }
-    let base = lower.split('?').next().unwrap_or(lower.as_str());
-    [
-        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif", ".heic", ".heif",
-        ".tiff", ".tif",
-    ]
-    .iter()
-    .any(|ext| base.ends_with(ext))
+    let bytes = trimmed.as_bytes();
+    contains_ascii_case_insensitive(bytes, b"fal.media")
+        || contains_ascii_case_insensitive(bytes, b"fal-cdn")
+        || contains_ascii_case_insensitive(bytes, b"replicate.delivery")
 }
 
 /// Download a remote media URL into memory while enforcing the gateway media cap.
@@ -366,49 +423,70 @@ pub async fn download_media_url_with_limit(
 /// Returns `(cleaned_text, images)` where matched image tags are removed from
 /// the text and captured in `images`. Punctuation left alone by a removed image is dropped.
 /// The rest keeps its line breaks and indentation, and text without an image is returned as is.
-fn inline_image_gap(before: &str, after: &str) -> String {
-    if before.is_empty() { after } else { before }.to_string()
+fn inline_image_gap<'a>(before: &'a str, after: &'a str) -> &'a str {
+    if before.is_empty() {
+        after
+    } else {
+        before
+    }
 }
 
-fn strip_html_inline_images(text: &str, images: &mut Vec<InlineImageRef>) -> String {
-    let html_re =
-        Regex::new(r#"([ \t]*)<img[^>]*\bsrc=["']?(https?://[^"' >]+)["']?[^>]*>([ \t]*)"#)
-            .expect("valid regex");
-    html_re
-        .replace_all(text, |caps: &regex::Captures| {
-            let url = &caps[2];
-            if looks_like_image_url(url) {
-                images.push(InlineImageRef {
-                    url: url.to_string(),
-                    alt_text: None,
-                });
-                inline_image_gap(&caps[1], &caps[3])
-            } else {
-                caps[0].to_string()
-            }
-        })
-        .to_string()
+struct InlineMdImageReplacer<'a>(&'a mut Vec<InlineImageRef>);
+
+impl regex::Replacer for InlineMdImageReplacer<'_> {
+    fn replace_append(&mut self, caps: &regex::Captures<'_>, dst: &mut String) {
+        let url = &caps[3];
+        if looks_like_image_url(url) {
+            let alt = caps[2].trim();
+            self.0.push(InlineImageRef {
+                url: url.to_string(),
+                alt_text: (!alt.is_empty()).then(|| alt.to_string()),
+            });
+            dst.push_str(inline_image_gap(&caps[1], &caps[4]));
+        } else {
+            dst.push_str(&caps[0]);
+        }
+    }
+}
+
+struct InlineHtmlImageReplacer<'a>(&'a mut Vec<InlineImageRef>);
+
+impl regex::Replacer for InlineHtmlImageReplacer<'_> {
+    fn replace_append(&mut self, caps: &regex::Captures<'_>, dst: &mut String) {
+        let url = &caps[2];
+        if looks_like_image_url(url) {
+            self.0.push(InlineImageRef {
+                url: url.to_string(),
+                alt_text: None,
+            });
+            dst.push_str(inline_image_gap(&caps[1], &caps[3]));
+        } else {
+            dst.push_str(&caps[0]);
+        }
+    }
+}
+
+fn strip_html_inline_images<'a>(text: &'a str, images: &mut Vec<InlineImageRef>) -> Cow<'a, str> {
+    if !text.contains("<img") {
+        return Cow::Borrowed(text);
+    }
+    INLINE_HTML_IMAGE_RE.replace_all(text, InlineHtmlImageReplacer(images))
 }
 
 pub fn extract_inline_images(text: &str) -> (String, Vec<InlineImageRef>) {
-    let md_re =
-        Regex::new(r"([ \t]*)!\[([^\]]*)\]\((https?://[^\s)]+)\)([ \t]*)").expect("valid regex");
-    let mut images: Vec<InlineImageRef> = Vec::new();
-    let without_md = md_re
-        .replace_all(text, |caps: &regex::Captures| {
-            let url = &caps[3];
-            if looks_like_image_url(url) {
-                let alt = caps[2].trim();
-                images.push(InlineImageRef {
-                    url: url.to_string(),
-                    alt_text: (!alt.is_empty()).then(|| alt.to_string()),
-                });
-                inline_image_gap(&caps[1], &caps[4])
-            } else {
-                caps[0].to_string()
-            }
-        })
-        .to_string();
+    if !text.contains("://") {
+        return (text.to_string(), Vec::new());
+    }
+    let has_md = text.contains("![");
+    if !has_md && !text.contains("<img") {
+        return (text.to_string(), Vec::new());
+    }
+    let mut images = Vec::new();
+    let without_md = if has_md {
+        INLINE_MD_IMAGE_RE.replace_all(text, InlineMdImageReplacer(&mut images))
+    } else {
+        Cow::Borrowed(text)
+    };
     let without_html = strip_html_inline_images(&without_md, &mut images);
 
     if images.is_empty() {
@@ -1014,3 +1092,7 @@ mod tests {
         assert!(err.to_string().contains("Failed to write temp image file"));
     }
 }
+
+#[cfg(test)]
+#[path = "helpers_regex_tests.rs"]
+mod regex_tests;

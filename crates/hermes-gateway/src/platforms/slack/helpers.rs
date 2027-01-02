@@ -5,7 +5,21 @@
 // Utility functions
 // ---------------------------------------------------------------------------
 
+use std::collections::VecDeque;
+use std::sync::{LazyLock, RwLock};
+
 use super::*;
+
+const SLACK_MENTION_CACHE_CAPACITY: usize = 64;
+
+struct CachedSlackMentionPatterns {
+    configured: Vec<String>,
+    env_fallback: Option<Option<String>>,
+    compiled: Arc<[Regex]>,
+}
+
+static SLACK_MENTION_PATTERN_CACHE: LazyLock<RwLock<VecDeque<CachedSlackMentionPatterns>>> =
+    LazyLock::new(|| RwLock::new(VecDeque::new()));
 
 pub(super) fn reactions_toggle_enabled(raw: Option<&str>, default_enabled: bool) -> bool {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
@@ -213,21 +227,15 @@ pub(super) fn parse_slack_mention_pattern_values(raw: &str) -> Vec<String> {
         .collect()
 }
 
-fn slack_mention_pattern_sources(configured: &[String]) -> Vec<String> {
-    let mut patterns: Vec<String> = configured
+fn parse_configured_slack_patterns(configured: &[String]) -> Vec<String> {
+    configured
         .iter()
         .flat_map(|pattern| parse_slack_mention_pattern_values(pattern))
-        .collect();
-    if patterns.is_empty() {
-        if let Ok(raw) = std::env::var("SLACK_MENTION_PATTERNS") {
-            patterns = parse_slack_mention_pattern_values(&raw);
-        }
-    }
-    patterns
+        .collect()
 }
 
-pub(super) fn compile_slack_mention_patterns(configured: &[String]) -> Vec<Regex> {
-    slack_mention_pattern_sources(configured)
+fn compile_slack_regex_list(sources: Vec<String>) -> Vec<Regex> {
+    sources
         .into_iter()
         .filter_map(
             |pattern| match RegexBuilder::new(&pattern).case_insensitive(true).build() {
@@ -241,13 +249,99 @@ pub(super) fn compile_slack_mention_patterns(configured: &[String]) -> Vec<Regex
         .collect()
 }
 
+fn lookup_cached_slack_patterns(
+    configured: &[String],
+    env_cache: &mut Option<Option<String>>,
+    read_env: &mut impl FnMut() -> Option<String>,
+) -> Option<Arc<[Regex]>> {
+    let cache = SLACK_MENTION_PATTERN_CACHE
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let entry = cache
+        .iter()
+        .find(|entry| entry.configured.as_slice() == configured)?;
+    match &entry.env_fallback {
+        None => Some(Arc::clone(&entry.compiled)),
+        Some(expected_env) => {
+            let current_env = env_cache.get_or_insert_with(read_env);
+            (expected_env == current_env).then(|| Arc::clone(&entry.compiled))
+        }
+    }
+}
+
+fn store_cached_slack_patterns(
+    configured: &[String],
+    env_fallback: Option<Option<String>>,
+    compiled: Arc<[Regex]>,
+) {
+    let mut cache = SLACK_MENTION_PATTERN_CACHE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.retain(|entry| entry.configured.as_slice() != configured);
+    if cache.len() >= SLACK_MENTION_CACHE_CAPACITY {
+        cache.pop_front();
+    }
+    cache.push_back(CachedSlackMentionPatterns {
+        configured: configured.to_vec(),
+        env_fallback,
+        compiled,
+    });
+}
+
+fn cached_slack_mention_patterns_with(
+    configured: &[String],
+    mut read_env: impl FnMut() -> Option<String>,
+) -> Arc<[Regex]> {
+    let mut env_cache = None;
+    if let Some(compiled) = lookup_cached_slack_patterns(configured, &mut env_cache, &mut read_env)
+    {
+        return compiled;
+    }
+    let mut sources = parse_configured_slack_patterns(configured);
+    let env_fallback = if sources.is_empty() {
+        let env_val = env_cache.unwrap_or_else(read_env);
+        if let Some(raw) = env_val.as_deref() {
+            sources = parse_slack_mention_pattern_values(raw);
+        }
+        Some(env_val)
+    } else {
+        None
+    };
+    let compiled: Arc<[Regex]> = Arc::from(compile_slack_regex_list(sources));
+    store_cached_slack_patterns(configured, env_fallback, Arc::clone(&compiled));
+    compiled
+}
+
+fn cached_slack_mention_patterns(configured: &[String]) -> Arc<[Regex]> {
+    cached_slack_mention_patterns_with(configured, || std::env::var("SLACK_MENTION_PATTERNS").ok())
+}
+
+#[cfg(test)]
+pub(super) fn compile_slack_mention_patterns(configured: &[String]) -> Vec<Regex> {
+    cached_slack_mention_patterns(configured).to_vec()
+}
+
 pub(super) fn slack_message_matches_mention_patterns(text: &str, configured: &[String]) -> bool {
     if text.trim().is_empty() {
         return false;
     }
-    compile_slack_mention_patterns(configured)
+    cached_slack_mention_patterns(configured)
         .iter()
         .any(|pattern| pattern.is_match(text))
+}
+
+fn contains_slack_bot_mention(text: &str, bot_user_id: &str) -> bool {
+    let mut rest = text;
+    while let Some(idx) = rest.find("<@") {
+        let after = &rest[idx + 2..];
+        if let Some(tail) = after.strip_prefix(bot_user_id) {
+            if tail.starts_with('>') {
+                return true;
+            }
+        }
+        rest = after;
+    }
+    false
 }
 
 pub(super) fn slack_message_is_addressed(
@@ -256,7 +350,7 @@ pub(super) fn slack_message_is_addressed(
     mention_patterns: &[String],
 ) -> bool {
     if let Some(bot_user_id) = bot_user_id.map(str::trim).filter(|s| !s.is_empty()) {
-        if text.contains(&format!("<@{bot_user_id}>")) {
+        if contains_slack_bot_mention(text, bot_user_id) {
             return true;
         }
     }
@@ -320,3 +414,7 @@ pub(super) fn slack_image_url_blocks(
     let fallback = caption.unwrap_or(image_url).to_string();
     (serde_json::Value::Array(blocks), fallback)
 }
+
+#[cfg(test)]
+#[path = "helpers_mention_tests.rs"]
+mod mention_tests;

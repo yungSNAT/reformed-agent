@@ -115,7 +115,7 @@ impl Gateway {
         let key = self
             .session_manager
             .compose_session_key(platform, chat_id, user_id);
-        self.session_manager.get_messages(&key).await.len()
+        self.session_manager.message_count(&key).await
     }
 
     /// Effective model for a composed platform/chat/user session, including

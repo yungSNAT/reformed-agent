@@ -390,12 +390,13 @@ impl TelegramAdapter {
     }
 
     pub(super) fn matches_mention_pattern(&self, msg: &TelegramMessage) -> bool {
+        if self.compiled_mention_patterns.is_empty() {
+            return false;
+        }
         let text = msg.text.as_deref().or(msg.caption.as_deref()).unwrap_or("");
-        self.config.mention_patterns.iter().any(|pattern| {
-            regex::Regex::new(pattern)
-                .map(|re| re.is_match(text))
-                .unwrap_or(false)
-        })
+        self.compiled_mention_patterns
+            .iter()
+            .any(|re| re.is_match(text))
     }
 
     pub(super) fn outgoing_text_for_parse_mode(
@@ -413,3 +414,7 @@ impl TelegramAdapter {
     // Sending messages
     // -----------------------------------------------------------------------
 }
+
+#[cfg(test)]
+#[path = "message_routing_mention_tests.rs"]
+mod mention_tests;

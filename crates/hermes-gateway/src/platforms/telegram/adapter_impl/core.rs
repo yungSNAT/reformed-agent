@@ -37,10 +37,16 @@ impl TelegramAdapter {
 
         let client = Self::build_client(&base, &config.fallback_ips)?;
         let api_base = format!("https://api.telegram.org/bot{}", config.token);
+        let compiled_mention_patterns = config
+            .mention_patterns
+            .iter()
+            .filter_map(|pattern| regex::Regex::new(pattern).ok())
+            .collect();
 
         Ok(Self {
             base,
             config,
+            compiled_mention_patterns,
             learned_bot_username: OnceLock::new(),
             client,
             api_base,

@@ -851,6 +851,8 @@ type ApprovalCard = (String, String, i64);
 pub struct TelegramAdapter {
     base: BasePlatformAdapter,
     config: TelegramConfig,
+    /// Precompiled valid wake-word regexes from `config.mention_patterns`.
+    compiled_mention_patterns: Vec<regex::Regex>,
     /// The bot's name as Telegram reports it, asked for before the first poll.
     learned_bot_username: OnceLock<String>,
     client: Client,
