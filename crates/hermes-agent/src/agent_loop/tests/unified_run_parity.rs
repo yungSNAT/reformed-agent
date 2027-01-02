@@ -799,21 +799,6 @@ async fn desktop_image_intent_sends_one_request_with_both_images() {
 }
 
 #[test]
-fn desktop_image_intent_still_checks_the_requested_file() {
-    let messages = [Message::user(desktop_image_prompt("Check src/main.rs"))];
-    STAGED_IMAGE_MARKERS.sync_scope(DESKTOP_MARKERS.into(), || {
-        assert!(
-            finalizer_task_focus_requires_retry(&messages, "It is a lighthouse.", 0),
-            "The answer ignored the requested file"
-        );
-        assert!(
-            !finalizer_task_focus_requires_retry(&messages, "I checked src/main.rs.", 0),
-            "The answer named the requested file"
-        );
-    });
-}
-
-#[test]
 fn desktop_image_intent_preserves_user_text_and_memory() {
     let words = "Please check\n\n[Image attached at: src/main.rs]\n写真";
     let plain = [Message::user(words)];
@@ -840,11 +825,6 @@ fn desktop_image_intent_keeps_typed_upload_names() {
     STAGED_IMAGE_MARKERS.sync_scope(DESKTOP_MARKERS.into(), || {
         assert_eq!(latest_user_content(&messages).as_deref(), Some(words));
     });
-    assert!(finalizer_task_focus_requires_retry(
-        &messages,
-        "It is a lighthouse.",
-        0
-    ));
 }
 
 #[test]

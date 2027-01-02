@@ -215,32 +215,10 @@ mod coverage_agent_loop_part5 {
                 .unwrap();
             assert!(int_res.interrupted);
 
-            // Deep-audit objective guard + objective runtime ledger append failure (both run & run_stream)
+            // Objective runtime ledger append failure (both run & run_stream)
             let ledger_home = tempfile::tempdir().unwrap();
             std::fs::write(ledger_home.path().join("alpha"), "not-a-dir").unwrap();
-            let deep_reply = [
-                "PATCH_VERIFIED:",
-                "- path=/tmp/a.rs exists_now=true",
-                "- path=/tmp/b.rs exists_now=true",
-                "ANALYTICS_VERIFIED:",
-                "- objective_state=flat metric=+0.00 SOL",
-                "DEEP_AUDIT_VERIFIED:",
-                "- scope_complete=true",
-                "- workstream=ingestion status=complete evidence(file=/tmp/a.rs cmd=rg -n ingest src)",
-                "- workstream=strategy status=complete evidence(file=/tmp/b.rs cmd=sed -n 1,220p src/strategy.rs)",
-                "- workstream=execution status=complete evidence(file=/tmp/c.rs cmd=cargo test -p hermes-agent)",
-                "- file=/tmp/a.rs",
-                "- file=/tmp/b.rs",
-                "- file=/tmp/c.rs",
-                "- file=/tmp/d.rs",
-                "- file=/tmp/e.rs",
-                "- cmd=rg -n objective src",
-                "- cmd=sed -n 1,220p src/main.rs",
-                "- cmd=cargo test -p hermes-agent",
-                "- unknowns=1",
-                "- blockers=none",
-            ]
-            .join("\n");
+            let reply = "objective_state=flat\npath=fixture.md\ncmd=fixture-check";
             for streaming in [false, true] {
                 let mut cfg = base_cfg(ledger_home.path());
                 cfg.stored_system_prompt = Some(format!(
@@ -253,7 +231,7 @@ mod coverage_agent_loop_part5 {
                     cfg,
                     Arc::new(ToolRegistry::new()),
                     QueueProvider::from_responses(vec![Ok(resp(
-                        Some(&deep_reply),
+                        Some(reply),
                         None,
                         Some("stop"),
                     ))]),

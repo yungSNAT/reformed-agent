@@ -272,10 +272,10 @@ mod coverage_agent_loop_part4 {
                 assert!(res.finished_naturally);
             }
 
-            // 3) Cost guard warning (non-openai -> no degrade model) + deep audit retry + ledger append failure
+            // 3) Cost guard warning (non-openai -> no degrade model) + ledger append failure
             let file_home = home.path().join("ledger_file");
             std::fs::write(&file_home, "x").unwrap();
-            let pass_early = "REPO_RESEARCH_PLAN: blocked\nblocker: none\nfile=Cargo.toml cmd=rg confidence=high";
+            let plain_reply = "objective_state=flat\npath=fixture.md\ncmd=fixture-check";
             for streaming in [false, true] {
                 let mut cfg = base_cfg(&file_home);
                 cfg.max_turns = 8;
@@ -283,7 +283,7 @@ mod coverage_agent_loop_part4 {
                 cfg.provider = Some("anthropic".into());
                 cfg.max_cost_usd = Some(10.0);
                 cfg.cost_guard_degrade_at_ratio = 0.0001;
-                let mut r1 = resp(Some(pass_early), None, Some("stop"));
+                let mut r1 = resp(Some(plain_reply), None, Some("stop"));
                 r1.usage = Some(UsageStats {
                     prompt_tokens: 1000,
                     completion_tokens: 100,
@@ -291,12 +291,7 @@ mod coverage_agent_loop_part4 {
                     estimated_cost: Some(0.05),
                     ..Default::default()
                 });
-                let deep_ok = "PATCH_VERIFIED:\n- path=/tmp/a.rs exists_now=true\n- path=/tmp/b.rs exists_now=true\nANALYTICS_VERIFIED:\n- objective_state=flat metric=+0.00 SOL\nDEEP_AUDIT_VERIFIED:\n- scope_complete=true\n- workstream=ingestion status=complete evidence(file=/tmp/a.rs cmd=rg -n ingest src)\n- workstream=strategy status=complete evidence(file=/tmp/b.rs cmd=sed -n 1,220p src/strategy.rs)\n- workstream=execution status=complete evidence(file=/tmp/c.rs cmd=cargo test -p hermes-agent objective_guard)\n- file=/tmp/a.rs\n- file=/tmp/b.rs\n- file=/tmp/c.rs\n- file=/tmp/d.rs\n- file=/tmp/e.rs\n- cmd=rg -n objective src\n- cmd=sed -n 1,220p src/main.rs\n- cmd=cargo test -p hermes-agent objective_guard\n- unknowns=1\n- blockers=none";
-                let provider = QueueProvider::from_responses(vec![
-                    Ok(r1),
-                    Ok(resp(Some(deep_ok), None, Some("stop"))),
-                    Ok(resp(Some(deep_ok), None, Some("stop"))),
-                ]);
+                let provider = QueueProvider::from_responses(vec![Ok(r1)]);
                 let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider);
                 let msgs = vec![
                     Message::system(format!("{SESSION_OBJECTIVE_PREFIX} improve solana pnl")),

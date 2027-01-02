@@ -498,10 +498,10 @@ async fn a_steer_during_an_answer_the_loop_rejects_reaches_the_retry() {
                     }],
                 ),
                 2 => {
-                    // Sent whilst the model writes an answer that names none of
-                    // the user's anchors, so the loop asks for it again.
+                    // Sent whilst the model promises to act without acting, so
+                    // the loop asks for the action again.
                     self.interrupt.steer("prefer the simpler fix");
-                    Message::assistant("done")
+                    Message::assistant("I will fix src/main.rs shortly.")
                 }
                 _ => Message::assistant("Re-issued: src/main.rs is fixed"),
             };

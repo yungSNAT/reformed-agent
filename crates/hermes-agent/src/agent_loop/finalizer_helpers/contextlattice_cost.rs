@@ -1,6 +1,35 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+fn detect_contextlattice_connect_intent(messages: &[Message]) -> bool {
+    let Some(last_user) = messages
+        .iter()
+        .rev()
+        .find(|m| matches!(m.role, hermes_core::MessageRole::User))
+        .and_then(|m| m.content.as_deref())
+    else {
+        return false;
+    };
+    let lower = last_user.to_ascii_lowercase();
+    if !lower.contains("contextlattice") {
+        return false;
+    }
+    [
+        "connect",
+        "connection",
+        "configure",
+        "setup",
+        "set up",
+        "verify",
+        "harden",
+        "probe",
+        "integrat",
+        "health",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 fn contextlattice_connect_system_hint(messages: &[Message]) -> Option<String> {
     if !detect_contextlattice_connect_intent(messages) {
         return None;
@@ -33,7 +62,7 @@ fn contextlattice_intelligence_system_hint(
         return None;
     }
 
-    let objective_active = objective_guard_policy(messages).0;
+    let objective_active = objective_mode_active(messages);
     let repo_intent = detect_repo_review_intent(messages);
     let connect_intent = detect_contextlattice_connect_intent(messages);
     if !(objective_active || repo_intent || connect_intent) {

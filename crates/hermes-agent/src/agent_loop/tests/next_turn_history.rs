@@ -147,18 +147,27 @@ async fn each_turn_sends_one_prompt_and_one_copy_of_its_hints() {
 #[tokio::test]
 async fn obsolete_hints_are_removed_and_prefill_hints_are_not_duplicated() {
     let home = tempfile::tempdir().unwrap();
-    let web_hint = web_research_system_hint(&[Message::user("search the web")], &[]).unwrap();
-    let (_, history) = next_turn(config(&home), Vec::new(), "search the web", false).await;
+    let connect_hint = contextlattice_connect_system_hint(&[Message::user(
+        "connect to contextlattice and verify health",
+    )])
+    .unwrap();
+    let (_, history) = next_turn(
+        config(&home),
+        Vec::new(),
+        "connect to contextlattice and verify health",
+        false,
+    )
+    .await;
     assert_eq!(
         count(&history, |m| m.content.as_deref()
-            == Some(web_hint.as_str())),
+            == Some(connect_hint.as_str())),
         1
     );
 
     let (next_req, _) = next_turn(config(&home), history, "plain follow-up", false).await;
     assert_eq!(
         count(&next_req, |m| m.content.as_deref()
-            == Some(web_hint.as_str())),
+            == Some(connect_hint.as_str())),
         0
     );
 

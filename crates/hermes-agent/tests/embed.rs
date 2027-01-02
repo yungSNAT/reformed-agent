@@ -306,50 +306,6 @@ fn an_embedded_agent_expands_no_file_reference() {
 }
 
 #[test]
-fn an_embedded_agent_runs_no_claim_verifier_unless_the_host_turns_isolation_off() {
-    let mut env = EnvGuard::new();
-    let state = user_state();
-    env.enter(&state);
-    env.set("HERMES_CLAIM_VERIFIER_ENABLED", "1");
-    let contract = "Finalizer evidence contract";
-    let ask = |isolated: bool| {
-        let provider = Arc::new(Scripted::answering("Fixed src/lib.rs."));
-        let agent = Agent::builder(provider.clone())
-            .model("scripted")
-            .configure(|c| c.isolated = isolated)
-            .build()
-            .unwrap();
-        block_on(agent.ask("Fix the bug in src/lib.rs.")).unwrap();
-        provider.everything_sent()
-    };
-
-    assert!(!ask(true).contains(contract), "the claim verifier ran");
-    assert!(ask(false).contains(contract), "the control saw no contract");
-}
-
-#[test]
-fn an_embedded_agent_runs_no_repo_research_check_unless_the_host_turns_isolation_off() {
-    let mut env = EnvGuard::new();
-    let state = user_state();
-    env.enter(&state);
-    let contract = "Repo research planning contract failed";
-    let ask = |isolated: bool| {
-        let provider = Arc::new(Scripted::answering("src/lib.rs fails because of a typo."));
-        let agent = Agent::builder(provider.clone())
-            .model("scripted")
-            .tool(add_schema(), add)
-            .configure(|c| c.isolated = isolated)
-            .build()
-            .unwrap();
-        block_on(agent.ask("Audit src/lib.rs and explain why it fails.")).unwrap();
-        provider.everything_sent()
-    };
-
-    assert!(!ask(true).contains(contract), "the repo research check ran");
-    assert!(ask(false).contains(contract), "the control saw no contract");
-}
-
-#[test]
 fn a_host_that_names_a_home_gets_that_homes_soul() {
     let _env = EnvGuard::new();
     let state = user_state();
