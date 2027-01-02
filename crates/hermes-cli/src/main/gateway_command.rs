@@ -353,6 +353,22 @@ async fn run_gateway_with_config(
                 &mut sidecar_tasks,
                 run_cron_webhook_delivery_loop(cron_rx, webhooks_path.clone()),
             );
+            // In the background: a slow server must not hold up the chats, and each turn reads
+            // the registry afresh. Direct mode, as the `mcp` tool's reach follows the CLI's tools.
+            let mcp_config = GatewayConfig {
+                mcp_tool_mode: hermes_config::McpToolMode::Direct,
+                ..config.clone()
+            };
+            let mcp_root = hermes_state_root(&cli);
+            let mcp_registry = tool_registry.clone();
+            spawn_sidecar(&mut sidecar_tasks, async move {
+                hermes_cli::runtime_tool_wiring::connect_configured_mcp_servers(
+                    &mcp_config,
+                    &mcp_root,
+                    &mcp_registry,
+                )
+                .await;
+            });
 
             gateway.enable_reply_recovery(&hermes_state_root(&cli), process_pid_is_alive);
             register_gateway_adapters(&config, gateway.clone(), &mut sidecar_tasks).await?;

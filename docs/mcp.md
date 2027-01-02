@@ -20,6 +20,8 @@ reformed mcp test remote-api
 
 The CLI keeps `mcp_servers.json` and `config.yaml` synchronized under the Hermes home directory.
 
+`reformed chat` connects to these servers when a session starts. `reformed gateway run` connects to them in the background after it starts and offers their tools in chat turns, as far as the platform's toolsets allow; restart the gateway after changing the list. Cron jobs do not get MCP tools, whether the gateway or `reformed cron run` runs them.
+
 Equivalent JSON shape:
 
 ```json
@@ -137,7 +139,7 @@ Index cards leave out the input schema. When `truncated` is true, inspect the to
 
 If a full search or inspection exceeds the result limit, request one tool at a time. A single definition can exceed the limit so you can retrieve the entire schema. The gateway rejects oversized batches before sending any definitions.
 
-The tool list then stays byte-identical whichever servers connect in time, fail or send `tools/list_changed`, so the provider's prompt cache keeps hitting. The gateway reaches only the MCP tools direct mode would list for the CLI: `tools_config.disabled`, `agent.disabled_toolsets` and custom `platform_toolsets` apply, `/tools enable|disable` and `/reload` update its reach, and disabling `mcp` itself leaves it nothing to reach. A tool policy allowlist must allow `mcp` as well as the MCP tools. The mode covers the servers in `config.yaml`; servers an ACP client passes keep direct mode. Hooks and progress lines name the `mcp` tool, not the MCP tool it calls.
+The tool list then stays byte-identical whichever servers connect in time, fail or send `tools/list_changed`, so the provider's prompt cache keeps hitting. The gateway reaches only the MCP tools direct mode would list for the CLI: `tools_config.disabled`, `agent.disabled_toolsets` and custom `platform_toolsets` apply, `/tools enable|disable` and `/reload` update its reach, and disabling `mcp` itself leaves it nothing to reach. A tool policy allowlist must allow `mcp` as well as the MCP tools. The mode covers the servers in `config.yaml`; servers an ACP client passes keep direct mode, and so do chat turns through `reformed gateway run`. Hooks and progress lines name the `mcp` tool, not the MCP tool it calls.
 
 ## Runtime Behavior
 
