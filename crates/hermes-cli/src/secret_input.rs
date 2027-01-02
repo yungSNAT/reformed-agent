@@ -25,6 +25,10 @@ pub fn read_secret_line() -> io::Result<String> {
 pub(crate) fn read_secret(stdin: &mut impl BufRead) -> io::Result<String> {
     // Unit tests pass their own input and must leave the terminal they run in alone.
     let hidden = (!cfg!(test)).then(HiddenTyping::start).flatten();
+    read_secret_with(stdin, hidden)
+}
+
+fn read_secret_with(stdin: &mut impl BufRead, hidden: Option<HiddenTyping>) -> io::Result<String> {
     // Git Bash can give a Windows program pipes, which it cannot stop from showing the keys.
     let shown = io::stdin().is_terminal().then_some("(shown as you type) ");
     let note = hidden.as_ref().map_or(shown, |_| Some("(hidden) "));
@@ -32,7 +36,7 @@ pub(crate) fn read_secret(stdin: &mut impl BufRead) -> io::Result<String> {
     let _ = io::stdout().flush();
 
     let mut line = String::new();
-    let read = stdin.read_line(&mut line);
+    let read = read_input(stdin, hidden.as_ref(), &mut line);
     if hidden.is_some() {
         // A stray Ctrl+Z would otherwise be saved, unseen, as part of the key.
         line.retain(|c| !c.is_control());
@@ -40,10 +44,24 @@ pub(crate) fn read_secret(stdin: &mut impl BufRead) -> io::Result<String> {
     let secret = line.trim();
     if hidden.is_some() {
         drop(hidden);
-        match secret.chars().count() {
-            0 => println!(),
-            count => println!("{count} characters read"),
+        match (read.is_ok(), secret.chars().count()) {
+            (false, _) | (true, 0) => println!(),
+            (true, count) => println!("{count} characters read"),
         }
     }
-    read.map(|_| secret.to_string())
+    read.map(|()| secret.to_string())
+}
+
+fn read_input(
+    stdin: &mut impl BufRead,
+    hidden: Option<&HiddenTyping>,
+    line: &mut String,
+) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(guard) = hidden {
+        *line = unix::read_line_interruptible(guard.fd())?;
+        return Ok(());
+    }
+    let _ = hidden;
+    stdin.read_line(line).map(|_| ())
 }
