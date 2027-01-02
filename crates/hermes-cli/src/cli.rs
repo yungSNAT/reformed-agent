@@ -1044,7 +1044,7 @@ pub struct McpArgs {
     /// URL for add action.
     #[arg(long)]
     pub url: Option<String>,
-    /// Command for stdio server add action.
+    /// Command line for stdio server add action, arguments included.
     #[arg(long)]
     pub command: Option<String>,
     /// Mark this MCP server as supporting parallel tool calls.

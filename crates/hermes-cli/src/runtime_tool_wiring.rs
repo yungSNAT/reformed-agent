@@ -265,11 +265,50 @@ fn wire_clarify_backend(tool_registry: &Arc<ToolRegistry>, backend: Arc<dyn Clar
     );
 }
 
+/// The program and arguments in a server's command line, as
+/// `mcp add --command "npx -y package"` saves it.
+///
+/// A path to an existing program is taken whole, spaces included. Quotes keep
+/// words together, and a backslash is an ordinary character, as in a Windows
+/// path. A line with an unclosed quote is left whole.
+fn split_command_line(line: &str) -> (String, Vec<String>) {
+    let names_a_program = [String::new(), std::env::consts::EXE_SUFFIX.to_string()]
+        .iter()
+        .any(|suffix| Path::new(&format!("{line}{suffix}")).is_file());
+    let words = split_words(line).filter(|_| !names_a_program);
+    let mut words = words.into_iter().flatten();
+    match words.next() {
+        Some(program) => (program, words.collect()),
+        None => (line.to_string(), Vec::new()),
+    }
+}
+
+/// `None` when a quote is not closed.
+fn split_words(line: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    for c in line.chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            None if matches!(c, '"' | '\'') => {
+                quote = Some(c);
+                word.get_or_insert_default();
+            }
+            None if c.is_whitespace() => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    words.extend(word);
+    quote.is_none().then_some(words)
+}
+
 /// Launch configs for the servers listed under `mcp_servers` in config.yaml.
 ///
 /// config.yaml holds each server's URL or command line. `hermes mcp add` also
 /// writes a `mcp_servers.json` record, which alone keeps `args`, `env` and
 /// `enabled`; a same-named record applies only while it names the same target.
+/// A command line with no such `args` is split into program and arguments.
 pub(crate) fn session_mcp_server_configs(
     servers: &[hermes_config::McpServerEntry],
     records: Option<&McpConfig>,
@@ -347,6 +386,13 @@ pub(crate) fn session_mcp_server_configs(
                         config.denied_tools.push(denied.clone());
                     }
                 }
+            }
+        }
+        if config.args.is_empty() {
+            if let Some(line) = config.command.take() {
+                let (program, args) = split_command_line(&line);
+                config.command = Some(program);
+                config.args = args;
             }
         }
         if config.allowed_tools.is_some() || !config.denied_tools.is_empty() {
@@ -868,6 +914,49 @@ mod tests {
                 McpServerConfig::stdio(executable, Vec::new()),
             )]
         );
+    }
+
+    #[test]
+    fn session_mcp_servers_split_a_command_line_without_an_argument_list() {
+        let dir = TempDir::new().expect("temp dir");
+        let program = dir
+            .path()
+            .join(format!("My Server{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&program, b"").expect("write program");
+        // Windows finds the program without its `.exe` too.
+        let spaced = dir.path().join("My Server");
+        let spaced = spaced.to_str().expect("UTF-8 path");
+        let quoted = format!("\"{spaced}\" --stdio");
+
+        for (line, program, args) in [
+            ("npx -y  @scope/server", "npx", vec!["-y", "@scope/server"]),
+            (
+                r"python C:\work\server.py",
+                "python",
+                vec![r"C:\work\server.py"],
+            ),
+            (
+                r#"srv --name="two words" 'say "hi"' """#,
+                "srv",
+                vec!["--name=two words", r#"say "hi""#, ""],
+            ),
+            ("srv --name 'open", "srv --name 'open", vec![]),
+            (quoted.as_str(), spaced, vec!["--stdio"]),
+            (spaced, spaced, vec![]),
+        ] {
+            let record = serde_json::json!({"srv": {"command": line, "env": {"KEY": "v"}}});
+            let records = crate::mcp_config::parse_mcp_config_json(&record.to_string())
+                .expect("valid records");
+            let args: Vec<String> = args.into_iter().map(str::to_string).collect();
+            let expected = McpServerConfig::stdio(program, args);
+            let server = [yaml_server("srv", Some(line), None)];
+
+            let listed = session_mcp_server_configs(&server, None);
+            assert_eq!(listed, [("srv".to_string(), expected.clone())]);
+            let added = session_mcp_server_configs(&server, Some(&records));
+            let expected = expected.with_env("KEY", "v");
+            assert_eq!(added, [("srv".to_string(), expected)]);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
