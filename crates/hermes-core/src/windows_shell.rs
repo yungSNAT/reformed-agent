@@ -103,6 +103,48 @@ fn find_git_sibling_shell(dir: &Path, shell: &str, is_file: fn(&Path) -> bool) -
         })
 }
 
+/// Git Bash's reading of an MSYS path (`/tmp/x`, `/c/x`), or `None` for any other path. Built on
+/// every platform so its tests run everywhere; only Windows uses it.
+pub fn git_bash_path(candidate: &str) -> Option<PathBuf> {
+    if let Some(rest) = candidate
+        .strip_prefix("/tmp")
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+    {
+        return Some(std::env::temp_dir().join(rest.trim_start_matches('/')));
+    }
+    let (drive, rest) = candidate
+        .strip_prefix('/')
+        .and_then(|path| path.split_at_checked(1))
+        .filter(|(drive, rest)| {
+            drive.as_bytes()[0].is_ascii_alphabetic() && (rest.is_empty() || rest.starts_with('/'))
+        })?;
+    Some(PathBuf::from(format!(
+        "{}:/{}",
+        drive.to_ascii_uppercase(),
+        rest.trim_start_matches('/')
+    )))
+}
+
+/// A path as a tool call names it, for this machine's file system. On Windows
+/// the terminal tool runs Git Bash, so a file tool must read `/tmp/x`, `/c/x`
+/// and `~\x` as that shell does; Windows would look for them on the current
+/// drive or in a folder named `~`. Other paths stay as they are.
+pub fn host_path(path: &str) -> Cow<'_, str> {
+    host_path_on(path, cfg!(windows))
+}
+
+fn host_path_on(path: &str, windows: bool) -> Cow<'_, str> {
+    if !windows {
+        return Cow::Borrowed(path);
+    }
+    if let Some(rest) = path.strip_prefix(r"~\") {
+        return Cow::Owned(format!("~/{rest}"));
+    }
+    git_bash_path(path).map_or(Cow::Borrowed(path), |found| {
+        Cow::Owned(found.to_string_lossy().into_owned())
+    })
+}
+
 /// A `PATH` entry without the quotes Windows allows around one.
 pub fn unquote_path_entry(entry: &str) -> Cow<'_, str> {
     if entry.contains('"') {
@@ -192,6 +234,39 @@ mod tests {
 
     fn find_sh(path: &str) -> io::Result<String> {
         posix_shell_in("/unused", path, Some(';'), Path::is_file)
+    }
+
+    #[test]
+    fn git_bash_paths_name_the_drive_or_the_temporary_directory() {
+        let temp = std::env::temp_dir();
+        assert_eq!(git_bash_path("/tmp/x.sh"), Some(temp.join("x.sh")));
+        assert_eq!(git_bash_path("/tmp"), Some(temp.join("")));
+        assert_eq!(
+            git_bash_path("/c/Users/me/x.sh"),
+            Some(PathBuf::from("C:/Users/me/x.sh"))
+        );
+        assert_eq!(git_bash_path("/d"), Some(PathBuf::from("D:/")));
+        for other in ["/tmpx", "/cd/x", "/1/x", "/", "c/x", ""] {
+            assert_eq!(git_bash_path(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn tool_paths_follow_git_bash_only_on_windows() {
+        let temp = std::env::temp_dir().join("x.sh");
+        for (path, windows) in [
+            ("/tmp/x.sh", temp.to_str().expect("UTF-8 temp dir")),
+            ("/c/Users/me", "C:/Users/me"),
+            (r"~\notes\a.txt", r"~/notes\a.txt"),
+            ("~/a.txt", "~/a.txt"),
+            ("~", "~"),
+            (r"C:\a.txt", r"C:\a.txt"),
+            ("src/a.txt", "src/a.txt"),
+        ] {
+            assert_eq!(host_path_on(path, true), windows);
+            assert_eq!(host_path_on(path, false), path);
+            assert_eq!(host_path(path), host_path_on(path, cfg!(windows)));
+        }
     }
 
     #[test]

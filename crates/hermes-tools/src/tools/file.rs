@@ -1518,8 +1518,9 @@ mod tests {
             .execute(json!({"path": "/tmp/test.txt"}))
             .await
             .unwrap();
-        // The backend is given the absolute path, which on Windows names a drive.
-        let path = std::path::absolute("/tmp/test.txt").unwrap();
+        // The backend is given the absolute path, which on Windows is Git Bash's `/tmp`.
+        let path = hermes_core::windows_shell::host_path("/tmp/test.txt");
+        let path = std::path::absolute(&*path).unwrap();
         assert_eq!(result, format!("contents of {}", path.display()));
     }
 

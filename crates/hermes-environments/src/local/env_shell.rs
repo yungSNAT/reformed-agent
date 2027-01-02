@@ -197,8 +197,10 @@ async fn missing_workdir_error(path: &std::path::Path) -> Option<String> {
 }
 
 /// Where the local backend looks for `input`: `~` is a home folder, and a relative path starts at
-/// `TERMINAL_CWD` or, without it, stays relative to this process's folder.
+/// `TERMINAL_CWD` or, without it, stays relative to this process's folder. On Windows a Git Bash
+/// path (`/c/x`, `/tmp/x`) names the file that the terminal finds there.
 pub fn resolve_path(input: &str) -> Result<PathBuf, AgentError> {
+    let input = &*hermes_core::windows_shell::host_path(input);
     if !input.starts_with('~') {
         let path = PathBuf::from(input);
         if path.is_absolute() {
