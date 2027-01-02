@@ -160,4 +160,4 @@ Leaving topics out of `allowed_users` blocks inbound messages only whilst `GATEW
 
 **Connected but no messages** — Check that `platforms.ntfy.allowed_users` includes the topic name itself. With ntfy's identity model, the topic IS the user.
 
-**Reconnects every 60s** — The stream keepalive default is 55s; ntfy may have intermittent network issues. The adapter applies exponential backoff (2 → 5 → 10 → 30 → 60s) and resets to 0 once a stream stays alive ≥60s.
+**Keeps reconnecting** — The adapter reconnects when nothing, not even a keepalive, has arrived for 90s (`stream_timeout_secs`), or when the connection breaks. It applies exponential backoff (2 → 5 → 10 → 30 → 60s) and resets to 0 once a stream stays alive ≥60s. After a reconnect it also asks the server for the messages sent in between, so they arrive if the server caches messages (ntfy.sh does).

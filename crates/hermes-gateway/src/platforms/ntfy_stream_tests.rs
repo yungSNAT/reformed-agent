@@ -53,10 +53,11 @@ async fn notification_stream_preserves_utf8_at_an_http_chunk_boundary() {
         }
         response.write_all(b"0\r\n\r\n").await.unwrap();
     };
+    let mut progress = StreamProgress::default();
     let (_, consumed) = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(
             listener_response,
-            NtfyAdapter::consume_stream(adapter.inner.clone())
+            NtfyAdapter::consume_stream(adapter.inner.clone(), &mut progress)
         )
     })
     .await
@@ -89,9 +90,11 @@ async fn notification_stream_reports_authentication_and_connection_failures() {
             .mount(&server)
             .await;
         let adapter = local_stream_adapter(server.uri());
-        let error = NtfyAdapter::consume_stream(adapter.inner.clone())
+        let mut progress = StreamProgress::default();
+        let error = NtfyAdapter::consume_stream(adapter.inner.clone(), &mut progress)
             .await
             .unwrap_err();
+        assert!(progress.opened_at.is_none());
         assert_eq!(matches!(error, GatewayError::Auth(_)), status == 401);
         assert_eq!(
             matches!(error, GatewayError::ConnectionFailed(_)),
@@ -258,4 +261,87 @@ async fn notification_publish_preserves_captions_and_bounds_payloads_and_errors(
         .await
         .unwrap();
     server.verify().await;
+}
+
+/// Accepts one subscription, sends each line after its pause, and returns the request line.
+/// The connection stays open until the client closes it.
+async fn serve_stream(listener: &tokio::net::TcpListener, lines: &[(u64, &str)]) -> String {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let (socket, _) = listener.accept().await.unwrap();
+    let mut socket = BufReader::new(socket);
+    let mut request = String::new();
+    while !request.ends_with("\r\n\r\n") {
+        assert!(socket.read_line(&mut request).await.unwrap() > 0);
+    }
+    let response = socket.get_mut();
+    response
+        .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    for (pause_ms, line) in lines {
+        tokio::time::sleep(Duration::from_millis(*pause_ms)).await;
+        response.write_all(line.as_bytes()).await.unwrap();
+        response.write_all(b"\n").await.unwrap();
+    }
+    let _ = socket.read(&mut [0; 1]).await;
+    request.lines().next().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn notification_stream_outlives_its_timeout_whilst_keepalives_arrive() {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let mut adapter = local_stream_adapter(format!("http://{}", listener.local_addr().unwrap()));
+    Arc::get_mut(&mut adapter.inner)
+        .unwrap()
+        .config
+        .stream_timeout_secs = 1;
+    let (tx, mut rx) = mpsc::channel(4);
+    adapter.set_inbound_sender(tx).await;
+    adapter.inner.base.mark_running();
+    let keepalive = r#"{"event":"keepalive","time":1700000000}"#;
+    let lines = [
+        (0, keepalive),
+        (600, keepalive),
+        (600, keepalive),
+        (
+            600,
+            r#"{"event":"message","id":"late","time":1700000007,"message":"late"}"#,
+        ),
+        // A server may leave the time out.
+        (0, r#"{"event":"keepalive"}"#),
+    ];
+    let mut progress = StreamProgress::default();
+    let (first, second) = tokio::time::timeout(Duration::from_secs(20), async {
+        let (first, error) = tokio::join!(
+            serve_stream(&listener, &lines),
+            NtfyAdapter::consume_stream(adapter.inner.clone(), &mut progress)
+        );
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("nothing received for 1 s"), "{error}");
+        assert!(progress.opened_at.unwrap().elapsed() >= Duration::from_millis(1800));
+        let (second, _) = tokio::join!(
+            serve_stream(&listener, &[]),
+            NtfyAdapter::consume_stream(adapter.inner.clone(), &mut progress)
+        );
+        (first, second)
+    })
+    .await
+    .expect("a silent stream ends");
+    assert_eq!(rx.try_recv().unwrap().text, "late");
+    assert_eq!(first, "GET /hermes-in/json?poll=false HTTP/1.1");
+    assert_eq!(
+        second,
+        "GET /hermes-in/json?poll=false&since=1700000007 HTTP/1.1"
+    );
+}
+
+#[test]
+fn only_a_stream_that_lived_a_minute_starts_the_delays_again() {
+    assert_eq!(reconnect_step(3, Duration::ZERO), 3);
+    assert_eq!(reconnect_step(3, Duration::from_secs(59)), 3);
+    assert_eq!(reconnect_step(3, Duration::from_secs(60)), 0);
+    assert_eq!(reconnect_step(3, Duration::from_secs(90)), 0);
 }
