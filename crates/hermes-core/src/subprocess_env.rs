@@ -162,6 +162,7 @@ pub fn hermes_subprocess_env_with_passthrough(
 /// Tier-1 secrets stripped from every managed subprocess, even when provider
 /// credentials are intentionally inherited for a model-driving child.
 pub const SUBPROCESS_ALWAYS_STRIP_KEYS: &[&str] = &[
+    "CHRONOVM_API_KEY",
     "DAYTONA_API_KEY",
     "DINGTALK_CLIENT_SECRET",
     "DISCORD_BOT_TOKEN",
@@ -219,6 +220,7 @@ pub const SUBPROCESS_ENV_BLOCKLIST_EXACT: &[&str] = &[
     "AWS_BEARER_TOKEN_BEDROCK",
     "BF16_API_KEY",
     "BROWSERBASE_PROJECT_ID",
+    "CHRONOVM_API_KEY",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "COHERE_API_KEY",
     "COREWEAVE_API_KEY",

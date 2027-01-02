@@ -11,6 +11,7 @@ default = []
 docker = []
 ssh = []
 daytona = []
+chronovm = ["dep:base64"]
 modal = []
 singularity = []
 
@@ -23,6 +24,7 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 async-trait = { workspace = true }
 reqwest = { workspace = true }
+base64 = { workspace = true, optional = true }
 tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]

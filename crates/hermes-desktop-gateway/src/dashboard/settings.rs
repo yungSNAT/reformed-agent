@@ -193,6 +193,7 @@ fn backend_label(backend: TerminalBackendType) -> &'static str {
         TerminalBackendType::Daytona => "In Daytona (daytona)",
         TerminalBackendType::Modal => "In Modal (modal)",
         TerminalBackendType::Singularity => "In Singularity (singularity)",
+        TerminalBackendType::ChronoVm => "In ChronoVM (chronovm)",
     }
 }
 

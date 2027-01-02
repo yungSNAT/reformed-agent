@@ -103,6 +103,7 @@ default = ["gateway-adapters-all"]
 legacy-cli = []
 otlp = ["hermes-telemetry/otlp"]
 swarms = ["hermes-intelligence/swarms"]
+chronovm = ["hermes-environments/chronovm"]
 gateway-adapters-all = [
     "gateway-telegram",
     "gateway-discord",
@@ -176,8 +177,8 @@ hermes-gateway = { workspace = true }
 hermes-desktop-gateway = { workspace = true }
 hermes-cli-ui = { workspace = true }
 hermes-cron = { workspace = true }
-# Backends that run through a local CLI (docker, ssh, singularity). Modal and
-# Daytona stay off: a configured one refuses to run (manager.rs).
+# Backends that run through a local CLI (docker, ssh, singularity). Modal,
+# Daytona and ChronoVM stay off by default: a configured one refuses to run (manager.rs).
 hermes-environments = { workspace = true, features = ["docker", "ssh", "singularity"] }
 hermes-mcp = { workspace = true }
 hermes-acp = { workspace = true }

@@ -16,6 +16,7 @@ pub enum TerminalBackendType {
     Daytona,
     Modal,
     Singularity,
+    ChronoVm,
 }
 
 impl TerminalBackendType {
@@ -27,6 +28,7 @@ impl TerminalBackendType {
             "daytona" => Some(Self::Daytona),
             "modal" => Some(Self::Modal),
             "singularity" | "apptainer" => Some(Self::Singularity),
+            "chronovm" => Some(Self::ChronoVm),
             _ => None,
         }
     }

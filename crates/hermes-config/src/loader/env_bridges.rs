@@ -85,6 +85,7 @@ fn bridge_terminal_config_to_env(terminal: &TerminalConfig) {
         TerminalBackendType::Daytona => Some("daytona"),
         TerminalBackendType::Modal => Some("modal"),
         TerminalBackendType::Singularity => Some("singularity"),
+        TerminalBackendType::ChronoVm => Some("chronovm"),
     } {
         set_env_if_missing("TERMINAL_ENV", env_val.to_string());
     }
@@ -279,7 +280,7 @@ fn check_terminal_backend_env() -> Result<(), ConfigError> {
     }
     Err(ConfigError::ValidationError(format!(
         "the terminal backend `{name}` (TERMINAL_ENV or TERMINAL_BACKEND) is not one this build \
-         knows: local, docker, ssh, singularity, modal or daytona. Commands are not run on this \
+         knows: local, docker, ssh, singularity, modal, daytona or chronovm. Commands are not run on this \
          machine instead; set one of those or unset the variable."
     )))
 }

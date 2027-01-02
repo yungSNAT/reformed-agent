@@ -2443,7 +2443,7 @@ fn skip_unloadable_config(
         return Err(ConfigError::ValidationError(format!(
             "{source} sets the terminal backend `{name}` but could not be loaded: {err}. \
              Commands are not run on this machine instead; fix it so that it loads, with a \
-             backend this build knows: local, docker, ssh, singularity, modal or daytona."
+             backend this build knows: local, docker, ssh, singularity, modal, daytona or chronovm."
         )));
     }
     tracing::warn!("Failed to load {source}: {err}");

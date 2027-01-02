@@ -20,6 +20,9 @@ use crate::ssh::SshBackend;
 #[cfg(feature = "daytona")]
 use crate::daytona::DaytonaBackend;
 
+#[cfg(feature = "chronovm")]
+use crate::chronovm::ChronoVmBackend;
+
 #[cfg(feature = "modal")]
 use crate::modal::ModalBackend;
 
@@ -40,6 +43,7 @@ impl UnavailableBackend {
             TerminalBackendType::Docker => "docker",
             TerminalBackendType::Ssh => "ssh",
             TerminalBackendType::Daytona => "daytona",
+            TerminalBackendType::ChronoVm => "chronovm",
             TerminalBackendType::Modal => "modal",
             TerminalBackendType::Singularity => "singularity",
         };
@@ -164,6 +168,17 @@ impl BackendManager {
                 )),
                 TerminalBackendType::Daytona,
             ),
+            #[cfg(feature = "chronovm")]
+            TerminalBackendType::ChronoVm => (
+                Arc::new(ChronoVmBackend::new(
+                    None,
+                    None,
+                    None,
+                    config.timeout,
+                    config.max_output_size,
+                )),
+                TerminalBackendType::ChronoVm,
+            ),
             #[cfg(feature = "modal")]
             TerminalBackendType::Modal => (
                 Arc::new(ModalBackend::new(
@@ -244,6 +259,8 @@ impl BackendManager {
             TerminalBackendType::Ssh => {}
             #[cfg(feature = "daytona")]
             TerminalBackendType::Daytona => {}
+            #[cfg(feature = "chronovm")]
+            TerminalBackendType::ChronoVm => {}
             #[cfg(feature = "modal")]
             TerminalBackendType::Modal => {}
             #[cfg(feature = "singularity")]
@@ -316,6 +333,11 @@ mod tests {
                 TerminalBackendType::Daytona,
                 "daytona",
                 cfg!(feature = "daytona"),
+            ),
+            (
+                TerminalBackendType::ChronoVm,
+                "chronovm",
+                cfg!(feature = "chronovm"),
             ),
             (TerminalBackendType::Modal, "modal", cfg!(feature = "modal")),
             (

@@ -108,7 +108,8 @@ pub(crate) fn read_command(path: &str, offset: Option<u64>, limit: Option<u64>) 
     all(unix, test),
     feature = "docker",
     feature = "ssh",
-    feature = "singularity"
+    feature = "singularity",
+    feature = "chronovm"
 ))]
 pub(crate) fn write_command(path: &str, len: usize) -> String {
     let path = quote_path(path);

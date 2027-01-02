@@ -349,6 +349,32 @@ fn vertex_credential_paths_are_stripped_by_default() {
 }
 
 #[test]
+fn chronovm_api_key_is_always_stripped_from_child_environments() {
+    let vars = [
+        ("CHRONOVM_API_KEY", "cvm-synthetic-test"),
+        ("SAFE_VAR", "kept"),
+    ];
+    let stripped_default = build(&vars, false);
+    assert!(!stripped_default.contains_key("CHRONOVM_API_KEY"));
+    assert_eq!(
+        stripped_default.get("SAFE_VAR").map(String::as_str),
+        Some("kept")
+    );
+
+    let stripped_inherited = build(&vars, true);
+    assert!(!stripped_inherited.contains_key("CHRONOVM_API_KEY"));
+    assert_eq!(
+        stripped_inherited.get("SAFE_VAR").map(String::as_str),
+        Some("kept")
+    );
+
+    assert!(should_strip_subprocess_env_key("CHRONOVM_API_KEY", false));
+    assert!(should_strip_subprocess_env_key("CHRONOVM_API_KEY", true));
+    assert_eq!(normalize_env_passthrough_name("CHRONOVM_API_KEY"), None);
+    assert!(!is_forceable_subprocess_env_key("CHRONOVM_API_KEY"));
+}
+
+#[test]
 fn platform_secrets_never_reach_a_child() {
     for key in [
         "DINGTALK_CLIENT_SECRET",
