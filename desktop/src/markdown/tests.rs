@@ -82,6 +82,65 @@ fn renders_headings_paragraphs_quotes_and_thematic_break() {
 }
 
 #[test]
+fn a_command_fenced_on_one_line_stays_in_its_paragraph() {
+    let doc = render_markdown(concat!(
+        "Install it with:\n",
+        "```npm install left-pad```\n",
+        "Then open `config.json`.\n\n",
+        "```cargo run```\n\n",
+        "Done.\n",
+    ));
+    assert_eq!(
+        doc.html,
+        concat!(
+            "<p>Install it with: <code>npm install left-pad</code> ",
+            "Then open <code>config.json</code>.</p>\n",
+            "<p><code>cargo run</code></p>\n<p>Done.</p>",
+        )
+    );
+}
+
+#[test]
+fn a_fence_closes_only_at_a_bare_fence_as_long_as_its_own() {
+    let doc = render_markdown(concat!(
+        "Readme:\n",
+        "````markdown\n",
+        "# Title\n",
+        "```bash\n",
+        "npm start\n",
+        "```\n",
+        "````` not the end\n",
+        "`````  \n",
+        "After.\n",
+    ));
+    assert_eq!(
+        doc.html,
+        concat!(
+            "<p>Readme:</p>\n<pre><code class=\"language-markdown\">",
+            "# Title\n```bash\nnpm start\n```\n````` not the end</code></pre>\n",
+            "<p>After.</p>",
+        )
+    );
+}
+
+#[test]
+fn a_code_span_closes_at_as_many_backticks_as_opened_it() {
+    for (source, html) in [
+        ("`a` b", "<p><code>a</code> b</p>"),
+        ("``a`b`` c", "<p><code>a`b</code> c</p>"),
+        ("x `` `a` `` y", "<p>x <code>`a`</code> y</p>"),
+        ("` a` ` `", "<p><code> a</code> <code> </code></p>"),
+        ("``a` b", "<p>``a` b</p>"),
+        ("`a``` b", "<p>`a``` b</p>"),
+        ("``` `a`", "<p>``` <code>a</code></p>"),
+    ] {
+        // A letter first keeps the line out of the fence parser.
+        let doc = render_markdown(&format!("z {source}"));
+        assert_eq!(doc.html, html.replacen("<p>", "<p>z ", 1), "{source}");
+    }
+}
+
+#[test]
 fn renders_fenced_code_blocks_lists_and_gfm_tables() {
     let src = concat!(
         "```rust!bad\n",

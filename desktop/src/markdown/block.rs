@@ -5,7 +5,7 @@
 
 use super::InlineNode;
 use super::MarkdownBlock;
-use super::inline::parse_inline;
+use super::inline::{leading_backticks, parse_inline};
 
 /// Splits normalised Markdown lines into structured blocks.
 pub(super) fn parse_blocks(input: &str) -> Vec<MarkdownBlock> {
@@ -49,15 +49,24 @@ fn parse_next_block(lines: &[&str], idx: usize) -> (MarkdownBlock, usize) {
     parse_paragraph(lines, idx)
 }
 
+/// The length and the info string of the fence that `line` opens. As in `CommonMark`, a line with
+/// more backticks after the fence holds a code span, such as `` ```command``` ``.
+fn opening_fence(line: &str) -> Option<(usize, &str)> {
+    let trimmed = line.trim_start();
+    let length = leading_backticks(trimmed);
+    let info = &trimmed[length..];
+    (length >= 3 && !info.contains('`')).then_some((length, info))
+}
+
 fn try_parse_code_fence(lines: &[&str], idx: usize) -> Option<(MarkdownBlock, usize)> {
-    let trimmed = lines[idx].trim_start();
-    let info = trimmed.strip_prefix("```")?;
+    let (length, info) = opening_fence(lines[idx])?;
     let language = sanitize_language(info.trim());
     let mut code_lines = Vec::new();
     let mut cursor = idx + 1;
 
     while cursor < lines.len() {
-        if lines[cursor].trim_start().starts_with("```") {
+        let closing = lines[cursor].trim();
+        if closing.len() >= length && leading_backticks(closing) == closing.len() {
             cursor += 1;
             break;
         }
@@ -256,7 +265,7 @@ fn parse_paragraph(lines: &[&str], idx: usize) -> (MarkdownBlock, usize) {
 fn is_block_boundary(lines: &[&str], idx: usize) -> bool {
     let line = lines[idx];
     line.trim().is_empty()
-        || line.trim_start().starts_with("```")
+        || opening_fence(line).is_some()
         || try_parse_heading(line).is_some()
         || is_thematic_break(line)
         || strip_blockquote_prefix(line).is_some()
