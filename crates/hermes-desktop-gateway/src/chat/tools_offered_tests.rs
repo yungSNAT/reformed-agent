@@ -13,8 +13,9 @@ use super::tools_approval_tests::Guarded;
 use super::tools_tests::{model, turn_events, Reply};
 use super::*;
 
-/// What a desktop turn is offered: read-only tools, a to-do list and the terminal.
+/// What a desktop turn is offered: read-only tools, file edits, a to-do list and the terminal.
 const OFFERED: &[&str] = &[
+    "patch",
     "read_file",
     "search_files",
     "skill_view",
@@ -22,6 +23,7 @@ const OFFERED: &[&str] = &[
     "terminal",
     "todo",
     "web_search",
+    "write_file",
 ];
 
 /// Every other tool the gateway registers. Each can run a process, write or delete files, send
@@ -61,7 +63,6 @@ const WITHHELD: &[&str] = &[
     "objective_snapshot",
     "ops_snapshot",
     "osv_check",
-    "patch",
     "process",
     "process_registry",
     "project_facts",
@@ -108,7 +109,6 @@ const WITHHELD: &[&str] = &[
     "voice_mode",
     "web_crawl",
     "web_extract",
-    "write_file",
     "x_search",
 ];
 
@@ -318,4 +318,38 @@ async fn desktop_search_files_allows_ordinary_paths_and_refuses_protected_ones()
         names.contains("safe.txt") && !names.contains("linked_key.txt"),
         "{names}"
     );
+}
+
+/// A desktop turn can edit files through `write_file` and `patch`, which it is offered.
+#[tokio::test(flavor = "multi_thread")]
+async fn desktop_offers_write_file_and_patch_that_edit_a_file() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("edited.txt");
+    let target = path.to_str().unwrap();
+    let model = model(vec![
+        Reply::Tool(
+            "write_file",
+            json!({"path": target, "content": "one\n"}).to_string(),
+        ),
+        Reply::Tool(
+            "patch",
+            json!({"path": target, "old_string": "one", "new_string": "two"}).to_string(),
+        ),
+        Reply::Text("done"),
+    ]);
+    let chat = gateway(home.path(), &model.api);
+    let (conn, mut events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+    let seen = turn_events(&mut events).await;
+    assert_eq!(
+        seen.last().unwrap()["payload"]["status"],
+        "complete",
+        "{seen:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "two\n");
+    let offered = model.offered(0);
+    for name in ["write_file", "patch"] {
+        assert!(offered.iter().any(|n| n == name), "{offered:?}");
+    }
 }

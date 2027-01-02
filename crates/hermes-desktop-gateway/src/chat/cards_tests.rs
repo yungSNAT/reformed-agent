@@ -373,6 +373,43 @@ async fn a_command_the_desktop_cannot_show_keeps_the_delivery_error() {
     assert!(events.try_recv().is_err());
 }
 
+#[tokio::test]
+async fn pending_lists_the_connections_live_cards_for_one_session() {
+    for mode in ["live", "retired", "stopped", "expired", "closed"] {
+        let (terminal, mut events) = listener();
+        let params = json!({"command": "test"});
+        let mut call = Box::pin(terminal.ask(&params));
+        let id = request(&mut call, &mut events).await;
+        assert!(terminal.cards.pending(8, "s").is_empty());
+        assert!(terminal.cards.pending(7, "other").is_empty());
+        match mode {
+            "live" => {
+                let listed = terminal.cards.pending(7, "s");
+                assert_eq!(listed.len(), 1);
+                assert_eq!(listed[0]["request_id"], id.as_str());
+                assert_eq!(listed[0]["choices"], json!(["once", "deny"]));
+            }
+            "retired" => terminal.generation.retire(),
+            "stopped" => terminal.stop.interrupt(None),
+            "expired" => {
+                let mut clients = terminal.cards.0.lock_or_recover();
+                clients
+                    .get_mut(&7)
+                    .unwrap()
+                    .pending
+                    .get_mut(&id)
+                    .unwrap()
+                    .expires = Instant::now();
+            }
+            _ => events.close(),
+        }
+        if mode != "live" {
+            assert!(terminal.cards.pending(7, "s").is_empty(), "{mode}");
+        }
+        drop(call);
+    }
+}
+
 #[test]
 fn only_displayable_parameters_reach_the_card() {
     let (_, shown) = card(&json!({"command": "test", "timeout":10})).unwrap();

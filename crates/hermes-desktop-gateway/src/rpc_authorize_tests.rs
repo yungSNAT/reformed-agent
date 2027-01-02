@@ -42,26 +42,28 @@ fn gateway_registry_and_method_policies_match_bidirectionally_without_duplicates
 #[test]
 fn an_approval_needs_its_own_scope_and_its_session() {
     let session = |id: &str| Map::from_iter([("session_id".to_owned(), json!(id))]);
-    let answer = |params: &Map<String, Value>, scope: RpcScope| {
-        let caller = caller(&[scope], Some(&["sess-1"]));
-        authorize_rpc("approval.respond", params, &caller, 500, 2)
-    };
-    assert!(answer(&session("sess-1"), RpcScope::ApprovalRespond).is_ok());
-    assert!(matches!(
-        answer(&Map::new(), RpcScope::ApprovalRespond),
-        Err(RpcAuthError::MissingSessionId(_))
-    ));
-    assert!(matches!(
-        answer(&session("sess-2"), RpcScope::ApprovalRespond),
-        Err(RpcAuthError::UnauthorizedSession { .. })
-    ));
-    assert!(matches!(
-        answer(&session("sess-1"), RpcScope::SessionWrite),
-        Err(RpcAuthError::MissingScope {
-            required: RpcScope::ApprovalRespond,
-            ..
-        })
-    ));
+    for method in ["approval.pending", "approval.respond"] {
+        let answer = |params: &Map<String, Value>, scope: RpcScope| {
+            let caller = caller(&[scope], Some(&["sess-1"]));
+            authorize_rpc(method, params, &caller, 500, 2)
+        };
+        assert!(answer(&session("sess-1"), RpcScope::ApprovalRespond).is_ok());
+        assert!(matches!(
+            answer(&Map::new(), RpcScope::ApprovalRespond),
+            Err(RpcAuthError::MissingSessionId(_))
+        ));
+        assert!(matches!(
+            answer(&session("sess-2"), RpcScope::ApprovalRespond),
+            Err(RpcAuthError::UnauthorizedSession { .. })
+        ));
+        assert!(matches!(
+            answer(&session("sess-1"), RpcScope::SessionWrite),
+            Err(RpcAuthError::MissingScope {
+                required: RpcScope::ApprovalRespond,
+                ..
+            })
+        ));
+    }
 }
 
 #[test]

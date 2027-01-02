@@ -15,9 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use hermes_tools::gateway_approval::{self, Resolution};
 
-#[cfg(unix)]
-use super::admissions_tests::next_event;
-use super::admissions_tests::{canonical, create, gateway, submit};
+use super::admissions_tests::{canonical, create, gateway, next_event, submit};
 use super::tools_tests::{last_tool_result, model, terminal, turn_events, Reply};
 #[cfg(unix)]
 use super::tools_tests::{until, Model};
@@ -55,7 +53,6 @@ async fn grant(chat: &Chat, session: &str, command: &str) {
     assert_eq!(approve(chat, session), Resolution::Resolved);
 }
 
-#[cfg(unix)]
 /// What `gateway_approval` tells the model about a command it refused.
 const REFUSED: &str = "requires explicit user approval";
 
@@ -382,5 +379,156 @@ async fn a_turn_with_no_listening_connection_refuses_the_command_outright() {
         "{results:?}"
     );
     assert!(guarded.untouched(), "the command did not run");
+    assert_eq!(approve(&chat, &session), Resolution::NothingPending);
+}
+
+/// A desktop client approves one waiting command once: it runs exactly once, the turn continues,
+/// and the answer cannot be reused for another command.
+#[tokio::test(flavor = "multi_thread")]
+async fn approval_answer_runs_command_once() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().to_str().unwrap().replace('\\', "/");
+    let marker = format!("{folder}/ran.txt");
+    let command = format!("echo ran >> \"{marker}\" && chmod 777 \"{marker}\"");
+    let model = model(vec![
+        terminal(&command),
+        Reply::Text("done"),
+        terminal(&command),
+        Reply::Text("again"),
+    ]);
+    let chat = gateway(home.path(), &model.api);
+    let (mut client, mut events) = canonical(1);
+    client.origin = Origin::Local;
+    client.host_read = true;
+    let session = create(&chat, &client).await;
+    let prompt = json!({
+        "session_id": session, "submission_id": "a", "text": "test", "approval_cards": true
+    });
+    chat.call(&client, "prompt.submit", prompt).await.unwrap();
+    let card = next_event(&mut events, "approval.request").await["payload"].clone();
+    let first_id = card["request_id"].as_str().unwrap().to_string();
+    assert_eq!(card["command"], command.as_str());
+
+    // Only the local client that submitted the turn sees its pending approval, with once/deny.
+    let (other, _other_events) = canonical(2);
+    let none = chat
+        .call(&other, "approval.pending", json!({"session_id": session}))
+        .await
+        .unwrap();
+    assert_eq!(none["approvals"], json!([]));
+    let listed = chat
+        .call(&client, "approval.pending", json!({"session_id": session}))
+        .await
+        .unwrap();
+    let approvals = listed["approvals"].as_array().unwrap();
+    assert_eq!(approvals.len(), 1, "{listed}");
+    assert_eq!(approvals[0]["request_id"], first_id.as_str());
+    assert_eq!(approvals[0]["choices"], json!(["once", "deny"]));
+    let missing = chat
+        .call(
+            &client,
+            "approval.pending",
+            json!({"session_id": "missing"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(missing.0, SESSION_NOT_FOUND);
+    let absent = chat
+        .call(&client, "approval.pending", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(absent.0, SESSION_NOT_FOUND);
+    let extra = chat
+        .call(
+            &client,
+            "approval.pending",
+            json!({"session_id": session, "extra": true}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(extra.0, INVALID_PARAMS);
+
+    // A wider answer is turned away and leaves the card waiting.
+    for choice in ["session", "always"] {
+        let err = chat
+            .call(
+                &client,
+                "approval.respond",
+                json!({"session_id": session, "request_id": first_id, "choice": choice}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, INVALID_PARAMS, "{choice}");
+    }
+
+    // Approve once: the command runs once and the turn continues to its reply.
+    let answered = chat
+        .call(
+            &client,
+            "approval.respond",
+            json!({"session_id": session, "request_id": first_id, "choice": "once"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(answered["status"], "allowed");
+    let seen = turn_events(&mut events).await;
+    assert_eq!(
+        seen.last().unwrap()["payload"]["status"],
+        "complete",
+        "{seen:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "ran\n");
+    let ran = last_tool_result(&model, 1);
+    assert!(!ran.contains(REFUSED), "{ran}");
+    let empty = chat
+        .call(&client, "approval.pending", json!({"session_id": session}))
+        .await
+        .unwrap();
+    assert_eq!(empty["approvals"], json!([]));
+
+    // The consumed answer cannot be replayed for another command: the second request needs its
+    // own answer, and denying it runs nothing.
+    chat.call(
+        &client,
+        "prompt.submit",
+        json!({
+            "session_id": session, "submission_id": "b", "text": "again", "approval_cards": true
+        }),
+    )
+    .await
+    .unwrap();
+    let second = next_event(&mut events, "approval.request").await;
+    let second_id = second["payload"]["request_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(second_id, first_id);
+    let replay = chat
+        .call(
+            &client,
+            "approval.respond",
+            json!({"session_id": session, "request_id": first_id, "choice": "once"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay["status"], "ended");
+    let denied = chat
+        .call(
+            &client,
+            "approval.respond",
+            json!({"session_id": session, "request_id": second_id, "choice": "deny"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied["status"], "refused");
+    let seen = turn_events(&mut events).await;
+    assert_eq!(
+        seen.last().unwrap()["payload"]["status"],
+        "complete",
+        "{seen:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "ran\n");
+    let refused = last_tool_result(&model, 3);
+    assert!(refused.contains("did not allow this command"), "{refused}");
     assert_eq!(approve(&chat, &session), Resolution::NothingPending);
 }
