@@ -1729,6 +1729,7 @@ mod compress_approval_fencing;
 mod compress_drain_fencing;
 mod compress_fencing;
 mod compress_recovery_fencing;
+mod dispatch;
 mod hook_lifecycle;
 mod model_choice;
 mod routing_contract;

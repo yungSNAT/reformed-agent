@@ -1522,7 +1522,7 @@ fn build_gateway_message_handlers(
                     &effective_model,
                     &ctx.platform,
                 );
-                Ok(extract_last_assistant_reply(&result.messages))
+                Ok(gateway_turn_reply(&result))
             })
         });
     let stream_handler: hermes_gateway::gateway::StreamingMessageHandlerWithContext =
@@ -1563,7 +1563,7 @@ fn build_gateway_message_handlers(
                     &effective_model,
                     &ctx.platform,
                 );
-                Ok(extract_last_assistant_reply(&result.messages))
+                Ok(gateway_turn_reply(&result))
             })
         });
     (msg_handler, stream_handler)

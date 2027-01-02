@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use hermes_core::errors::GatewayError;
@@ -13,6 +14,7 @@ use super::TelegramTextBatcher;
 use super::Update;
 use crate::gateway::IncomingMessage as GatewayIncomingMessage;
 use crate::gateway::IncomingSender;
+use crate::gateway::MessageDispatcher;
 use crate::Gateway;
 
 #[path = "attachments.rs"]
@@ -106,17 +108,19 @@ fn telegram_sender(msg: &IncomingMessage) -> IncomingSender {
     }
 }
 
-async fn route_telegram_message(gateway: &Gateway, msg: IncomingMessage) {
+async fn dispatch_telegram_message(dispatcher: &mut MessageDispatcher, msg: IncomingMessage) {
     let sender = telegram_sender(&msg);
-    let incoming = telegram_gateway_message(msg);
-    if let Err(err) = gateway.route_message_from_sender(&incoming, sender).await {
-        tracing::warn!("Failed to route telegram message: {}", err);
-    }
+    dispatcher
+        .dispatch(telegram_gateway_message(msg), sender)
+        .await;
 }
 
-async fn route_ready_telegram_messages(gateway: &Gateway, batcher: &mut TelegramTextBatcher) {
+async fn dispatch_ready_telegram_messages(
+    dispatcher: &mut MessageDispatcher,
+    batcher: &mut TelegramTextBatcher,
+) {
     for msg in batcher.drain_ready() {
-        route_telegram_message(gateway, msg).await;
+        dispatch_telegram_message(dispatcher, msg).await;
     }
 }
 
@@ -153,6 +157,7 @@ impl TelegramAdapter {
     async fn handle_polled_update(
         &self,
         gateway: &Gateway,
+        dispatcher: &mut MessageDispatcher,
         update: Update,
         batch_delay: Duration,
         text_batcher: &mut TelegramTextBatcher,
@@ -173,13 +178,13 @@ impl TelegramAdapter {
         let is_command = telegram_is_command(&msg);
         if is_command {
             if let Some(earlier) = text_batcher.take_from_sender_of(&msg) {
-                route_telegram_message(gateway, earlier).await;
+                dispatch_telegram_message(dispatcher, earlier).await;
             }
         } else {
             self.attach_sent_file(gateway, &update, &mut msg).await;
         }
         if is_command || batch_delay.is_zero() || !telegram_should_batch_text(&msg) {
-            route_telegram_message(gateway, msg).await;
+            dispatch_telegram_message(dispatcher, msg).await;
         } else {
             text_batcher.enqueue(msg);
         }
@@ -188,17 +193,18 @@ impl TelegramAdapter {
     async fn dispatch_polled_batch(
         &self,
         gateway: &Gateway,
+        dispatcher: &mut MessageDispatcher,
         updates: Vec<Update>,
         batch_delay: Duration,
         text_batcher: &mut TelegramTextBatcher,
     ) {
         for update in updates {
-            self.handle_polled_update(gateway, update, batch_delay, text_batcher)
+            self.handle_polled_update(gateway, dispatcher, update, batch_delay, text_batcher)
                 .await;
         }
         while text_batcher.pending_len() > 0 {
             tokio::time::sleep(batch_delay).await;
-            route_ready_telegram_messages(gateway, text_batcher).await;
+            dispatch_ready_telegram_messages(dispatcher, text_batcher).await;
         }
     }
 
@@ -222,8 +228,10 @@ impl TelegramAdapter {
         self.sleep_backoff().await;
     }
 
-    /// Routes updates while the Telegram gateway sidecar is running.
-    pub async fn poll_gateway(&self, gateway: &Gateway) {
+    /// Routes updates while the Telegram gateway sidecar is running. Turns run in tasks of
+    /// their own, so updates such as `/stop` are read whilst one runs.
+    pub async fn poll_gateway(&self, gateway: &Arc<Gateway>) {
+        let mut dispatcher = MessageDispatcher::new(Arc::clone(gateway));
         let mut checkpoint = TelegramPollCheckpointTracker::for_token(&self.config().token);
         let batch_delay = Duration::from_millis(self.config().text_batch_delay_ms);
         let mut text_batcher = TelegramTextBatcher::new(batch_delay);
@@ -249,7 +257,7 @@ impl TelegramAdapter {
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 continue;
             }
-            route_ready_telegram_messages(gateway, &mut text_batcher).await;
+            dispatch_ready_telegram_messages(&mut dispatcher, &mut text_batcher).await;
             let result = self
                 .poll_and_dispatch(
                     &mut checkpoint,
@@ -257,6 +265,7 @@ impl TelegramAdapter {
                     async |updates| {
                         self.dispatch_polled_batch(
                             gateway,
+                            &mut dispatcher,
                             updates,
                             batch_delay,
                             &mut text_batcher,

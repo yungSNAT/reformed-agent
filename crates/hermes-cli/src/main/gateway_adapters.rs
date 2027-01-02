@@ -116,9 +116,9 @@ async fn run_webhook_inbound_loop(gateway: Arc<Gateway>, mut rx: mpsc::Receiver<
     }
 }
 
+/// Keeps reading whilst turns run, so a follow-up or `/stop` reaches the running turn.
 #[cfg(any(
     feature = "gateway-dingtalk",
-    feature = "gateway-homeassistant",
     feature = "gateway-irc",
     feature = "gateway-ntfy",
     feature = "gateway-wecom-callback",
@@ -127,11 +127,26 @@ async fn run_webhook_inbound_loop(gateway: Arc<Gateway>, mut rx: mpsc::Receiver<
 async fn run_gateway_incoming_loop(
     gateway: Arc<Gateway>,
     mut rx: mpsc::Receiver<GatewayIncomingMessage>,
-    platform: &'static str,
+) {
+    let mut dispatcher = hermes_gateway::MessageDispatcher::new(gateway);
+    while let Some(incoming) = rx.recv().await {
+        dispatcher
+            .dispatch(incoming, hermes_gateway::gateway::IncomingSender::human())
+            .await;
+    }
+    dispatcher.finish().await;
+}
+
+/// Device events all share one chat. Handled one at a time, so that an event does not
+/// interrupt the work on the one before it.
+#[cfg(feature = "gateway-homeassistant")]
+async fn run_homeassistant_inbound_loop(
+    gateway: Arc<Gateway>,
+    mut rx: mpsc::Receiver<GatewayIncomingMessage>,
 ) {
     while let Some(incoming) = rx.recv().await {
         if let Err(err) = gateway.route_message(&incoming).await {
-            tracing::warn!("Failed to route {} message: {}", platform, err);
+            tracing::warn!("Failed to route homeassistant message: {}", err);
         }
     }
 }
@@ -149,7 +164,7 @@ async fn register_irc_adapter(
         gateway.register_adapter("irc", adapter).await;
         spawn_sidecar(
             sidecar_tasks,
-            run_gateway_incoming_loop(gateway.clone(), rx, "irc"),
+            run_gateway_incoming_loop(gateway.clone(), rx),
         );
     }
 }
@@ -167,7 +182,7 @@ async fn register_homeassistant_adapter<E: std::fmt::Display>(
         gateway.register_adapter("homeassistant", adapter).await;
         spawn_sidecar(
             sidecar_tasks,
-            run_gateway_incoming_loop(gateway.clone(), rx, "homeassistant"),
+            run_homeassistant_inbound_loop(gateway.clone(), rx),
         );
     }
 }
@@ -226,7 +241,7 @@ async fn register_gateway_adapters(
                     gateway.register_adapter("weixin", adapter).await;
                     spawn_sidecar(
                         sidecar_tasks,
-                        run_gateway_incoming_loop(gateway.clone(), rx, "weixin"),
+                        run_gateway_incoming_loop(gateway.clone(), rx),
                     );
                 }
                 Err(e) => {
@@ -452,7 +467,7 @@ async fn register_gateway_adapters(
                 gateway.register_adapter("dingtalk", adapter).await;
                 spawn_sidecar(
                     sidecar_tasks,
-                    run_gateway_incoming_loop(gateway.clone(), rx, "dingtalk"),
+                    run_gateway_incoming_loop(gateway.clone(), rx),
                 );
             }
             Err(e) => println!("DingTalk enabled but failed to initialize: {}", e),
@@ -558,7 +573,7 @@ async fn register_gateway_adapters(
                         .await;
                     spawn_sidecar(
                         sidecar_tasks,
-                        run_gateway_incoming_loop(gateway.clone(), rx, "wecom_callback"),
+                        run_gateway_incoming_loop(gateway.clone(), rx),
                     );
                 }
                 Err(e) => println!("WeCom callback enabled but failed to initialize: {}", e),
@@ -720,7 +735,7 @@ async fn register_gateway_adapters(
                 gateway.register_adapter("ntfy", adapter).await;
                 spawn_sidecar(
                     sidecar_tasks,
-                    run_gateway_incoming_loop(gateway.clone(), rx, "ntfy"),
+                    run_gateway_incoming_loop(gateway.clone(), rx),
                 );
             }
             Err(e) => println!("ntfy enabled but failed to initialize: {}", e),

@@ -260,6 +260,22 @@ fn extract_last_assistant_reply(messages: &[hermes_core::Message]) -> String {
         .unwrap_or_else(|| "(no assistant reply)".to_string())
 }
 
+/// The reply of a finished turn. An interrupted one may have none, and the last reply in its
+/// history then belongs to an earlier turn, which already sent it.
+fn gateway_turn_reply(result: &hermes_core::AgentResult) -> String {
+    if !result.interrupted {
+        return extract_last_assistant_reply(&result.messages);
+    }
+    result
+        .messages
+        .iter()
+        .rev()
+        .take_while(|message| message.role != MessageRole::User)
+        .find(|message| message.role == MessageRole::Assistant)
+        .and_then(|message| message.content.clone())
+        .unwrap_or_default()
+}
+
 fn truncate_hook_tool_result(result: &str) -> String {
     let trimmed = result.trim();
     if trimmed.chars().count() <= 240 {

@@ -556,6 +556,10 @@ pub struct Gateway {
     message_deduplicator: RwLock<MessageDeduplicator>,
     /// Active gateway sessions plus queued/steered busy follow-ups.
     busy_sessions: Arc<RwLock<BusySessionCoordinator>>,
+    /// Places for agent turns that run at the same time.
+    turn_places: tokio::sync::Semaphore,
+    /// Received messages whose turn has not started, by session.
+    waiting_messages: StdMutex<HashMap<String, WaitingMessages>>,
     /// Where turns in flight are recorded for recovery after a restart.
     reply_records: std::sync::OnceLock<ReplyRecordsState>,
 }
@@ -593,6 +597,9 @@ struct ReactionLifecyclePlan {
 mod lifecycle_methods;
 mod model_choice;
 pub use model_choice::resolve_model_for_gateway;
+mod dispatch;
+pub use dispatch::MessageDispatcher;
+use dispatch::{WaitingMessages, MAX_CONCURRENT_TURNS};
 mod routing_fence_guards;
 use routing_fence_guards::*;
 include!("gateway/routing_fence_methods.rs");

@@ -247,6 +247,9 @@ Send any message while the agent is working to interrupt it. Key behaviors:
 - **Tool calls are cancelled** — only the currently-executing one runs, the rest are skipped
 - **Multiple messages are combined** — messages sent during interruption are joined into one prompt
 - **`/stop` command** — interrupts without queuing a follow-up message
+- **Other chats do not wait** — up to 16 turns run at the same time. A further one starts when a place is free, and `/stop` reaches it whilst it waits.
+
+The API server, webhooks and Home Assistant events work differently: each of them handles one message at a time, so a new one waits and does not interrupt.
 
 ### Queue vs interrupt vs steer (busy-input mode)
 
@@ -350,10 +353,10 @@ Background tasks on messaging platforms are fire-and-forget — you don't need t
 
 ## Restarts
 
-A gateway restart does not lose a reply, short of the attempt cap below and a send that may have arrived. Before a turn runs, the gateway writes one private record for that turn under `~/.hermes/gateway/pending-replies/`; when the agent answers, the record saves the reply before sending and goes once the reply is sent. On the next start, before any chat is read, the gateway takes over each record a stopped process left under a lock serialised with new turn records, so later messages in the same chat cannot overwrite it, and then handles each one:
+A gateway restart does not lose a reply, short of the attempt cap below and a send that may have arrived. Before a turn runs, the gateway writes one private record for that turn under `~/.hermes/gateway/pending-replies/`; when the agent answers, the record saves the reply before sending and goes once the reply is sent. On platforms where a message can interrupt the agent, a message that still waits for its turn has a record too. On the next start, before any chat is read, the gateway takes over each record a stopped process left under a lock serialised with new turn records, so later messages in the same chat cannot overwrite it, and then handles each one:
 
 - a reply that was ready but not sent is sent, headed 'Reply recovered after a gateway restart:';
-- a turn the restart cut off before it answered gets one notice asking you to send the message again. The turn is not run again, as that could repeat its commands, file writes or messages.
+- a turn the restart cut off before it answered, or a message whose turn had not started, gets one notice asking you to send the message again. The turn is not run again, as that could repeat its commands, file writes or messages.
 
 Each send attempt is recorded before it is made, starting with the turn's own live send; a gateway that stops after counting an attempt but before sending still consumes that attempt. Failed recovery sends are retried every minute until delivered or capped, and a record is dropped once 3 attempts have been recorded. Delivery is at least once: a gateway that stops after a send but before deleting the record sends it again on the next start within the cap. A reply is not sent again if its send failed but may still have delivered it, such as when the platform gave no answer within an hour or accepted only part of a long reply. A turn that fails deletes its record, as you already got the error. A reply whose own send failed during the turn keeps its own record across later turns in the same chat until a restart sends it.
 

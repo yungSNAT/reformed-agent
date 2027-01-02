@@ -244,7 +244,7 @@ fn telegram_polling_pause_threshold_matches_reconnect_policy() {
 // Called in the isolated child, which owns a fresh, temporary home.
 async fn assert_unreadable_checkpoint_blocks_polling(
     adapter: &TelegramAdapter,
-    gateway: &Gateway,
+    gateway: &std::sync::Arc<Gateway>,
     server: &wiremock::MockServer,
 ) {
     let tracker = TelegramPollCheckpointTracker::for_token(&adapter.config().token);
@@ -452,11 +452,11 @@ async fn gateway_polling_batches_updates_and_pauses_after_repeated_failures() {
     let mut dm = DmManager::with_ignore_behavior();
     dm.authorize_user_for_platform("telegram", "42");
     dm.authorize_user_for_platform("telegram", "7");
-    let gateway = Gateway::new(
+    let gateway = Arc::new(Gateway::new(
         Arc::new(SessionManager::new(SessionConfig::default())),
         dm,
         GatewayConfig::default(),
-    );
+    ));
     adapter.start().await.expect("start fixture bot");
     let recheck = Duration::from_millis(TELEGRAM_POLLING_STOPPED_RECHECK_MS);
     assert!(

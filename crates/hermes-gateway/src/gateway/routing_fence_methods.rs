@@ -67,10 +67,22 @@ impl Gateway {
         incoming: &IncomingMessage,
         sender: IncomingSender,
     ) -> Result<(), GatewayError> {
+        self.route_message_settling(incoming, sender, None).await
+    }
+
+    /// Route a message, and use `settled` as soon as the session's next message may be
+    /// admitted: once a turn is active, or this message waits for the active turn to end.
+    async fn route_message_settling(
+        &self,
+        incoming: &IncomingMessage,
+        sender: IncomingSender,
+        settled: Option<tokio::sync::oneshot::Sender<()>>,
+    ) -> Result<(), GatewayError> {
         let (mut current, mut current_sender) = (incoming.clone(), sender);
         let mut drain = DrainState {
             active_reservation: None,
             owned_permit: None,
+            settled,
         };
         let (mut drained_turns, mut first_error) = (0usize, None::<GatewayError>);
 
@@ -238,6 +250,7 @@ impl Gateway {
                     return Ok(Ok(ClaimedTurn::SwapReplay(self.build_reserved_replay(res))));
                 }
                 Self::disarm_active_reservation(drain);
+                drain.settle();
                 let guard = ActiveTurnGuard::new(
                     Arc::clone(&self.busy_sessions),
                     req.session_key.to_string(),
@@ -277,7 +290,7 @@ impl Gateway {
             match self.resolve_acquired_turn(req, drain, step).await? {
                 Ok(claimed) => return Ok(claimed),
                 Err(waiter) => {
-                    waited_permit = Some(waiter.wait().await);
+                    waited_permit = waiter.wait_or_active().await;
                     *admission = self
                         .admit_session_with_lifecycle(req.incoming, req.session_key)
                         .await?;
@@ -315,9 +328,10 @@ impl Gateway {
     async fn claim_exclusive_approval_turn(
         &self,
         session_key: &str,
-        owned_permit: &mut Option<SessionFencePermit>,
+        drain: &mut DrainState,
     ) -> ActiveTurnGuard {
-        let mut waited_permit = Self::take_matching_owned_permit(owned_permit, session_key);
+        let mut waited_permit =
+            Self::take_matching_owned_permit(&mut drain.owned_permit, session_key);
         loop {
             let step = {
                 let mut busy = self.busy_sessions.write().await;
@@ -326,6 +340,7 @@ impl Gateway {
                     None => busy.try_claim_exclusive_turn(session_key),
                 }
             };
+            drain.settle();
             match step {
                 Ok(permit) => {
                     return ActiveTurnGuard::new(
@@ -347,7 +362,7 @@ impl Gateway {
         drain: &mut DrainState,
     ) -> Result<Option<ActiveTurnGuard>, GatewayError> {
         let mut turn_guard = self
-            .claim_exclusive_approval_turn(req.session_key, &mut drain.owned_permit)
+            .claim_exclusive_approval_turn(req.session_key, drain)
             .await;
         let resolution = self
             .session_manager

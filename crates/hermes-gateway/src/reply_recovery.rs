@@ -7,9 +7,11 @@
 //! `<hermes home>/gateway/pending-replies/`; when the agent answers and the
 //! gateway begins its reply send, the record saves the reply and reserves the
 //! first send attempt; once sent, the record goes. A turn that fails deletes
-//! its record: the user already gets the error notice. At start, before any
-//! adapter routes a turn, the gateway takes over the records stopped processes
-//! left by moving them into `recovering/`, serialised against record creation
+//! its record: the user already gets the error notice. A message that a
+//! [`crate::MessageDispatcher`] received has a record of its own until its turn
+//! starts, so one that still waits is not lost without a word. At start, before
+//! any adapter routes a turn, the gateway takes over the records stopped
+//! processes left by moving them into `recovering/`, serialised against record creation
 //! so turns of this process never overwrite them. It then handles each: a
 //! stored reply is sent, and a turn that never answered gets one notice asking
 //! the user to send the message again. The turn is not run again, as that could
