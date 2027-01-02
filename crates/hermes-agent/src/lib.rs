@@ -133,7 +133,7 @@ pub use context_references::{
     parse_context_references, preprocess_context_references_async, ContextReference,
     ContextReferenceResult,
 };
-pub use lsp_context::{build_lsp_context_note, LspContextConfig};
+pub use lsp_context::{append_lsp_context_note, build_lsp_context_note, LspContextConfig};
 
 // Re-export subdirectory hints
 pub use subdirectory_hints::{generate_project_hints, SubdirectoryHintTracker};

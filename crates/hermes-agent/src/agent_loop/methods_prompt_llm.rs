@@ -1218,6 +1218,7 @@ impl AgentLoop {
             let mut content = String::new();
             let mut reasoning_content = String::new();
             let mut tool_calls: Vec<ToolCall> = Vec::new();
+            let mut anthropic_blocks: Option<Vec<Value>> = None;
             let mut last_usage: Option<UsageStats> = None;
             let mut finish_reason: Option<String> = None;
             let mut deltas_were_sent = false;
@@ -1241,7 +1242,16 @@ impl AgentLoop {
                 let waited = match lifetime_deadline {
                     Some((cap, deadline)) => match tokio::time::timeout_at(deadline, next).await {
                         Ok(waited) if tokio::time::Instant::now() < deadline => waited,
-                        _ => return Ok(StreamCollectOutcome::LifetimeExceeded(cap)),
+                        _ => {
+                            if let Some(ref usage) = last_usage {
+                                self.record_request_usage(
+                                    &target.provider_name,
+                                    &streamed_model,
+                                    Some(usage),
+                                );
+                            }
+                            return Ok(StreamCollectOutcome::LifetimeExceeded(cap));
+                        }
                     },
                     None => next.await,
                 };
@@ -1253,10 +1263,18 @@ impl AgentLoop {
                 };
                 if self.interrupt.take_interrupt_graceful().is_some() {
                     reservation.settle_estimate()?;
-                    let message = Self::assemble_stream_assistant_message(
+                    let mut message = Self::assemble_stream_assistant_message(
                         &content,
                         &reasoning_content,
                         &tool_calls,
+                    );
+                    if let Some(blocks) = anthropic_blocks.take() {
+                        crate::provider::attach_stream_anthropic_blocks(&mut message, blocks);
+                    }
+                    self.record_request_usage(
+                        &target.provider_name,
+                        &streamed_model,
+                        last_usage.as_ref(),
                     );
                     return Ok(StreamCollectOutcome::Interrupted(LlmResponse {
                         message,
@@ -1281,6 +1299,13 @@ impl AgentLoop {
                         } else {
                             reservation.refuse(err)
                         };
+                        if let Some(ref usage) = last_usage {
+                            self.record_request_usage(
+                                &target.provider_name,
+                                &streamed_model,
+                                Some(usage),
+                            );
+                        }
                         if !chunk_received
                             && settled
                             && unauthorized_retry.can_attempt()
@@ -1373,6 +1398,13 @@ impl AgentLoop {
                 };
 
                 let mut emit_chunk = chunk.clone();
+                if let Some(blocks) = emit_chunk
+                    .delta
+                    .as_mut()
+                    .and_then(take_stream_anthropic_blocks)
+                {
+                    anthropic_blocks = Some(blocks);
+                }
                 if let Some(ref delta) = chunk.delta {
                     if let Some(ref text) = delta.content {
                         let scrubbed = stream_scrubber.feed(text);
@@ -1512,8 +1544,16 @@ impl AgentLoop {
                 finish_reason = Some("length".to_string());
             }
 
-            let message =
+            let mut message =
                 Self::assemble_stream_assistant_message(&content, &reasoning_content, &tool_calls);
+            if let Some(blocks) = anthropic_blocks.take() {
+                crate::provider::attach_stream_anthropic_blocks(&mut message, blocks);
+            }
+            self.record_request_usage(
+                &target.provider_name,
+                &streamed_model,
+                last_usage.as_ref(),
+            );
 
             self.remember_cache_request(
                 &target,
@@ -1535,6 +1575,25 @@ impl AgentLoop {
             }));
         }
     }
+}
+
+/// Remove the Anthropic content blocks payload from a stream delta so it is
+/// not forwarded to the UI.
+fn take_stream_anthropic_blocks(delta: &mut hermes_core::StreamDelta) -> Option<Vec<Value>> {
+    let blocks = {
+        let obj = delta.extra.as_mut()?.as_object_mut()?;
+        let blocks = obj.remove(crate::provider::STREAM_ANTHROPIC_BLOCKS_KEY)?;
+        blocks.as_array().cloned()?
+    };
+    if delta
+        .extra
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|obj| obj.is_empty())
+    {
+        delta.extra = None;
+    }
+    Some(blocks)
 }
 
 /// Shown in the stream when a dropped connection is retried. It is not part of the reply.

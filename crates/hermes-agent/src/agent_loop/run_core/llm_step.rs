@@ -425,6 +425,12 @@ impl AgentLoop {
                 "finish_reason": response.finish_reason,
                 "api_time_ms": api_elapsed,
                 "tool_call_count": response_tool_call_count,
+                "usage": response.usage.as_ref().map(|usage| serde_json::json!({
+                    "prompt_tokens": usage.prompt_tokens,
+                    "completion_tokens": usage.completion_tokens,
+                    "cache_read_tokens": usage.cache_read_tokens,
+                    "cache_write_tokens": usage.cache_write_tokens,
+                })),
                 "has_visible_text": Self::assistant_visible_text(&response.message),
                 "route_learning": self.route_learning_snapshot(
                     turn_runtime_route,

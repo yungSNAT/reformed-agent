@@ -55,7 +55,7 @@ use crate::interrupt::InterruptController;
 use crate::local_policy::{
     is_strict_loopback_url, validate_cloud_escalation, CloudEscalationPolicy,
 };
-use crate::lsp_context::{build_lsp_context_note, LspContextConfig};
+use crate::lsp_context::LspContextConfig;
 use crate::memory_manager::{MemoryManager, StreamingContextScrubber};
 use crate::plugins::{HookResult, HookType, PluginManager, ToolExecutionMiddlewareContext};
 use crate::provider::{
