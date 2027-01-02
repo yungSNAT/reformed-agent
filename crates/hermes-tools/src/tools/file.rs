@@ -959,6 +959,7 @@ impl ToolHandler for WriteFileHandler {
         let _turn = edit_lock.lock().await;
         CredentialGuard::new().check_write_access(Path::new(path), content)?;
 
+        let mut written = content.len();
         let failed = |e: hermes_core::AgentError| ToolError::ExecutionFailed(e.to_string());
         match crate::file_state::tracked_file(path).await {
             // The check and the write share the file's edit lock, so no other
@@ -968,11 +969,15 @@ impl ToolHandler for WriteFileHandler {
                 {
                     return Err(ToolError::ExecutionFailed(refusal));
                 }
+                // A new file, or one that is not text, has no format to keep.
+                let existing = tokio::fs::read_to_string(&file).await.unwrap_or_default();
+                let content = crate::backends::file::line_endings::kept_format(&existing, content);
+                written = content.len();
                 self.backend
-                    .write_file(path, content)
+                    .write_file(path, &content)
                     .await
                     .map_err(failed)?;
-                crate::file_state::note_write(&params, &file, content).await;
+                crate::file_state::note_write(&params, &file, &content).await;
             }
             None => self
                 .backend
@@ -981,11 +986,7 @@ impl ToolHandler for WriteFileHandler {
                 .map_err(failed)?,
         }
 
-        Ok(format!(
-            "Successfully wrote {} bytes to {}",
-            content.len(),
-            path
-        ))
+        Ok(format!("Successfully wrote {written} bytes to {path}"))
     }
 
     fn schema(&self) -> ToolSchema {
@@ -1007,7 +1008,7 @@ impl ToolHandler for WriteFileHandler {
 
         tool_schema(
             "write_file",
-            "Write content to a file. Creates the file and parent directories if they don't exist. Overwrites existing content.",
+            "Write content to a file. Creates the file and parent directories if they don't exist. Overwrites existing content; a CRLF file keeps its line endings, and a file with a byte-order mark keeps the mark.",
             JsonSchema::object(props, vec!["path".into(), "content".into()]),
         )
     }
