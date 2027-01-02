@@ -521,11 +521,8 @@ impl TuiState {
             self.sticky_prompt.clear();
             return;
         }
-        let transcript = app.transcript_messages();
-        let prompt = transcript
-            .iter()
-            .rev()
-            .find(|m| m.role == hermes_core::MessageRole::User)
+        let prompt = app
+            .last_user_transcript_message()
             .and_then(|m| m.content.as_deref())
             .unwrap_or("")
             .trim();

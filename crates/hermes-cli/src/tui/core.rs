@@ -226,33 +226,57 @@ impl PickerModal {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum StreamCacheMode {
+    #[default]
+    Empty,
+    Incremental,
+    FullFallback,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct StreamRenderCache {
+    pub(super) mode: StreamCacheMode,
+    pub(super) style_fp: u64,
+    pub(super) last_stream_len: usize,
+    pub(super) parsed_prefix: String,
+    pub(super) in_code_block: bool,
+    pub(super) code_lang: String,
+    pub(super) hidden_scaffold_lines: usize,
+    pub(super) total_committed_logical: usize,
+    pub(super) first_shown_committed: usize,
+    pub(super) header_rows: usize,
+    pub(super) trim_notice_rows: usize,
+    pub(super) committed_visual_rows: usize,
+    pub(super) shown_committed_row_counts: std::collections::VecDeque<usize>,
+    pub(super) footer_rows: Vec<Line<'static>>,
+}
+
+impl StreamRenderCache {
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub(super) struct TranscriptCache {
-    pub(super) fingerprint: u64,
+    pub(super) history_fingerprint: u64,
+    pub(super) history_style_fingerprint: u64,
     pub(super) width: u16,
+    /// Cached rendered rows for committed history messages only.
     pub(super) lines: Vec<Line<'static>>,
     pub(super) total_messages: usize,
     pub(super) rendered_messages: usize,
     pub(super) message_fingerprints: Vec<u64>,
-    pub(super) show_timestamps: bool,
-    pub(super) view_density: ViewDensity,
-    pub(super) had_streaming: bool,
-}
-
-impl Default for TranscriptCache {
-    fn default() -> Self {
-        Self {
-            fingerprint: 0,
-            width: 0,
-            lines: Vec::new(),
-            total_messages: 0,
-            rendered_messages: 0,
-            message_fingerprints: Vec::new(),
-            show_timestamps: false,
-            view_density: ViewDensity::Detailed,
-            had_streaming: false,
-        }
-    }
+    /// Cached rendered rows for the volatile streaming block or empty placeholder.
+    pub(super) stream_lines: Vec<Line<'static>>,
+    pub(super) stream_fingerprint: u64,
+    pub(super) stream_style_fingerprint: u64,
+    pub(super) stream_len: usize,
+    pub(super) stream_active: bool,
+    pub(super) stream_has_history: bool,
+    pub(super) stream_width: u16,
+    pub(super) stream_render: StreamRenderCache,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -13,11 +13,10 @@ pub(in crate::tui) type MessageKey = (u8, u64);
 
 const USER: u8 = hermes_core::MessageRole::User as u8;
 
-/// The keys of the messages that are shown, which system messages are not.
-pub(in crate::tui) fn message_time_keys(messages: &[Message]) -> Vec<MessageKey> {
+fn message_time_keys_from<'a>(messages: impl IntoIterator<Item = &'a Message>) -> Vec<MessageKey> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     messages
-        .iter()
+        .into_iter()
         .filter(|msg| msg.role != hermes_core::MessageRole::System)
         .map(|msg| {
             let text = msg.content.as_ref().filter(|_| msg.tool_call_id.is_none());
@@ -27,6 +26,12 @@ pub(in crate::tui) fn message_time_keys(messages: &[Message]) -> Vec<MessageKey>
             (msg.role as u8, hasher.finish())
         })
         .collect()
+}
+
+/// The keys of the messages that are shown, which system messages are not.
+#[cfg(test)]
+pub(in crate::tui) fn message_time_keys(messages: &[Message]) -> Vec<MessageKey> {
+    message_time_keys_from(messages)
 }
 
 /// The time of day, with the date in front of an earlier day's.
@@ -92,11 +97,22 @@ fn follow_the_last_prompt(before: &mut [(MessageKey, Option<Timestamp>)], now: &
     }
 }
 
-pub(in crate::tui) fn stamp_new_messages(state: &mut TuiState, transcript: &[Message]) {
-    let keys = message_time_keys(transcript);
+fn stamp_new_messages_from<'a>(
+    state: &mut TuiState,
+    transcript: impl IntoIterator<Item = &'a Message>,
+) {
+    let keys = message_time_keys_from(transcript);
     follow_the_last_prompt(&mut state.message_times, &keys);
     let arrived = Some(Timestamp::now());
     state.message_times = carry_times(&state.message_times, usize::MAX, keys, arrived);
+}
+
+pub(in crate::tui) fn stamp_new_messages(state: &mut TuiState, transcript: &[Message]) {
+    stamp_new_messages_from(state, transcript);
+}
+
+pub(super) fn stamp_new_messages_refs(state: &mut TuiState, transcript: &[&Message]) {
+    stamp_new_messages_from(state, transcript.iter().copied());
 }
 
 /// Forget the times of messages that a command sent or loaded again.
@@ -104,9 +120,10 @@ pub(in crate::tui) fn forget_redone_times(state: &mut TuiState, app: &mut App) {
     let Some(from) = app.history_redone_from.take() else {
         return;
     };
-    let transcript = app.transcript_messages();
-    let kept = message_time_keys(&transcript[..from.min(transcript.len())]).len();
-    let keys = message_time_keys(&transcript);
+    let transcript = app.transcript_message_refs();
+    let kept =
+        message_time_keys_from(transcript[..from.min(transcript.len())].iter().copied()).len();
+    let keys = message_time_keys_from(transcript.iter().copied());
     state.message_times = carry_times(&state.message_times, kept, keys, None);
     // The drawn lines hold the old times.
     state.transcript_cache = TranscriptCache::default();

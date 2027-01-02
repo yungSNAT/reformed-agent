@@ -26,15 +26,102 @@ impl App {
     /// chronological order, while preserving model-facing context purity.
     pub fn transcript_messages(&self) -> Vec<hermes_core::Message> {
         let mut merged = Vec::with_capacity(self.messages.len() + self.ui_messages.len());
-        for idx in 0..=self.messages.len() {
-            for ui in self.ui_messages.iter().filter(|m| m.insert_at == idx) {
-                merged.push(ui.message.clone());
+        self.for_each_transcript_message(|msg| merged.push(msg.clone()));
+        merged
+    }
+
+    /// Borrow the merged transcript in chronological order without cloning
+    /// messages. Matches [`Self::transcript_messages`] exactly.
+    pub fn transcript_message_refs(&self) -> Vec<&hermes_core::Message> {
+        let mut merged = Vec::with_capacity(self.messages.len() + self.ui_messages.len());
+        self.for_each_transcript_message(|msg| merged.push(msg));
+        merged
+    }
+
+    /// Visit the merged transcript in chronological order without cloning
+    /// messages, and without allocating when UI-only messages are empty or
+    /// already ordered by `insert_at`.
+    pub(crate) fn for_each_transcript_message<'a>(
+        &'a self,
+        mut visit: impl FnMut(&'a hermes_core::Message),
+    ) {
+        if self.ui_messages.is_empty() {
+            for msg in &self.messages {
+                visit(msg);
             }
-            if idx < self.messages.len() {
-                merged.push(self.messages[idx].clone());
+            return;
+        }
+        let msg_len = self.messages.len();
+        let is_sorted = self
+            .ui_messages
+            .windows(2)
+            .all(|pair| pair[0].insert_at <= pair[1].insert_at);
+        if is_sorted {
+            let mut ui_idx = 0usize;
+            for (idx, msg) in self.messages.iter().enumerate() {
+                while ui_idx < self.ui_messages.len() && self.ui_messages[ui_idx].insert_at == idx {
+                    visit(&self.ui_messages[ui_idx].message);
+                    ui_idx += 1;
+                }
+                visit(msg);
+            }
+            while ui_idx < self.ui_messages.len() && self.ui_messages[ui_idx].insert_at == msg_len {
+                visit(&self.ui_messages[ui_idx].message);
+                ui_idx += 1;
+            }
+        } else {
+            let mut ui_order: Vec<(usize, &'a hermes_core::Message)> = self
+                .ui_messages
+                .iter()
+                .filter(|ui| ui.insert_at <= msg_len)
+                .map(|ui| (ui.insert_at, &ui.message))
+                .collect();
+            // Stable sort preserves relative order of ties at the same insert_at.
+            ui_order.sort_by_key(|(insert_at, _)| *insert_at);
+            let mut ui_idx = 0usize;
+            for (idx, msg) in self.messages.iter().enumerate() {
+                while ui_idx < ui_order.len() && ui_order[ui_idx].0 == idx {
+                    visit(ui_order[ui_idx].1);
+                    ui_idx += 1;
+                }
+                visit(msg);
+            }
+            while ui_idx < ui_order.len() {
+                visit(ui_order[ui_idx].1);
+                ui_idx += 1;
             }
         }
-        merged
+    }
+
+    /// Return whether the merged transcript has no messages.
+    pub(crate) fn transcript_is_empty(&self) -> bool {
+        self.messages.is_empty() && !self.ui_messages.iter().any(|ui| ui.insert_at == 0)
+    }
+
+    /// Return the most recent `User` message in merged transcript order without
+    /// cloning or allocating.
+    pub(crate) fn last_user_transcript_message(&self) -> Option<&hermes_core::Message> {
+        let msg_len = self.messages.len();
+        let mut best: Option<((usize, usize), &hermes_core::Message)> = self
+            .messages
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, msg)| msg.role == hermes_core::MessageRole::User)
+            .map(|(idx, msg)| ((idx, usize::MAX), msg));
+        for (ui_pos, ui) in self.ui_messages.iter().enumerate() {
+            if ui.insert_at <= msg_len && ui.message.role == hermes_core::MessageRole::User {
+                let key = (ui.insert_at, ui_pos);
+                let is_later = match best {
+                    None => true,
+                    Some((best_key, _)) => key > best_key,
+                };
+                if is_later {
+                    best = Some((key, &ui.message));
+                }
+            }
+        }
+        best.map(|(_, msg)| msg)
     }
 
     /// Take the messages an agent run returned. A run can add system messages, which are not shown,
@@ -107,7 +194,8 @@ impl App {
             self.history_redone_from = Some(0);
         }
         self.apply_agent_result(result);
-        self.persist_compressed_session_snapshot(&compressed).map(|_| ())
+        self.persist_compressed_session_snapshot(&compressed)
+            .map(|_| ())
     }
 
     /// Count background jobs currently queued/running.

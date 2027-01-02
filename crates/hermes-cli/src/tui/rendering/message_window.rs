@@ -31,8 +31,7 @@ pub(in crate::tui) fn render_messages(
         width: wrap_width.min(transcript_width),
         height: inner.height,
     };
-    let transcript = app.transcript_messages();
-    if transcript.is_empty() && !state.processing && state.stream_buffer.is_empty() {
+    if app.transcript_is_empty() && !state.processing && state.stream_buffer.is_empty() {
         if let Some((art, cross_width, cross_height)) =
             crate::banner::reformed_cross_for(inner.width, inner.height)
         {
@@ -53,20 +52,45 @@ pub(in crate::tui) fn render_messages(
         }
     }
     let viewport_rows = usize::from(inner.height.max(1));
-    let fingerprint = transcript_fingerprint(&transcript, state, wrap_width);
-    let message_fingerprints = transcript_message_fingerprints(&transcript);
-    if state.transcript_cache.fingerprint != fingerprint
+    let history_style_fp = history_style_fingerprint(state, wrap_width);
+    let (history_fp, total_messages) = history_fingerprint_for_app(app, history_style_fp);
+    let history_dirty = state.transcript_cache.history_fingerprint != history_fp
         || state.transcript_cache.width != wrap_width
-    {
-        stamp_new_messages(state, &transcript);
+        || state.transcript_cache.total_messages != total_messages;
+
+    let prev_width = state.transcript_cache.width;
+    let prev_total = state.transcript_cache.lines.len() + state.transcript_cache.stream_lines.len();
+    let prev_text_above =
+        if prev_width != 0 && prev_width != wrap_width && state.scroll_offset > 0 && prev_total > 0
+        {
+            let old_view_rows = viewport_rows.min(prev_total.max(1));
+            let max_hidden = prev_total.saturating_sub(old_view_rows);
+            let hidden = state.scroll_offset.min(max_hidden);
+            let old_end = prev_total.saturating_sub(hidden);
+            let old_start = old_end.saturating_sub(old_view_rows);
+            let above = state
+                .transcript_cache
+                .lines
+                .iter()
+                .chain(state.transcript_cache.stream_lines.iter())
+                .take(old_start);
+            Some(above.map(text_len).sum::<usize>())
+        } else {
+            None
+        };
+
+    if history_dirty {
+        let transcript = app.transcript_message_refs();
+        stamp_new_messages_refs(state, &transcript);
+        let message_fingerprints: Vec<u64> = transcript
+            .iter()
+            .map(|msg| message_fingerprint(msg))
+            .collect();
         let cache = &state.transcript_cache;
-        let can_incremental_append = !cache.had_streaming
-            && state.stream_buffer.is_empty()
-            && cache.width == wrap_width
+        let can_incremental_append = cache.width == wrap_width
+            && cache.history_style_fingerprint == history_style_fp
             && cache.total_messages > 0
             && transcript.len() > cache.total_messages
-            && cache.show_timestamps == state.show_timestamps
-            && cache.view_density == state.view_density
             && cache.message_fingerprints.len() == cache.total_messages
             && message_fingerprints.starts_with(&cache.message_fingerprints);
 
@@ -86,78 +110,89 @@ pub(in crate::tui) fn render_messages(
                     wrap_width,
                 );
             }
-            state.transcript_cache = TranscriptCache {
-                fingerprint,
-                width: wrap_width,
-                total_messages: transcript.len(),
-                rendered_messages,
-                message_fingerprints,
-                show_timestamps: state.show_timestamps,
-                view_density: state.view_density,
-                had_streaming: false,
-                lines,
-            };
+            state.transcript_cache.history_fingerprint = history_fp;
+            state.transcript_cache.history_style_fingerprint = history_style_fp;
+            state.transcript_cache.width = wrap_width;
+            state.transcript_cache.total_messages = transcript.len();
+            state.transcript_cache.rendered_messages = rendered_messages;
+            state.transcript_cache.message_fingerprints = message_fingerprints;
+            state.transcript_cache.lines = lines;
         } else {
-            let prev_width = state.transcript_cache.width;
-            let prev_len = state.transcript_cache.lines.len();
-            let prev_text_above = if prev_width != 0
-                && prev_width != wrap_width
-                && state.scroll_offset > 0
-                && prev_len > 0
-            {
-                let old_view_rows = viewport_rows.min(prev_len.max(1));
-                let max_hidden = prev_len.saturating_sub(old_view_rows);
-                let hidden = state.scroll_offset.min(max_hidden);
-                let old_end = prev_len.saturating_sub(hidden);
-                let old_start = old_end.saturating_sub(old_view_rows);
-                let above = &state.transcript_cache.lines[..old_start];
-                Some(above.iter().map(text_len).sum::<usize>())
-            } else {
-                None
-            };
-
-            let new_lines = build_transcript_lines(&transcript, state, styles, colors, wrap_width);
-            if let Some(text_above) = prev_text_above {
-                let new_len = new_lines.len();
-                // The row with the first letter that was in the window.
-                let mut text = 0;
-                let new_idx = new_lines
-                    .iter()
-                    .position(|line| {
-                        text += text_len(line);
-                        text > text_above
-                    })
-                    .unwrap_or(new_len);
-                let visible = viewport_rows.min(new_len.max(1));
-                state.scroll_offset = new_len.saturating_sub((new_idx + visible).min(new_len));
-            }
-            state.transcript_cache = TranscriptCache {
-                fingerprint,
-                width: wrap_width,
-                total_messages: transcript.len(),
-                rendered_messages: count_renderable_messages(&transcript),
-                message_fingerprints,
-                show_timestamps: state.show_timestamps,
-                view_density: state.view_density,
-                had_streaming: !state.stream_buffer.is_empty(),
-                lines: new_lines,
-            };
+            let (new_lines, rendered_messages) = build_history_lines(
+                transcript.iter().copied(),
+                state,
+                styles,
+                colors,
+                wrap_width,
+            );
+            state.transcript_cache.history_fingerprint = history_fp;
+            state.transcript_cache.history_style_fingerprint = history_style_fp;
+            state.transcript_cache.width = wrap_width;
+            state.transcript_cache.total_messages = transcript.len();
+            state.transcript_cache.rendered_messages = rendered_messages;
+            state.transcript_cache.message_fingerprints = message_fingerprints;
+            state.transcript_cache.lines = new_lines;
         }
     }
-    let lines = &state.transcript_cache.lines;
+
+    sync_stream_cache(
+        &mut state.transcript_cache,
+        &state.stream_buffer,
+        styles,
+        colors,
+        wrap_width,
+    );
+
+    let history_len = state.transcript_cache.lines.len();
+    let total_visual_rows = history_len + state.transcript_cache.stream_lines.len();
+
+    if let Some(text_above) = prev_text_above {
+        // The row with the first letter that was in the window.
+        let mut text = 0;
+        let new_idx = state
+            .transcript_cache
+            .lines
+            .iter()
+            .chain(state.transcript_cache.stream_lines.iter())
+            .position(|line| {
+                text += text_len(line);
+                text > text_above
+            })
+            .unwrap_or(total_visual_rows);
+        let visible = viewport_rows.min(total_visual_rows.max(1));
+        state.scroll_offset =
+            total_visual_rows.saturating_sub((new_idx + visible).min(total_visual_rows));
+    }
+
     if state.auto_follow_transcript {
         state.scroll_offset = 0;
     }
-    let total_visual_rows = lines.len();
     let max_hidden_from_bottom = total_visual_rows.saturating_sub(viewport_rows);
     let hidden_from_bottom = state.scroll_offset.min(max_hidden_from_bottom);
     if state.scroll_offset != hidden_from_bottom {
         state.scroll_offset = hidden_from_bottom;
     }
     let top_visual_row = total_visual_rows.saturating_sub(viewport_rows + hidden_from_bottom);
+    let end_visual_row = (top_visual_row + viewport_rows).min(total_visual_rows);
 
-    let shown = lines.iter().skip(top_visual_row).take(viewport_rows);
-    let shown: Vec<Line<'static>> = shown.cloned().collect();
+    let mut shown = Vec::with_capacity(end_visual_row.saturating_sub(top_visual_row));
+    if top_visual_row < history_len {
+        let hist_end = end_visual_row.min(history_len);
+        shown.extend(
+            state.transcript_cache.lines[top_visual_row..hist_end]
+                .iter()
+                .map(borrow_line),
+        );
+    }
+    if end_visual_row > history_len {
+        let stream_start = top_visual_row.saturating_sub(history_len);
+        let stream_end = end_visual_row - history_len;
+        shown.extend(
+            state.transcript_cache.stream_lines[stream_start..stream_end]
+                .iter()
+                .map(borrow_line),
+        );
+    }
 
     let title = if hidden_from_bottom > 0 {
         format!(" Conversation (+{}) ", hidden_from_bottom)
@@ -198,8 +233,128 @@ pub(in crate::tui) fn render_messages(
     }
 }
 
+struct StreamCacheKey {
+    width: u16,
+    active: bool,
+    has_history: bool,
+    len: usize,
+    fingerprint: u64,
+    style_fingerprint: u64,
+    strict_gate: bool,
+}
+
+impl StreamCacheKey {
+    fn for_buffer(
+        stream_buffer: &str,
+        has_history: bool,
+        styles: &crate::theme::ResolvedStyles,
+        colors: &crate::theme::RatatuiColors,
+        width: u16,
+    ) -> Self {
+        let active = !stream_buffer.is_empty();
+        let strict_gate = active && strict_default_language_output_enabled();
+        Self {
+            width,
+            active,
+            has_history,
+            len: stream_buffer.len(),
+            fingerprint: if active {
+                stream_buffer_fingerprint(stream_buffer)
+            } else {
+                0
+            },
+            style_fingerprint: stream_render_style_fingerprint(
+                styles,
+                colors,
+                width,
+                has_history,
+                strict_gate,
+            ),
+            strict_gate,
+        }
+    }
+
+    fn matches(&self, cache: &TranscriptCache) -> bool {
+        cache.stream_width == self.width
+            && cache.stream_active == self.active
+            && cache.stream_has_history == self.has_history
+            && cache.stream_len == self.len
+            && cache.stream_fingerprint == self.fingerprint
+            && cache.stream_style_fingerprint == self.style_fingerprint
+    }
+
+    fn store(&self, cache: &mut TranscriptCache) {
+        cache.stream_width = self.width;
+        cache.stream_active = self.active;
+        cache.stream_has_history = self.has_history;
+        cache.stream_len = self.len;
+        cache.stream_fingerprint = self.fingerprint;
+        cache.stream_style_fingerprint = self.style_fingerprint;
+    }
+}
+
+fn sync_stream_cache(
+    cache: &mut TranscriptCache,
+    stream_buffer: &str,
+    styles: &crate::theme::ResolvedStyles,
+    colors: &crate::theme::RatatuiColors,
+    wrap_width: u16,
+) {
+    let key = StreamCacheKey::for_buffer(
+        stream_buffer,
+        !cache.lines.is_empty(),
+        styles,
+        colors,
+        wrap_width,
+    );
+    if key.matches(cache) {
+        return;
+    }
+    if key.active {
+        let ctx = StreamRenderContext {
+            styles,
+            colors,
+            content_width: key.width,
+            has_history_lines: key.has_history,
+            strict_gate: key.strict_gate,
+            style_fp: key.style_fingerprint,
+        };
+        update_streaming_lines(
+            &mut cache.stream_render,
+            &mut cache.stream_lines,
+            stream_buffer,
+            &ctx,
+        );
+    } else {
+        cache.stream_render.reset();
+        cache.stream_lines = if key.has_history {
+            Vec::new()
+        } else {
+            build_stream_or_placeholder_lines("", false, styles, colors, key.width)
+        };
+    }
+    key.store(cache);
+}
+
+fn borrow_line<'a>(line: &'a Line<'static>) -> Line<'a> {
+    let spans: Vec<Span<'a>> = line
+        .spans
+        .iter()
+        .map(|span| Span::styled(span.content.as_ref(), span.style))
+        .collect();
+    Line {
+        style: line.style,
+        alignment: line.alignment,
+        spans,
+    }
+}
+
 /// The number of letters and digits in `line`. All the rows together have as many at every width.
 fn text_len(line: &Line<'_>) -> usize {
     let text = line.spans.iter().flat_map(|span| span.content.chars());
     text.filter(|c| c.is_alphanumeric()).count()
 }
+
+#[cfg(test)]
+#[path = "streaming_cache_tests.rs"]
+mod streaming_cache_tests;
