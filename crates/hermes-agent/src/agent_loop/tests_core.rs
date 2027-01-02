@@ -376,16 +376,9 @@ fn default_state_paths_use_the_own_home_not_upstreams() {
     std::fs::create_dir_all(upstream.join("memories")).expect("upstream memories");
     std::fs::write(upstream.join("memories").join("MEMORY.md"), "upstream fact")
         .expect("upstream memory");
-    std::fs::create_dir_all(upstream.join("alpha")).expect("upstream alpha");
-    std::fs::write(
-        upstream.join("alpha").join("claim_verifier_policy.json"),
-        r#"{"enabled": false}"#,
-    )
-    .expect("upstream policy");
     let _home = EnvVarGuard::set("HOME", &tmp.path().to_string_lossy());
     let _hermes_home = EnvVarGuard::remove("HERMES_HOME");
     let _ultra_home = EnvVarGuard::remove("REFORMED_AGENT_HOME");
-    let _verifier = EnvVarGuard::remove("HERMES_CLAIM_VERIFIER_ENABLED");
     let agent = AgentLoop::new(
         AgentConfig::default(),
         Arc::new(ToolRegistry::new()),
@@ -416,7 +409,6 @@ fn default_state_paths_use_the_own_home_not_upstreams() {
             "memory snapshot",
             crate::context::load_builtin_memory_snapshot(None) == (None, None),
         ),
-        ("claim verifier policy", claim_verifier_enabled_runtime()),
     ];
     let wrong: Vec<_> = checks
         .iter()
@@ -979,24 +971,6 @@ fn summarize_background_review_filters_status_and_secret_like_text() {
     assert!(out.contains("created docs/repo-review-notes.md"));
     assert!(!out.contains("status=ok token refreshed"));
     assert!(!out.contains("{\"message\""));
-}
-
-#[test]
-fn exploratory_hint_enabled_for_repo_exploration_intent() {
-    let msgs = vec![Message::user(
-            "Deeply audit /Users/sheawinkler/Documents/Projects/reformed-agent/crates/hermes-agent/src/agent_loop.rs and diagnose root cause.",
-        )];
-    let hint = exploratory_problem_solving_system_hint(&msgs).expect("hint should exist");
-    assert!(hint.contains("Exploratory problem-solving protocol active"));
-    assert!(hint.contains("workstream=<name>"));
-}
-
-#[test]
-fn exploratory_hint_disabled_for_non_exploratory_repo_intent() {
-    let msgs = vec![Message::user(
-            "Implement this fix directly in /Users/sheawinkler/Documents/Projects/reformed-agent/src/main.rs.",
-        )];
-    assert!(exploratory_problem_solving_system_hint(&msgs).is_none());
 }
 
 #[test]

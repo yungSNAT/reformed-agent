@@ -23,9 +23,6 @@ impl AgentLoop {
             return None;
         }
         state.reset_finalizer_retries();
-        if !cut && self.maybe_retry_objective_guard(state, assistant_msg) {
-            return None;
-        }
         let mut result = self.finish_naturally(state, mode, assistant_msg).await;
         if cut {
             result.finished_naturally = false;
@@ -70,85 +67,7 @@ impl AgentLoop {
 
     fn maybe_retry_finalizers(&self, state: &mut RunLoopState, assistant_msg: &Message) -> bool {
         let content = assistant_msg.content.as_deref().unwrap_or_default();
-        if self.maybe_retry_web_or_workspace_finalizer(
-            &mut state.ctx,
-            content,
-            state.finalizers_apply,
-            &mut state.finalizer_web_research_retries,
-            &mut state.finalizer_google_workspace_retries,
-        ) {
-            return true;
-        }
-        if self.maybe_retry_focus_or_repo_finalizer(
-            &mut state.ctx,
-            content,
-            state.finalizers_apply,
-            &mut state.finalizer_task_focus_retries,
-            &mut state.finalizer_repo_research_plan_retries,
-        ) {
-            return true;
-        }
-        if self.maybe_retry_evidence_finalizer(state, content) {
-            return true;
-        }
-        if self.maybe_retry_output_quality_finalizer(state, content) {
-            return true;
-        }
         self.maybe_retry_action_execution_finalizer(state, content)
-    }
-
-    fn maybe_retry_evidence_finalizer(&self, state: &mut RunLoopState, content: &str) -> bool {
-        if self.config.isolated
-            || !finalizer_claim_requires_evidence_retry(
-                state.ctx.get_messages(),
-                content,
-                state.finalizer_evidence_retries,
-            )
-        {
-            return false;
-        }
-        state.finalizer_evidence_retries = state.finalizer_evidence_retries.saturating_add(1);
-        state.ctx.add_message(Message::system(
-            "[SYSTEM] Finalizer evidence contract: include explicit evidence lines and confidence calibration.\n\
-             Required format:\n\
-             - confidence=<high|medium|low>\n\
-             - file=<absolute-or-repo-path>\n\
-             - cmd=<verification command or exact probe>\n\
-             - every file/path evidence marker must refer to a path that exists now\n\
-             If evidence is missing, state `objective_state=unproven` and blockers.",
-        ));
-        state.ctx.add_message(Message::user(
-            "Re-issue the final response with explicit evidence + confidence now.",
-        ));
-        true
-    }
-
-    fn maybe_retry_output_quality_finalizer(
-        &self,
-        state: &mut RunLoopState,
-        content: &str,
-    ) -> bool {
-        if !finalizer_output_quality_requires_retry(content, state.finalizer_output_quality_retries)
-        {
-            return false;
-        }
-        state.finalizer_output_quality_retries =
-            state.finalizer_output_quality_retries.saturating_add(1);
-        self.emit_status(
-            "lifecycle",
-            "Detected templated/duplicated output; forcing concrete unique rewrite.",
-        );
-        state.ctx.add_message(Message::system(
-            "[SYSTEM] Output quality contract: do not use placeholders or template filler.\n\
-             Requirements:\n\
-             - no unresolved placeholders (`[URL](URL)`, `(URL)`, `pack of authors`, `<insert...>`)\n\
-             - no repeated list items or duplicated paragraphs\n\
-             - provide concrete, unique, user-relevant items only; if unknown, mark as `UNPROVEN` instead of fabricating.",
-        ));
-        state.ctx.add_message(Message::user(
-            "Re-issue the response now with concrete unique items and zero placeholders.",
-        ));
-        true
     }
 
     fn maybe_retry_action_execution_finalizer(
@@ -180,40 +99,6 @@ impl AgentLoop {
         ));
         state.ctx.add_message(Message::user(
             "Execute now. Do not narrate intent; return concrete evidence or explicit BLOCKED state.",
-        ));
-        true
-    }
-
-    fn maybe_retry_objective_guard(
-        &self,
-        state: &mut RunLoopState,
-        assistant_msg: &Message,
-    ) -> bool {
-        let (active, requires_analytics, deep_audit_required) =
-            objective_guard_policy(state.ctx.get_messages());
-        if !active {
-            return false;
-        }
-        let assistant_text = assistant_msg.content.as_deref().unwrap_or_default();
-        let max_guard_retries = if deep_audit_required {
-            OBJECTIVE_DEEP_AUDIT_MAX_RETRIES
-        } else {
-            OBJECTIVE_GUARD_MAX_RETRIES
-        };
-        if objective_guard_satisfied(assistant_text, requires_analytics, deep_audit_required)
-            || state.objective_guard_retries >= max_guard_retries
-        {
-            return false;
-        }
-        state.objective_guard_retries = state.objective_guard_retries.saturating_add(1);
-        state
-            .ctx
-            .add_message(Message::system(objective_guard_retry_prompt(
-                requires_analytics,
-                deep_audit_required,
-            )));
-        state.ctx.add_message(Message::user(
-            "Re-issue the final response with required verified sections now.",
         ));
         true
     }

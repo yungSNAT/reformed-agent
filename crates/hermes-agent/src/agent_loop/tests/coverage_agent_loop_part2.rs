@@ -15,41 +15,6 @@ mod coverage_agent_loop_part2 {
 
         // claim_output_guard.rs
         assert!((objective_eval_score("mystery") - 0.4).abs() < 1e-9);
-        {
-            let _g = EnvVarGuard::set("HERMES_CLAIM_VERIFIER_ENABLED", "false");
-            assert!(!claim_verifier_enabled_runtime());
-            assert!(!finalizer_claim_requires_evidence_retry(
-                &[Message::user("review src/lib.rs")],
-                "done",
-                0
-            ));
-        }
-        let _verifier = EnvVarGuard::remove("HERMES_CLAIM_VERIFIER_ENABLED");
-        {
-            let alpha = home.path().join("alpha");
-            std::fs::create_dir_all(&alpha).unwrap();
-            std::fs::write(alpha.join("claim_verifier_policy.json"), "{bad json").unwrap();
-            assert!(claim_verifier_enabled_runtime());
-        }
-        assert!(!detect_research_evidence_intent(&[Message::user("hi")]));
-        assert_eq!(normalize_evidence_path_token("https://example.com"), None);
-        let missing_dir = tempfile::tempdir().unwrap();
-        let missing_abs = missing_dir.path().join("nonexistent.rs");
-        assert!(assistant_references_missing_evidence_paths_from_base(
-            &format!("file={}", missing_abs.display()),
-            Path::new(".")
-        ));
-        assert!(!finalizer_claim_requires_evidence_retry(
-            &[Message::user("fix src/lib.rs")],
-            "still investigating",
-            0
-        ));
-        assert!(finalizer_claim_requires_evidence_retry(
-            &[Message::user("research src/lib.rs")],
-            &format!("file={} cmd=rg confidence=high", missing_abs.display()),
-            0
-        ));
-        assert_eq!(strip_list_prefix("12. numbered item"), "numbered item");
 
         // contextlattice_cost.rs
         assert!(!is_contextlattice_shell_invocation("not-json"));
@@ -130,130 +95,14 @@ mod coverage_agent_loop_part2 {
             &[make_tc("m1", "terminal", r#"{"command":"echo dummy"}"#)]
         )
         .is_some());
-        assert!(finalizer_google_workspace_requires_retry(
-            &gmail_msgs,
-            "GOOGLE_WORKSPACE_USED: no. no tools available.",
-            0
-        ));
-        assert!(!finalizer_google_workspace_requires_retry(
-            &gmail_msgs,
-            "GOOGLE_WORKSPACE_USED: no. blocked; google_token.json missing cmd=python",
-            0
-        ));
+        assert!(history_includes_google_workspace_auth_blocker(&gmail_msgs));
         assert_eq!(RepoReviewToolProfileMode::parse("invalid"), None);
         assert_eq!(RepoReviewToolProfileMode::Off.as_str(), "off");
-        assert!(history_includes_google_workspace_skill(&gmail_msgs));
-        assert!(history_includes_google_workspace_setup_probe(&gmail_msgs));
-        let setup_err_msgs = vec![
-            Message::assistant_with_tool_calls(
-                None,
-                vec![make_tc(
-                    "c2",
-                    "terminal",
-                    r#"{"command":"python google-workspace/setup.py"}"#,
-                )],
-            ),
-            Message::tool_result_with_name("c2", "terminal", "unexpected error"),
-        ];
-        assert!(history_includes_google_workspace_setup_probe(
-            &setup_err_msgs
-        ));
-        let gmail_api_msgs = vec![
-            Message::assistant_with_tool_calls(
-                None,
-                vec![make_tc(
-                    "g1",
-                    "terminal",
-                    r#"{"command":"python google_api.py gmail list"}"#,
-                )],
-            ),
-            Message::tool_result_with_name("g1", "terminal", r#"{"body":"hello"}"#),
-        ];
-        assert!(history_includes_gmail_api_probe(&gmail_api_msgs));
 
-        // objective_guard.rs
-        let deep_obj_msgs = vec![
-            Message::system(format!("{SESSION_OBJECTIVE_PREFIX} improve solana pnl")),
-            Message::user("deep audit src/lib.rs"),
-        ];
-        let hint = objective_mode_system_hint(&deep_obj_msgs).unwrap();
-        assert!(hint.contains(OBJECTIVE_DEEP_AUDIT_TAG));
-        assert_eq!(
-            unique_values_for_markers("file=\nfile=a.rs", &["file="]).len(),
-            1
-        );
-        assert!(!objective_deep_audit_satisfied("deep_audit_verified:"));
-        let missing_scope = format!(
-            "{OBJECTIVE_PATCH_TAG}\npath=a.rs exists_now=true\npath=b.rs exists_now=true\n\
-             {OBJECTIVE_DEEP_AUDIT_TAG}\n\
-             workstream=w1 status=complete file=a.rs cmd=rg\n\
-             workstream=w2 status=complete file=b.rs cmd=git\n\
-             workstream=w3 status=complete file=c.rs cmd=ls\n\
-             workstream=w4 status=complete file=d.rs cmd=cat\n"
-        )
-        .to_ascii_lowercase();
-        assert!(!objective_deep_audit_satisfied(&missing_scope));
-        assert!(!objective_guard_satisfied(
-            &format!("{OBJECTIVE_PATCH_TAG}\nexists_now=true\n{OBJECTIVE_ANALYTICS_TAG}\nnone"),
-            true,
-            false
-        ));
-
-        // repo_research.rs
-        assert_eq!(repo_research_command_count("no commands here"), 0);
-        assert_eq!(repo_research_command_count("cmd=rg"), 1);
-        assert_eq!(repo_research_command_count("cmd=rg\ncommand=git status"), 2);
+        // tool_budget.rs
         let repo_msgs = vec![Message::user(
             "research and investigate src/lib.rs root cause",
         )];
-        assert!(!finalizer_repo_research_plan_requires_retry(
-            &repo_msgs, "   ", 0
-        ));
-        assert!(!finalizer_repo_research_plan_requires_retry(
-            &repo_msgs,
-            "REPO_RESEARCH_PLAN: blocked\nblocker: missing\npath=src/lib.rs",
-            0
-        ));
-        // < 2 commands triggers retry
-        assert!(finalizer_repo_research_plan_requires_retry(
-            &repo_msgs,
-            "REPO_RESEARCH_PLAN: complete\nconfidence=high\ncmd=rg",
-            0
-        ));
-        // >= 2 commands passes command check, fails < 3 workstreams check
-        assert!(finalizer_repo_research_plan_requires_retry(
-            &repo_msgs,
-            "REPO_RESEARCH_PLAN: complete\nconfidence=high\ncmd=rg\ncommand=git status",
-            0
-        ));
-        assert!(finalizer_repo_research_plan_requires_retry(
-            &repo_msgs,
-            "REPO_RESEARCH_PLAN: complete\nconfidence=high\n\
-             workstream=a status=complete file=Cargo.toml cmd=c1\n\
-             workstream=b status=complete file=Cargo.toml cmd=c2\n\
-             workstream=c status=complete file=Cargo.toml cmd=c3",
-            0
-        ));
-        // >= 2 commands, >= 3 workstreams, >= 2 unique existing files passes
-        let f1 = home.path().join("evidence_a.rs");
-        let f2 = home.path().join("evidence_b.rs");
-        std::fs::write(&f1, "// a").unwrap();
-        std::fs::write(&f2, "// b").unwrap();
-        assert!(!finalizer_repo_research_plan_requires_retry(
-            &repo_msgs,
-            &format!(
-                "REPO_RESEARCH_PLAN: complete\nconfidence=high\n\
-                 workstream=a status=complete file={} cmd=c1\n\
-                 workstream=b status=complete file={} command=c2\n\
-                 workstream=c status=complete file={} cmd=c3",
-                f1.display(),
-                f2.display(),
-                f1.display()
-            ),
-            0
-        ));
-
-        // tool_budget.rs
         let mut budget_state = RepoReviewBudgetState {
             repeat_streak: 5,
             low_signal_streak: 5,

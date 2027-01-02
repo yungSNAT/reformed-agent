@@ -41,14 +41,7 @@ struct RunLoopState {
     governor_tool_error_window: VecDeque<f64>,
     governor_consecutive_error_turns: u32,
     repo_review_budget_state: RepoReviewBudgetState,
-    objective_guard_retries: u32,
-    finalizer_evidence_retries: u32,
-    finalizer_output_quality_retries: u32,
     finalizer_action_execution_retries: u32,
-    finalizer_web_research_retries: u32,
-    finalizer_google_workspace_retries: u32,
-    finalizer_task_focus_retries: u32,
-    finalizer_repo_research_plan_retries: u32,
     governor_window_limit: usize,
     /// A text reply cut at the output limit whilst its rest is asked for. The last 2 history
     /// rows are then this reply and that request.
@@ -114,14 +107,7 @@ impl RunLoopState {
             governor_tool_error_window: VecDeque::new(),
             governor_consecutive_error_turns: 0,
             repo_review_budget_state: RepoReviewBudgetState::default(),
-            objective_guard_retries: 0,
-            finalizer_evidence_retries: 0,
-            finalizer_output_quality_retries: 0,
             finalizer_action_execution_retries: 0,
-            finalizer_web_research_retries: 0,
-            finalizer_google_workspace_retries: 0,
-            finalizer_task_focus_retries: 0,
-            finalizer_repo_research_plan_retries: 0,
             governor_window_limit: governor_window_size(),
             cut_reply: None,
         }
@@ -205,13 +191,7 @@ impl RunLoopState {
     }
 
     fn reset_finalizer_retries(&mut self) {
-        self.finalizer_evidence_retries = 0;
-        self.finalizer_output_quality_retries = 0;
         self.finalizer_action_execution_retries = 0;
-        self.finalizer_web_research_retries = 0;
-        self.finalizer_google_workspace_retries = 0;
-        self.finalizer_task_focus_retries = 0;
-        self.finalizer_repo_research_plan_retries = 0;
     }
 }
 

@@ -157,11 +157,7 @@ impl AgentLoop {
         self.hydrate_todo_store(ctx);
         let hints = [
             contextlattice_connect_system_hint(ctx.get_messages()),
-            exploratory_problem_solving_system_hint(ctx.get_messages()),
-            web_research_system_hint(ctx.get_messages(), tool_schemas),
             terminal_command_system_hint(tool_schemas).map(str::to_owned),
-            self.google_workspace_system_hint(ctx.get_messages(), tool_schemas),
-            objective_mode_system_hint(ctx.get_messages()),
             contextlattice_intelligence_system_hint(ctx.get_messages(), tool_schemas),
         ];
         let hints: Vec<Message> = hints.into_iter().flatten().map(Message::system).collect();

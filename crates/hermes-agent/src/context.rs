@@ -1427,13 +1427,9 @@ fn is_valid_prompt_meta(meta: &str) -> bool {
         && lines.next().is_none()
 }
 
-const RUNTIME_SYSTEM_HINT_PREFIXES: [&str; 7] = [
+const RUNTIME_SYSTEM_HINT_PREFIXES: [&str; 3] = [
     "[SYSTEM] ContextLattice integration intent detected.",
-    "[SYSTEM] Exploratory problem-solving protocol active.",
-    "[SYSTEM] Web research contract active.",
     "[SYSTEM] Terminal command contract:",
-    "[SYSTEM] Google Workspace/Gmail execution contract active.",
-    "[SYSTEM] Objective-mode guard active.",
     "[SYSTEM] ContextLattice-first intelligence policy active.",
 ];
 

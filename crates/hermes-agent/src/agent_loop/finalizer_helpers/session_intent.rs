@@ -25,47 +25,14 @@ enum ImageMarkers {
     Omit,
 }
 
-fn is_synthetic_finalizer_retry_prompt(content: &str) -> bool {
-    matches!(
-        content.trim(),
-        "Re-issue the final response with explicit evidence + confidence now."
-            | "Re-issue the response now with concrete unique items and zero placeholders."
-            | "Execute now. Do not narrate intent; return concrete evidence or explicit BLOCKED state."
-            | "Re-issue the final response with required verified sections now."
-            | "Run the required web research now and re-issue the answer with URLs."
-            | "Run the Google Workspace setup/token probe now and re-issue the answer with exact blockers or email evidence."
-            | "Re-issue the final response now, anchored to the explicit user task and verified evidence."
-            | "Re-issue the final response with grounded repo research workstreams now."
-    )
-}
-
-fn latest_real_user_content(messages: &[Message]) -> Option<std::borrow::Cow<'_, str>> {
-    latest_prompt_text_filtered(messages, ImageMarkers::Omit, true)
-}
-
 fn latest_prompt_text(
     messages: &[Message],
     markers: ImageMarkers,
 ) -> Option<std::borrow::Cow<'_, str>> {
-    latest_prompt_text_filtered(messages, markers, false)
-}
-
-fn latest_prompt_text_filtered(
-    messages: &[Message],
-    markers: ImageMarkers,
-    skip_synthetic_retries: bool,
-) -> Option<std::borrow::Cow<'_, str>> {
     let content = messages
         .iter()
         .rev()
-        .find(|m| {
-            matches!(m.role, hermes_core::MessageRole::User)
-                && (!skip_synthetic_retries
-                    || !m
-                        .content
-                        .as_deref()
-                        .is_some_and(is_synthetic_finalizer_retry_prompt))
-        })
+        .find(|m| matches!(m.role, hermes_core::MessageRole::User))
         .and_then(|m| m.content.as_deref())?;
     let Some(parts) = crate::provider::parse_acp_multimodal_parts(content) else {
         return Some(std::borrow::Cow::Borrowed(content));
@@ -114,6 +81,25 @@ fn extract_session_objective(messages: &[Message]) -> Option<String> {
 
 fn detect_repo_review_intent(messages: &[Message]) -> bool {
     repo_report_intent::repo_review_request(messages).is_some()
+}
+
+fn objective_mode_active(messages: &[Message]) -> bool {
+    let user = latest_user_content(messages)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let objective = extract_session_objective(messages)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let combined = format!("{} {}", user, objective);
+    let objective_active = !objective.is_empty()
+        || user.contains("/objective")
+        || user.contains("objective:")
+        || user.contains("goal:");
+    let repo_like = detect_repo_review_intent(messages)
+        || combined.contains("plan")
+        || combined.contains("analysis")
+        || combined.contains("review");
+    objective_active && repo_like
 }
 
 fn detect_communication_intent(messages: &[Message]) -> bool {
@@ -183,94 +169,6 @@ fn repo_review_tool_profile_mode() -> RepoReviewToolProfileMode {
         .unwrap_or(RepoReviewToolProfileMode::Balanced)
 }
 
-fn detect_exploratory_repo_research_intent(messages: &[Message]) -> bool {
-    repo_report_intent::repo_research_matches(
-        messages,
-        &[
-            "explore",
-            "investigate",
-            "understand",
-            "diagnose",
-            "audit",
-            "deep",
-            "root cause",
-            "why",
-        ],
-    )
-}
-
-fn exploratory_problem_solving_system_hint(messages: &[Message]) -> Option<String> {
-    if !detect_exploratory_repo_research_intent(messages) {
-        return None;
-    }
-    Some(
-        "[SYSTEM] Exploratory problem-solving protocol active. \
-1) Start by declaring workstreams (`workstream=<name>`) that cover the full problem surface. \
-2) Run focused evidence collection per workstream (`file=...`, `cmd=...`) rather than repeated broad scans. \
-3) After each evidence batch, update status per workstream (`complete|blocked|unproven`) and refine next probes. \
-4) Do not finalize until high-leverage workstreams are either complete or explicitly blocked with concrete blockers and next actions. \
-5) Final synthesis must include `REPO_RESEARCH_PLAN: complete` or `REPO_RESEARCH_PLAN: blocked`, plus `workstream=... status=... file=... cmd=...` evidence lines."
-            .to_string(),
-    )
-}
-
-fn is_ascii_word_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-fn contains_ascii_word(haystack: &str, word: &str) -> bool {
-    let bytes = haystack.as_bytes();
-    haystack.match_indices(word).any(|(start, _)| {
-        let before_ok = start == 0 || !is_ascii_word_byte(bytes[start - 1]);
-        let end = start + word.len();
-        let after_ok = end == bytes.len() || !is_ascii_word_byte(bytes[end]);
-        before_ok && after_ok
-    })
-}
-
-fn detect_web_research_intent(messages: &[Message]) -> bool {
-    let user = latest_real_user_content(messages)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let objective = extract_session_objective(messages)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let combined = format!("{} {}", user, objective);
-    let phrases = [
-        "web search",
-        "search the web",
-        "across the web",
-        "online research",
-        "internet research",
-        "cite urls",
-        "cite concrete urls",
-        "http://",
-        "https://",
-    ];
-    let words = ["browse", "browser", "urls"];
-    phrases.iter().any(|needle| combined.contains(needle))
-        || words
-            .iter()
-            .any(|word| contains_ascii_word(&combined, word))
-}
-
-fn web_research_system_hint(messages: &[Message], tool_schemas: &[ToolSchema]) -> Option<String> {
-    if !detect_web_research_intent(messages) {
-        return None;
-    }
-    let has_web_tool = tool_schemas
-        .iter()
-        .any(|t| matches!(t.name.as_str(), "web_search" | "web_extract" | "web_crawl"));
-    let availability = if has_web_tool {
-        "Use `web_search` first, rank candidates by returned `source_quality`/`source_quality_score`, then `web_extract` for the highest-value primary, official, repository, or expert-community sources before final synthesis."
-    } else {
-        "No web tools are advertised in this session; report that exact blocker instead of inventing sources."
-    };
-    Some(format!(
-        "[SYSTEM] Web research contract active. {availability} Final answer requirements: include `WEB_SEARCH_USED: yes` only after a web tool succeeds, cite concrete http(s) URLs copied from web tool results, include `SOURCE_QUALITY: primary=<n> community=<n> secondary=<n>`, and separate observed source evidence from speculation. For web evidence use `url=<http(s) URL>` or raw URLs; do not substitute local `file=` evidence for web sources. If every web tool call fails or no web tool is available, write `WEB_SEARCH_USED: no` with the exact blocker."
-    ))
-}
-
 fn terminal_command_system_hint(tool_schemas: &[ToolSchema]) -> Option<&'static str> {
     if !tool_schemas.iter().any(|tool| tool.name == "terminal") {
         return None;
@@ -301,55 +199,6 @@ fn detect_google_workspace_intent(messages: &[Message]) -> bool {
         || (combined.contains("google") && combined.contains("email"))
 }
 
-fn history_includes_google_workspace_skill(messages: &[Message]) -> bool {
-    messages.iter().any(|m| {
-        matches!(m.role, MessageRole::Tool)
-            && m.name.as_deref() == Some("skill_view")
-            && m.content
-                .as_deref()
-                .unwrap_or_default()
-                .to_ascii_lowercase()
-                .contains("google workspace")
-    })
-}
-
-fn history_includes_google_workspace_setup_probe(messages: &[Message]) -> bool {
-    let command_seen = messages.iter().any(|m| {
-        if !matches!(m.role, MessageRole::Assistant) {
-            return false;
-        }
-        m.tool_calls.as_ref().is_some_and(|calls| {
-            calls.iter().any(|call| {
-                call.function.name == "terminal" && {
-                    let args = call.function.arguments.to_ascii_lowercase();
-                    args.contains("google-workspace")
-                        && (args.contains("setup.py") || args.contains("google_api.py"))
-                }
-            })
-        })
-    });
-    if !command_seen {
-        return false;
-    }
-    messages.iter().any(|m| {
-        if !matches!(m.role, MessageRole::Tool) || m.name.as_deref() != Some("terminal") {
-            return false;
-        }
-        let content = m
-            .content
-            .as_deref()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        content.contains("google_token.json")
-            || content.contains("authenticated")
-            || content.contains("not_authenticated")
-            || content.contains("no token")
-            || content.contains("google_client_secret.json")
-            || content.contains("no such file")
-            || content.contains("error")
-    })
-}
-
 fn history_includes_google_workspace_auth_blocker(messages: &[Message]) -> bool {
     messages.iter().any(|m| {
         if !matches!(m.role, MessageRole::Tool) || m.name.as_deref() != Some("terminal") {
@@ -364,42 +213,5 @@ fn history_includes_google_workspace_auth_blocker(messages: &[Message]) -> bool 
             || content.contains("not authenticated")
             || content.contains("no token at")
             || content.contains("run the setup script first")
-    })
-}
-
-fn history_includes_gmail_api_probe(messages: &[Message]) -> bool {
-    let command_seen = messages.iter().any(|m| {
-        if !matches!(m.role, MessageRole::Assistant) {
-            return false;
-        }
-        m.tool_calls.as_ref().is_some_and(|calls| {
-            calls.iter().any(|call| {
-                call.function.name == "terminal" && {
-                    let args = call.function.arguments.to_ascii_lowercase();
-                    args.contains("google_api.py") && args.contains("gmail")
-                }
-            })
-        })
-    });
-    if !command_seen {
-        return false;
-    }
-    messages.iter().any(|m| {
-        if !matches!(m.role, MessageRole::Tool) || m.name.as_deref() != Some("terminal") {
-            return false;
-        }
-        let content = m
-            .content
-            .as_deref()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        !content.contains("not_authenticated")
-            && !content.contains("not authenticated")
-            && !content.contains("run the setup script first")
-            && (content.contains("\"id\"")
-                || content.contains("\"messages\"")
-                || content.contains("\"subject\"")
-                || content.contains("\"snippet\"")
-                || content.contains("\"body\""))
     })
 }
