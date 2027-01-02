@@ -18,11 +18,15 @@ mod credential_fields;
 mod credential_fields_tests;
 #[cfg(test)]
 mod slack_tests;
+mod url_params;
+#[cfg(test)]
+mod url_params_tests;
 
 use credential_fields::{
     mask_token, redact_config_assignments, redact_env_assignments, redact_json_fields,
     redact_password_assignments,
 };
+use url_params::{redact_query_string, redact_url_params};
 
 // ---------------------------------------------------------------------------
 // RedactionPattern
@@ -237,10 +241,6 @@ static DISCORD_MENTION_RE: LazyLock<Regex> =
 static SIGNAL_PHONE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\+[1-9]\d{6,14}\b"#).unwrap());
 
-static URL_WITH_QUERY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)\b(https?|wss?|ftp)://([^\s/?#]+)([^\s?#]*)\?([^\s#]+)(#\S*)?"#).unwrap()
-});
-
 static URL_USERINFO_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)\b(https?|wss?|ftp)://([^/\s:@]+):([^/\s@]+)@"#).unwrap());
 
@@ -252,8 +252,10 @@ static HTTP_REQUEST_TARGET_QUERY_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static FORM_BODY_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^[A-Za-z_][A-Za-z0-9_.-]*=[^&\s]*(?:&[A-Za-z_][A-Za-z0-9_.-]*=[^&\s]*)+$"#)
-        .unwrap()
+    Regex::new(
+        r#"^(?:[A-Za-z_]|%[0-9A-Fa-f]{2})[A-Za-z0-9_.%\[\]-]*=[^&\s]*(?:&(?:[A-Za-z_]|%[0-9A-Fa-f]{2})[A-Za-z0-9_.%\[\]-]*=[^&\s]*)+$"#,
+    )
+    .unwrap()
 });
 
 static EMAIL_RE: LazyLock<Regex> =
@@ -268,28 +270,6 @@ static CREDIT_CARD_RE: LazyLock<Regex> =
 
 static IPV4_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b"#).unwrap());
-
-fn is_sensitive_key(key: &str, set: &[&str]) -> bool {
-    set.iter()
-        .any(|candidate| candidate.eq_ignore_ascii_case(key))
-}
-
-fn redact_query_string(query: &str, sensitive_keys: &[&str]) -> String {
-    query
-        .split('&')
-        .map(|pair| {
-            let Some((key, _value)) = pair.split_once('=') else {
-                return pair.to_string();
-            };
-            if is_sensitive_key(key, sensitive_keys) {
-                format!("{key}=***")
-            } else {
-                pair.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("&")
-}
 
 fn redact_form_body(text: &str) -> String {
     if text.is_empty() || text.contains('\n') || !text.contains('&') {
@@ -362,18 +342,7 @@ fn redact_credential_patterns(text: &str) -> String {
 }
 
 fn redact_url_and_config_patterns(text: &str) -> String {
-    let mut result = URL_WITH_QUERY_RE
-        .replace_all(text, |caps: &regex::Captures<'_>| {
-            let fragment = caps.get(5).map_or("", |m| m.as_str());
-            format!(
-                "{}://{}{}?{}{fragment}",
-                &caps[1],
-                &caps[2],
-                &caps[3],
-                redact_query_string(&caps[4], SENSITIVE_QUERY_PARAMS),
-            )
-        })
-        .into_owned();
+    let mut result = redact_url_params(text, SENSITIVE_QUERY_PARAMS);
     result = URL_USERINFO_RE
         .replace_all(&result, |caps: &regex::Captures<'_>| {
             format!("{}://{}:***@", &caps[1], &caps[2])
