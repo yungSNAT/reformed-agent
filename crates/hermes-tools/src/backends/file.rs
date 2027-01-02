@@ -1024,15 +1024,15 @@ impl LocalSearchBackend {
         let mut open_groups = 0_usize;
         let mut rest = pattern;
         while let Some(next) = rest.chars().next() {
-            let mut taken = next.len_utf8();
+            let mut after = &rest[next.len_utf8()..];
             match next {
                 '*' if rest.starts_with("**/") => {
                     source.push_str("(?:.*/)?");
-                    taken = 3;
+                    after = &rest[3..];
                 }
                 '*' if rest.starts_with("**") => {
                     source.push_str(".*");
-                    taken = 2;
+                    after = &rest[2..];
                 }
                 '*' => source.push_str("[^/]*"),
                 '?' => source.push_str("[^/]"),
@@ -1046,38 +1046,38 @@ impl LocalSearchBackend {
                     open_groups -= 1;
                 }
                 '[' => {
-                    let (class, length) =
-                        Self::glob_class(rest).unwrap_or_else(|| (r"\[".to_string(), taken));
+                    let (class, left) =
+                        Self::glob_class(after).unwrap_or_else(|| (r"\[".to_string(), after));
                     source.push_str(&class);
-                    taken = length;
+                    after = left;
                 }
-                _ => source.push_str(&regex::escape(&rest[..taken])),
+                _ => source.push_str(&regex::escape(next.encode_utf8(&mut [0; 4]))),
             }
-            rest = &rest[taken..];
+            rest = after;
         }
         source
     }
 
-    /// The class `glob` starts with, as a regular expression, and its length in
-    /// `glob`. A `]` right after the opening is a member, not the end.
-    fn glob_class(glob: &str) -> Option<(String, usize)> {
-        let inner = glob.strip_prefix('[')?;
-        let members = inner.strip_prefix(['!', '^']).unwrap_or(inner);
-        let first = members.chars().next()?.len_utf8();
-        let length = first + members[first..].find(']')?;
-        let mut class = String::from(if members.len() < inner.len() {
-            "[^/"
-        } else {
-            "["
-        });
-        for member in members[..length].chars() {
-            if matches!(member, '\\' | '[' | ']' | '^' | '&' | '~') {
+    /// The class that `inner`, the text after a `[`, holds as a regular
+    /// expression, and the text after the class. The first member may be a `]`
+    /// or a `-`, which then stands for itself.
+    fn glob_class(inner: &str) -> Option<(String, &str)> {
+        let (opening, members) = match inner.strip_prefix(['!', '^']) {
+            Some(members) => ("[^/", members),
+            None => ("[", inner),
+        };
+        let first = members.chars().next()?;
+        let (others, left) = members[first.len_utf8()..].split_once(']')?;
+        let mut class = String::from(opening);
+        class.push_str(&regex::escape(first.encode_utf8(&mut [0; 4])));
+        for member in others.chars() {
+            if matches!(member, '\\' | '[' | '&' | '~') {
                 class.push('\\');
             }
             class.push(member);
         }
         class.push(']');
-        Some((class, glob.len() - members.len() + length + 1))
+        Some((class, left))
     }
 
     /// The path of an entry below `root` as a glob spells it, with `/`.
@@ -1450,6 +1450,7 @@ mod tests {
             "[id].tsx",
             "file (1).txt",
             "{x.md",
+            "-.md",
             "src/c.rs",
             "src/deep/m.rs",
         ] {
@@ -1468,8 +1469,10 @@ mod tests {
             // A class, and the file whose name is spelled that way.
             ("[id].tsx", vec!["[id].tsx"]),
             ("[a-c].*", vec!["a.ts", "b.tsx", "c.rs"]),
-            ("[!a-b].*", vec!["c.rs", "m.rs"]),
-            ("[^a-b].*", vec!["c.rs", "m.rs"]),
+            ("[!a-b].*", vec!["-.md", "c.rs", "m.rs"]),
+            ("[^a-b].*", vec!["-.md", "c.rs", "m.rs"]),
+            ("[!-a].*", vec!["b.tsx", "c.rs", "m.rs"]),
+            ("[-a].*", vec!["-.md", "a.ts"]),
             ("[][]id[]].tsx", vec!["[id].tsx"]),
             ("file (1).txt", vec!["file (1).txt"]),
             ("{a.ts},x", vec![]),
