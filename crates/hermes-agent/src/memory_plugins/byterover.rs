@@ -19,6 +19,7 @@
 use hermes_core::sync::MutexExt;
 use std::process::Command;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use hermes_core::subprocess::CommandNoWindowExt;
 use serde_json::{json, Value};
@@ -106,6 +107,8 @@ fn status_schema() -> Value {
 // brv CLI resolution
 // ---------------------------------------------------------------------------
 
+const BRV_MISS_CACHE_TTL: Duration = Duration::from_secs(5);
+
 #[derive(PartialEq, Eq)]
 struct BrvCacheKey {
     path_env: Option<std::ffi::OsString>,
@@ -113,8 +116,21 @@ struct BrvCacheKey {
     homes: Vec<std::path::PathBuf>,
 }
 
-/// Holds only a path that was found, so that a later install of `brv` is picked up.
-type BrvCacheSlot = Mutex<Option<(BrvCacheKey, String)>>;
+enum BrvCacheEntry {
+    Found {
+        key: BrvCacheKey,
+        path: String,
+    },
+    Missing {
+        key: BrvCacheKey,
+        cached_at: Instant,
+    },
+}
+
+/// Caches resolved `brv` locations and short-lived negative misses so repeated
+/// availability probes do not walk `$PATH x $PATHEXT` while a later install is
+/// still picked up once the miss TTL expires.
+type BrvCacheSlot = Mutex<Option<BrvCacheEntry>>;
 
 static BRV_PATH_CACHE: BrvCacheSlot = Mutex::new(None);
 
@@ -143,27 +159,48 @@ fn probe_brv_path(homes: &[std::path::PathBuf]) -> Option<String> {
 fn resolve_brv_path_with(
     cache: &BrvCacheSlot,
     key: BrvCacheKey,
-    probe: impl FnOnce() -> Option<String>,
+    now: Instant,
+    probe: impl FnOnce(&[std::path::PathBuf]) -> Option<String>,
 ) -> Option<String> {
     let mut guard = cache.lock_or_recover();
-    if let Some((cached_key, cached_path)) = guard.as_ref() {
-        if cached_key == &key && std::path::Path::new(cached_path).exists() {
-            return Some(cached_path.clone());
+    match guard.as_ref() {
+        Some(BrvCacheEntry::Found {
+            key: cached_key,
+            path,
+        }) if cached_key == &key && std::path::Path::new(path).exists() => {
+            return Some(path.clone());
         }
+        Some(BrvCacheEntry::Missing {
+            key: cached_key,
+            cached_at,
+        }) if cached_key == &key
+            && now.saturating_duration_since(*cached_at) < BRV_MISS_CACHE_TTL =>
+        {
+            return None;
+        }
+        _ => {}
     }
-    let resolved = probe();
-    *guard = resolved.clone().map(|path| (key, path));
+    let resolved = probe(&key.homes);
+    *guard = Some(match &resolved {
+        Some(path) => BrvCacheEntry::Found {
+            key,
+            path: path.clone(),
+        },
+        None => BrvCacheEntry::Missing {
+            key,
+            cached_at: now,
+        },
+    });
     resolved
 }
 
 fn resolve_brv_path() -> Option<String> {
-    let homes = crate::account_files::homes();
     let key = BrvCacheKey {
         path_env: std::env::var_os("PATH"),
         pathext_env: std::env::var_os("PATHEXT"),
-        homes: homes.clone(),
+        homes: crate::account_files::homes(),
     };
-    resolve_brv_path_with(&BRV_PATH_CACHE, key, || probe_brv_path(&homes))
+    resolve_brv_path_with(&BRV_PATH_CACHE, key, Instant::now(), probe_brv_path)
 }
 
 /// Run a `brv` CLI command. Returns `(success, output_or_error)`.
@@ -356,6 +393,14 @@ impl MemoryProviderPlugin for ByteRoverPlugin {
                 tracing::debug!("ByteRover memory mirror failed");
             }
         });
+    }
+
+    fn consumes_messages(&self) -> bool {
+        false
+    }
+
+    fn consumes_pre_compress_messages(&self) -> bool {
+        true
     }
 
     fn on_pre_compress(&self, messages: &[Value]) -> String {
@@ -593,21 +638,28 @@ mod tests {
         let cache: BrvCacheSlot = Mutex::new(None);
         let tmp = tempfile::tempdir().expect("tempdir");
         let found = tmp.path().to_str().expect("UTF-8 path");
-        let resolve = |(path, pathext, home), result: Option<&str>| {
-            resolve_brv_path_with(&cache, cache_key(path, pathext, home), || {
+        let resolve = |(path, pathext, home), now, result: Option<&str>| {
+            resolve_brv_path_with(&cache, cache_key(path, pathext, home), now, |_| {
                 result.map(str::to_string)
             })
         };
 
+        let t0 = Instant::now();
         let first = ("p1", ".EXE", "h1");
-        assert_eq!(resolve(first, None), None);
+        assert_eq!(resolve(first, t0, None), None);
+        assert_eq!(resolve(first, t0, Some(found)), None);
+
+        let after_ttl = t0 + BRV_MISS_CACHE_TTL;
         for changed in [
             ("p2", ".EXE", "h1"),
             ("p1", ".CMD", "h1"),
             ("p1", ".EXE", "h2"),
         ] {
-            assert_eq!(resolve(first, Some(found)).as_deref(), Some(found));
-            assert_eq!(resolve(changed, None), None);
+            assert_eq!(
+                resolve(first, after_ttl, Some(found)).as_deref(),
+                Some(found)
+            );
+            assert_eq!(resolve(changed, after_ttl, None), None);
         }
     }
 
@@ -616,26 +668,35 @@ mod tests {
         let cache: BrvCacheSlot = Mutex::new(None);
         let tmp = tempfile::tempdir().expect("tempdir");
         let fake_bin = tmp.path().join("brv");
-        std::fs::write(&fake_bin, b"stub").unwrap();
+        std::fs::write(&fake_bin, b"stub").expect("write stub");
         let fake_str = fake_bin.to_string_lossy().to_string();
         let probes = std::cell::Cell::new(0usize);
-        let resolve = |result: Option<&str>| {
-            resolve_brv_path_with(&cache, cache_key("p", ".EXE", "h"), || {
+        let now = Instant::now();
+        let resolve = |at, result: Option<&str>| {
+            resolve_brv_path_with(&cache, cache_key("p", ".EXE", "h"), at, |_| {
                 probes.set(probes.get() + 1);
                 result.map(str::to_string)
             })
         };
 
-        assert_eq!(resolve(Some(&fake_str)).as_deref(), Some(fake_str.as_str()));
-        assert_eq!(resolve(None).as_deref(), Some(fake_str.as_str()));
+        assert_eq!(
+            resolve(now, Some(&fake_str)).as_deref(),
+            Some(fake_str.as_str())
+        );
+        assert_eq!(resolve(now, None).as_deref(), Some(fake_str.as_str()));
         assert_eq!(probes.get(), 1);
 
-        std::fs::remove_file(&fake_bin).unwrap();
-        assert_eq!(resolve(None), None);
+        std::fs::remove_file(&fake_bin).expect("remove stub");
+        assert_eq!(resolve(now, None), None);
+        assert_eq!(probes.get(), 2);
+        assert_eq!(resolve(now, Some(&fake_str)), None);
         assert_eq!(probes.get(), 2);
         assert_eq!(probe_brv_in_homes(&[]), None);
     }
 }
+
+#[cfg(test)]
+mod cache_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "byterover_coverage_gen.rs"]

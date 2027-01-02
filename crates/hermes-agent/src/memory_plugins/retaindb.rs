@@ -280,6 +280,10 @@ impl MemoryProviderPlugin for RetainDbMemoryPlugin {
         "retaindb"
     }
 
+    fn consumes_messages(&self) -> bool {
+        false
+    }
+
     fn is_available(&self) -> bool {
         !std::env::var("RETAINDB_API_KEY")
             .unwrap_or_default()

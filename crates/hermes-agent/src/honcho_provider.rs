@@ -369,6 +369,10 @@ impl MemoryProviderPlugin for HonchoProvider {
         "honcho"
     }
 
+    fn consumes_messages(&self) -> bool {
+        false
+    }
+
     fn prefetch(&self, query: &str, session_id: &str) -> String {
         let _ = (query, session_id);
         // Synchronous prefetch returns cached context if available.

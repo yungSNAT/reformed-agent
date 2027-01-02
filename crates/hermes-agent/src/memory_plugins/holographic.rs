@@ -603,6 +603,10 @@ impl MemoryProviderPlugin for HolographicMemoryPlugin {
         "holographic"
     }
 
+    fn consumes_messages(&self) -> bool {
+        false
+    }
+
     fn is_available(&self) -> bool {
         true
     }

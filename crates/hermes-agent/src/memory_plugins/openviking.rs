@@ -9,8 +9,8 @@ use hermes_core::sync::MutexExt;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use reqwest::blocking::multipart::{Form, Part};
@@ -169,7 +169,8 @@ pub struct OpenVikingMemoryPlugin {
     state: Mutex<Option<VikingState>>,
     prefetch: Arc<Mutex<String>>,
     recall: Mutex<OpenVikingRecallConfig>,
-    inflight_writers: Arc<Mutex<HashMap<String, Vec<JoinHandle<()>>>>>,
+    inflight_writers: InflightWriters,
+    writer_notify: Arc<WriterNotify>,
 }
 
 fn viking_headers(st: &VikingState) -> reqwest::header::HeaderMap {
@@ -302,6 +303,41 @@ include!("openviking/resource_upload.rs");
 
 type InflightWriters = Arc<Mutex<HashMap<String, Vec<JoinHandle<()>>>>>;
 
+const UNTRACKED_WRITER_POLL_INTERVAL: Duration = Duration::from_millis(1);
+
+#[derive(Default)]
+struct WriterNotifyState {
+    seq: u64,
+    tracked: HashSet<ThreadId>,
+    finished: HashSet<ThreadId>,
+}
+
+#[derive(Default)]
+struct WriterNotify {
+    state: Mutex<WriterNotifyState>,
+    condvar: Condvar,
+}
+
+struct WriterExitGuard {
+    notify: Arc<WriterNotify>,
+}
+
+impl Drop for WriterExitGuard {
+    fn drop(&mut self) {
+        let mut state = self.notify.state.lock_or_recover();
+        state.finished.insert(std::thread::current().id());
+        state.seq = state.seq.wrapping_add(1);
+        self.notify.condvar.notify_all();
+    }
+}
+
+struct PartitionedWriters {
+    ready: Vec<JoinHandle<()>>,
+    seen_seq: u64,
+    all_tracked: bool,
+    session_present: bool,
+}
+
 fn openviking_session_drain_timeout() -> Duration {
     std::env::var("OPENVIKING_SESSION_DRAIN_TIMEOUT_MS")
         .ok()
@@ -310,8 +346,88 @@ fn openviking_session_drain_timeout() -> Duration {
         .unwrap_or(DEFAULT_SESSION_DRAIN_TIMEOUT)
 }
 
-fn drain_writers_for_session(
+fn partition_handles(
+    handles: &mut Vec<JoinHandle<()>>,
+    mut notify_state: Option<&mut WriterNotifyState>,
+) -> (Vec<JoinHandle<()>>, bool) {
+    let mut ready = Vec::new();
+    let mut pending = Vec::new();
+    for handle in handles.drain(..) {
+        let tid = handle.thread().id();
+        let notified = notify_state
+            .as_deref_mut()
+            .is_some_and(|s| s.finished.remove(&tid));
+        if notified || handle.is_finished() {
+            if let Some(state) = notify_state.as_deref_mut() {
+                state.tracked.remove(&tid);
+            }
+            ready.push(handle);
+        } else {
+            pending.push(handle);
+        }
+    }
+    let all_tracked = notify_state.as_deref().is_some_and(|state| {
+        pending
+            .iter()
+            .all(|handle| state.tracked.contains(&handle.thread().id()))
+    });
+    *handles = pending;
+    (ready, all_tracked)
+}
+
+fn take_ready_writers(
     writers: &InflightWriters,
+    notify: Option<&WriterNotify>,
+    session_id: &str,
+) -> PartitionedWriters {
+    let mut guard = writers.lock_or_recover();
+    let Some(handles) = guard.get_mut(session_id) else {
+        return PartitionedWriters {
+            ready: Vec::new(),
+            seen_seq: 0,
+            all_tracked: true,
+            session_present: false,
+        };
+    };
+    let mut notify_guard = notify.map(|n| n.state.lock_or_recover());
+    let seen_seq = notify_guard.as_ref().map_or(0, |s| s.seq);
+    let (ready, all_tracked) = partition_handles(handles, notify_guard.as_deref_mut());
+    if handles.is_empty() {
+        guard.remove(session_id);
+    }
+    PartitionedWriters {
+        ready,
+        seen_seq,
+        all_tracked,
+        session_present: true,
+    }
+}
+
+fn wait_for_writer_progress(
+    notify: Option<&WriterNotify>,
+    seen_seq: u64,
+    all_tracked: bool,
+    remaining: Duration,
+) {
+    match notify {
+        Some(notify) => {
+            let wait_for = if all_tracked {
+                remaining
+            } else {
+                remaining.min(UNTRACKED_WRITER_POLL_INTERVAL)
+            };
+            let guard = notify.state.lock_or_recover();
+            if guard.seq == seen_seq {
+                let _ = notify.condvar.wait_timeout(guard, wait_for);
+            }
+        }
+        None => std::thread::sleep(remaining.min(UNTRACKED_WRITER_POLL_INTERVAL)),
+    }
+}
+
+fn drain_writers_with_notify(
+    writers: &InflightWriters,
+    notify: Option<&WriterNotify>,
     session_id: &str,
     timeout: Duration,
 ) -> bool {
@@ -321,34 +437,11 @@ fn drain_writers_for_session(
     }
     let deadline = Instant::now() + timeout;
     loop {
-        let finished = {
-            let mut guard = writers.lock_or_recover();
-            let mut finished = Vec::new();
-            let mut pending = Vec::new();
-            let remove_session = {
-                let Some(handles) = guard.get_mut(session_id) else {
-                    return true;
-                };
-                for handle in handles.drain(..) {
-                    if handle.is_finished() {
-                        finished.push(handle);
-                    } else {
-                        pending.push(handle);
-                    }
-                }
-                if pending.is_empty() {
-                    true
-                } else {
-                    *handles = pending;
-                    false
-                }
-            };
-            if remove_session {
-                guard.remove(session_id);
-            }
-            finished
-        };
-        for handle in finished {
+        let batch = take_ready_writers(writers, notify, session_id);
+        if !batch.session_present {
+            return true;
+        }
+        for handle in batch.ready {
             if handle.join().is_err() {
                 tracing::warn!("OpenViking writer for {session_id} panicked");
             }
@@ -356,15 +449,25 @@ fn drain_writers_for_session(
         if writers
             .lock_or_recover()
             .get(session_id)
-            .is_none_or(|handles| handles.is_empty())
+            .is_none_or(Vec::is_empty)
         {
             return true;
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return false;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        wait_for_writer_progress(notify, batch.seen_seq, batch.all_tracked, remaining);
     }
+}
+
+#[cfg(test)]
+fn drain_writers_for_session(
+    writers: &InflightWriters,
+    session_id: &str,
+    timeout: Duration,
+) -> bool {
+    drain_writers_with_notify(writers, None, session_id, timeout)
 }
 
 fn commit_openviking_session(st: &VikingState) -> bool {
@@ -430,13 +533,14 @@ fn log_sync_turn_trace(
     );
 }
 
-fn run_deferred_commit_with_timeout(
+fn run_deferred_commit_with_notify(
     st: &VikingState,
     writers: &InflightWriters,
+    notify: Option<&WriterNotify>,
     timeout: Duration,
     context: &'static str,
 ) {
-    if !drain_writers_for_session(writers, &st.session_id, timeout) {
+    if !drain_writers_with_notify(writers, notify, &st.session_id, timeout) {
         tracing::warn!(
             "OpenViking writer for {} still alive after drain during {context}; leaving session uncommitted",
             st.session_id
@@ -446,11 +550,27 @@ fn run_deferred_commit_with_timeout(
     let _ = commit_openviking_session(st);
 }
 
-fn spawn_deferred_commit(st: VikingState, writers: InflightWriters, context: &'static str) {
+#[cfg(test)]
+fn run_deferred_commit_with_timeout(
+    st: &VikingState,
+    writers: &InflightWriters,
+    timeout: Duration,
+    context: &'static str,
+) {
+    run_deferred_commit_with_notify(st, writers, None, timeout, context);
+}
+
+fn spawn_deferred_commit(
+    st: VikingState,
+    writers: InflightWriters,
+    notify: Arc<WriterNotify>,
+    context: &'static str,
+) {
     std::thread::spawn(move || {
-        run_deferred_commit_with_timeout(
+        run_deferred_commit_with_notify(
             &st,
             &writers,
+            Some(&notify),
             openviking_session_drain_timeout(),
             context,
         );
@@ -470,6 +590,7 @@ impl OpenVikingMemoryPlugin {
             prefetch: Arc::new(Mutex::new(String::new())),
             recall: Mutex::new(OpenVikingRecallConfig::default()),
             inflight_writers: Arc::new(Mutex::new(HashMap::new())),
+            writer_notify: Arc::new(WriterNotify::default()),
         }
     }
 
@@ -525,7 +646,17 @@ impl OpenVikingMemoryPlugin {
         if session_id.trim().is_empty() {
             return;
         }
-        let handle = std::thread::spawn(job);
+        let notify = Arc::clone(&self.writer_notify);
+        let handle = std::thread::spawn(move || {
+            let _exit_guard = WriterExitGuard { notify };
+            job();
+        });
+        let tid = handle.thread().id();
+        self.writer_notify
+            .state
+            .lock_or_recover()
+            .tracked
+            .insert(tid);
         self.inflight_writers
             .lock_or_recover()
             .entry(session_id)
@@ -675,6 +806,14 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
         // Recall is synchronous at turn start so it uses the current user query.
     }
 
+    fn consumes_session_end_messages(&self) -> bool {
+        false
+    }
+
+    fn consumes_pre_compress_messages(&self) -> bool {
+        false
+    }
+
     fn sync_turn(&self, user_content: &str, assistant_content: &str, session_id: &str) {
         self.sync_turn_with_messages(user_content, assistant_content, session_id, &[]);
     }
@@ -703,8 +842,9 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
         if st.turn_count == 0 {
             return;
         }
-        if !drain_writers_for_session(
+        if !drain_writers_with_notify(
             &self.inflight_writers,
+            Some(&self.writer_notify),
             &st.session_id,
             openviking_session_drain_timeout(),
         ) {
@@ -749,6 +889,7 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
             spawn_deferred_commit(
                 old_state,
                 Arc::clone(&self.inflight_writers),
+                Arc::clone(&self.writer_notify),
                 "session switch",
             );
         }
@@ -996,8 +1137,9 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
             .cloned()
             .collect::<Vec<_>>();
         for session_id in session_ids {
-            let _ = drain_writers_for_session(
+            let _ = drain_writers_with_notify(
                 &writers,
+                Some(&self.writer_notify),
                 &session_id,
                 openviking_session_drain_timeout(),
             );
@@ -1047,3 +1189,6 @@ mod message_sync_tests;
 
 #[cfg(test)]
 mod read_guard_tests;
+
+#[cfg(test)]
+mod writer_drain_tests;

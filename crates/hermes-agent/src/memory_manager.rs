@@ -23,11 +23,12 @@ use futures::future::BoxFuture;
 use hermes_core::Message;
 use serde_json::Value;
 
-use hermes_intelligence::redact_sensitive_text;
-
 mod fusion;
+mod redaction;
 mod scrubber;
 
+pub(super) use redaction::redact_memory_text;
+use redaction::{redact_memory_value, serialize_and_redact_messages};
 pub use scrubber::{build_memory_context_block, sanitize_context, StreamingContextScrubber};
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
@@ -84,6 +85,35 @@ pub trait MemoryProviderPlugin: Send + Sync {
     ) {
         let _ = messages;
         self.sync_turn(user_content, assistant_content, session_id);
+    }
+
+    /// Whether this provider reads the structured `messages` slice passed to
+    /// transcript hooks by default.
+    ///
+    /// Defaults to `true` so custom providers receive redacted transcripts
+    /// without extra wiring. Providers that ignore `messages` can return
+    /// `false` (or override a hook-specific predicate:
+    /// `consumes_turn_messages`, `consumes_session_end_messages`,
+    /// `consumes_pre_compress_messages`) so `MemoryManager` skips serializing
+    /// and redacting full conversation histories when no active provider
+    /// inspects them.
+    fn consumes_messages(&self) -> bool {
+        true
+    }
+
+    /// Whether `sync_turn_with_messages` reads its `messages` slice.
+    fn consumes_turn_messages(&self) -> bool {
+        self.consumes_messages()
+    }
+
+    /// Whether `on_session_end` or `prepare_session_end` reads its `messages` slice.
+    fn consumes_session_end_messages(&self) -> bool {
+        self.consumes_messages()
+    }
+
+    /// Whether `on_pre_compress` reads its `messages` slice.
+    fn consumes_pre_compress_messages(&self) -> bool {
+        self.consumes_messages()
     }
 
     /// Return tool schemas this provider exposes (OpenAI function calling format).
@@ -177,27 +207,6 @@ pub struct ProviderStatus {
     pub available: bool,
     pub tool_count: usize,
     pub has_config_schema: bool,
-}
-
-// ---------------------------------------------------------------------------
-// Redaction helpers
-// ---------------------------------------------------------------------------
-
-pub(super) fn redact_memory_text(text: &str) -> String {
-    redact_sensitive_text(text)
-}
-
-fn redact_memory_value(value: &Value) -> Value {
-    match value {
-        Value::String(text) => Value::String(redact_memory_text(text)),
-        Value::Array(items) => Value::Array(items.iter().map(redact_memory_value).collect()),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(key, value)| (key.clone(), redact_memory_value(value)))
-                .collect(),
-        ),
-        other => other.clone(),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -367,24 +376,37 @@ impl MemoryManager {
         session_id: &str,
         messages: &[Message],
     ) {
+        if self.providers.is_empty() {
+            return;
+        }
         let Some(clean_user_content) = extract_user_instruction_from_skill_message(user_content)
         else {
             return;
         };
         let user_content = redact_memory_text(clean_user_content.as_ref());
         let assistant_content = redact_memory_text(assistant_content);
-        let messages = messages
-            .iter()
-            .filter_map(|message| serde_json::to_value(message).ok())
-            .map(|message| redact_memory_value(&message))
-            .collect::<Vec<_>>();
+        let redacted_messages = if !messages.is_empty()
+            && self
+                .providers
+                .iter()
+                .any(|provider| provider.consumes_turn_messages())
+        {
+            serialize_and_redact_messages(messages)
+        } else {
+            Vec::new()
+        };
 
         for provider in &self.providers {
+            let provider_messages: &[Value] = if provider.consumes_turn_messages() {
+                &redacted_messages
+            } else {
+                &[]
+            };
             provider.sync_turn_with_messages(
                 &user_content,
                 &assistant_content,
                 session_id,
-                &messages,
+                provider_messages,
             );
         }
     }
@@ -444,10 +466,63 @@ impl MemoryManager {
 
     /// Notify all providers of session end.
     pub fn on_session_end(&self, messages: &[Value]) {
-        let messages: Vec<Value> = messages.iter().map(redact_memory_value).collect();
-        for provider in &self.providers {
-            provider.on_session_end(&messages);
+        if self.providers.is_empty() {
+            return;
         }
+        let redacted_messages = if !messages.is_empty()
+            && self
+                .providers
+                .iter()
+                .any(|provider| provider.consumes_session_end_messages())
+        {
+            messages.iter().map(redact_memory_value).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        for provider in &self.providers {
+            let provider_messages: &[Value] = if provider.consumes_session_end_messages() {
+                &redacted_messages
+            } else {
+                &[]
+            };
+            provider.on_session_end(provider_messages);
+        }
+    }
+
+    fn build_session_end_task(
+        shared: &Arc<Mutex<Self>>,
+        provider: &Arc<dyn MemoryProviderPlugin>,
+        provider_messages: Option<Arc<Vec<Value>>>,
+        generation: u64,
+    ) -> BoxFuture<'static, ()> {
+        let prepared_slice: &[Value] = provider_messages.as_deref().map_or(&[], Vec::as_slice);
+        provider
+            .prepare_session_end(prepared_slice)
+            .unwrap_or_else(|| {
+                let provider = Arc::clone(provider);
+                let shared = Arc::clone(shared);
+                Box::pin(async move {
+                    let task = tokio::task::spawn_blocking(move || {
+                        let _ = shared.lock().ok().map(|manager| {
+                            // Legacy hooks read live provider state. Discard a stale
+                            // transcript rather than write it under the new session.
+                            if manager.session_generation.load(Ordering::Relaxed) == generation {
+                                let slice: &[Value] =
+                                    provider_messages.as_deref().map_or(&[], Vec::as_slice);
+                                provider.on_session_end(slice);
+                            } else {
+                                let name = provider.name();
+                                tracing::warn!(
+                                    "Skipped a session-end hook for {name} after its session changed"
+                                );
+                            }
+                        });
+                    });
+                    if let Err(error) = task.await {
+                        tracing::warn!(%error, "Memory provider session-end hook failed");
+                    }
+                })
+            })
     }
 
     pub(crate) fn session_end_tasks(
@@ -460,43 +535,27 @@ impl MemoryManager {
         if manager.providers.is_empty() {
             return Vec::new();
         }
-        let messages = Arc::new(
-            messages
+        let redacted_messages = if !messages.is_empty()
+            && manager
+                .providers
                 .iter()
-                .filter_map(|message| serde_json::to_value(message).ok())
-                .map(|message| redact_memory_value(&message))
-                .collect::<Vec<_>>(),
-        );
+                .any(|provider| provider.consumes_session_end_messages())
+        {
+            Some(Arc::new(serialize_and_redact_messages(messages)))
+        } else {
+            None
+        };
         let generation = manager.session_generation.load(Ordering::Relaxed);
         manager
             .providers
             .iter()
             .map(|provider| {
-                provider.prepare_session_end(&messages).unwrap_or_else(|| {
-                    let provider = provider.clone();
-                    let messages = messages.clone();
-                    let shared = shared.clone();
-                    Box::pin(async move {
-                        let task = tokio::task::spawn_blocking(move || {
-                            let _ = shared.lock().ok().map(|manager| {
-                                // Legacy hooks read live provider state. Discard a stale
-                                // transcript rather than write it under the new session.
-                                if manager.session_generation.load(Ordering::Relaxed) == generation
-                                {
-                                    provider.on_session_end(&messages);
-                                } else {
-                                    let name = provider.name();
-                                    tracing::warn!(
-                                        "Skipped a session-end hook for {name} after its session changed"
-                                    );
-                                }
-                            });
-                        });
-                        if let Err(error) = task.await {
-                            tracing::warn!(%error, "Memory provider session-end hook failed");
-                        }
-                    })
-                })
+                let provider_messages = if provider.consumes_session_end_messages() {
+                    redacted_messages.clone()
+                } else {
+                    None
+                };
+                Self::build_session_end_task(shared, provider, provider_messages, generation)
             })
             .collect()
     }
@@ -515,12 +574,29 @@ impl MemoryManager {
 
     /// Notify all providers before context compression.
     pub fn on_pre_compress(&self, messages: &[Value]) -> String {
-        let messages: Vec<Value> = messages.iter().map(redact_memory_value).collect();
+        if self.providers.is_empty() {
+            return String::new();
+        }
+        let redacted_messages = if !messages.is_empty()
+            && self
+                .providers
+                .iter()
+                .any(|provider| provider.consumes_pre_compress_messages())
+        {
+            messages.iter().map(redact_memory_value).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let parts: Vec<String> = self
             .providers
             .iter()
             .filter_map(|p| {
-                let result = p.on_pre_compress(&messages);
+                let provider_messages: &[Value] = if p.consumes_pre_compress_messages() {
+                    &redacted_messages
+                } else {
+                    &[]
+                };
+                let result = p.on_pre_compress(provider_messages);
                 if result.trim().is_empty() {
                     None
                 } else {
@@ -645,3 +721,9 @@ mod coverage_gen;
 
 #[cfg(test)]
 mod security_tests;
+
+#[cfg(test)]
+mod message_sync_tests;
+
+#[cfg(test)]
+mod message_sync_e2e_tests;

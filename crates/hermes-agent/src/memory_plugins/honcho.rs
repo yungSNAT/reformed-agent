@@ -677,14 +677,66 @@ fn persist_oauth_credential(
     config_io::write_owner_only_atomic(path, &root)
 }
 
-fn exchange_oauth_refresh_token(
-    credential: &HonchoOAuthCredential,
-    now: f64,
-) -> Result<HonchoOAuthCredential, String> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs_f64(OAUTH_REFRESH_TIMEOUT_SECS))
-        .build()
-        .map_err(|e| format!("Honcho OAuth refresh client build failed: {e}"))?;
+const PROXY_ENV_VARS: [&str; 8] = [
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
+
+type ProxyEnvSnapshot = [Option<std::ffi::OsString>; 8];
+
+static SHARED_BLOCKING_CLIENT: Mutex<Option<(ProxyEnvSnapshot, reqwest::blocking::Client)>> =
+    Mutex::new(None);
+static SHARED_ASYNC_CLIENT: Mutex<Option<(ProxyEnvSnapshot, reqwest::Client)>> = Mutex::new(None);
+
+fn proxy_env_snapshot() -> ProxyEnvSnapshot {
+    PROXY_ENV_VARS.map(std::env::var_os)
+}
+
+fn shared_client_in<C: Clone, E: std::fmt::Display>(
+    slot: &Mutex<Option<(ProxyEnvSnapshot, C)>>,
+    proxy_env: ProxyEnvSnapshot,
+    error_prefix: &str,
+    build: impl FnOnce() -> Result<C, E>,
+) -> Result<C, String> {
+    let mut guard = slot.lock_or_recover();
+    if let Some((cached_env, cached_client)) = guard.as_ref() {
+        if cached_env == &proxy_env {
+            return Ok(cached_client.clone());
+        }
+    }
+    let client = build().map_err(|e| format!("{error_prefix}: {e}"))?;
+    *guard = Some((proxy_env, client.clone()));
+    Ok(client)
+}
+
+pub(in crate::memory_plugins) fn shared_blocking_client(
+    error_prefix: &str,
+) -> Result<reqwest::blocking::Client, String> {
+    shared_client_in(
+        &SHARED_BLOCKING_CLIENT,
+        proxy_env_snapshot(),
+        error_prefix,
+        || reqwest::blocking::Client::builder().timeout(None).build(),
+    )
+}
+
+fn shared_async_client(error_prefix: &str) -> Result<reqwest::Client, String> {
+    shared_client_in(
+        &SHARED_ASYNC_CLIENT,
+        proxy_env_snapshot(),
+        error_prefix,
+        || reqwest::Client::builder().build(),
+    )
+}
+
+fn send_oauth_refresh_request(credential: &HonchoOAuthCredential) -> Result<String, String> {
+    let client = shared_blocking_client("Honcho OAuth refresh client build failed")?;
     let form = [
         ("grant_type", "refresh_token"),
         ("client_id", credential.client_id.as_str()),
@@ -692,6 +744,7 @@ fn exchange_oauth_refresh_token(
     ];
     let resp = client
         .post(&credential.token_endpoint)
+        .timeout(Duration::from_secs_f64(OAUTH_REFRESH_TIMEOUT_SECS))
         .form(&form)
         .send()
         .map_err(|e| format!("Honcho OAuth refresh request failed: {e}"))?;
@@ -703,6 +756,14 @@ fn exchange_oauth_refresh_token(
             status, body_text
         ));
     }
+    Ok(body_text)
+}
+
+fn exchange_oauth_refresh_token(
+    credential: &HonchoOAuthCredential,
+    now: f64,
+) -> Result<HonchoOAuthCredential, String> {
+    let body_text = send_oauth_refresh_request(credential)?;
     let body = serde_json::from_str::<Value>(&body_text)
         .map_err(|e| format!("Honcho OAuth refresh response parse failed: {e}"))?;
     let access_token = body
@@ -950,18 +1011,19 @@ impl HonchoMemoryPlugin {
         path: String,
         body: Value,
     ) -> Result<(), String> {
-        // Refresh still uses the shared credential-file lock and blocking token exchange.
-        let config = tokio::task::spawn_blocking(move || {
+        // Refresh still uses the shared credential-file lock and blocking token exchange;
+        // acquiring the shared async client here also keeps TLS/proxy init off the async worker.
+        let (config, client) = tokio::task::spawn_blocking(move || {
             config.refresh_oauth_if_needed()?;
-            Ok::<_, String>(config)
+            let client = shared_async_client("Honcho HTTP client build failed")?;
+            Ok::<_, String>((config, client))
         })
         .await
         .map_err(|error| format!("Honcho OAuth refresh task failed: {error}"))??;
-        let client = reqwest::Client::builder()
+        let mut request = client
+            .post(Self::build_url(&config, &path))
             .timeout(Duration::from_secs_f64(config.timeout_secs))
-            .build()
-            .map_err(|error| format!("Honcho HTTP client build failed: {error}"))?;
-        let mut request = client.post(Self::build_url(&config, &path)).json(&body);
+            .json(&body);
         if !config.api_key.is_empty() {
             request = request
                 .bearer_auth(&config.api_key)
@@ -986,11 +1048,34 @@ impl HonchoMemoryPlugin {
         Ok(())
     }
 
-    fn client(config: &HonchoConfig) -> Result<reqwest::blocking::Client, String> {
-        reqwest::blocking::Client::builder()
+    fn client() -> Result<reqwest::blocking::Client, String> {
+        shared_blocking_client("Honcho HTTP client build failed")
+    }
+
+    fn build_json_request(
+        client: &reqwest::blocking::Client,
+        config: &HonchoConfig,
+        method: Method,
+        url: &str,
+        body: Option<&Value>,
+        query: Option<&[(&str, String)]>,
+    ) -> reqwest::blocking::RequestBuilder {
+        let mut req = client
+            .request(method, url)
             .timeout(Duration::from_secs_f64(config.timeout_secs))
-            .build()
-            .map_err(|e| format!("Honcho HTTP client build failed: {e}"))
+            .header("Content-Type", "application/json");
+        if !config.api_key.is_empty() {
+            req = req
+                .header("Authorization", format!("Bearer {}", config.api_key))
+                .header("X-API-Key", &config.api_key);
+        }
+        if let Some(items) = query {
+            req = req.query(items);
+        }
+        if let Some(payload) = body {
+            req = req.json(payload);
+        }
+        req
     }
 
     fn send_json(
@@ -1002,25 +1087,16 @@ impl HonchoMemoryPlugin {
     ) -> Result<Value, String> {
         let mut effective_config = config.clone();
         effective_config.refresh_oauth_if_needed()?;
-        let client = Self::client(&effective_config)?;
+        let client = Self::client()?;
         let url = Self::build_url(&effective_config, path);
-        let mut req = client
-            .request(method.clone(), &url)
-            .header("Content-Type", "application/json");
-        if !effective_config.api_key.is_empty() {
-            req = req
-                .header(
-                    "Authorization",
-                    format!("Bearer {}", effective_config.api_key),
-                )
-                .header("X-API-Key", &effective_config.api_key);
-        }
-        if let Some(items) = query {
-            req = req.query(items);
-        }
-        if let Some(payload) = body {
-            req = req.json(payload);
-        }
+        let req = Self::build_json_request(
+            &client,
+            &effective_config,
+            method.clone(),
+            &url,
+            body,
+            query,
+        );
         let resp = req
             .send()
             .map_err(|e| format!("Honcho request {} {} failed: {e}", method, url))?;
@@ -1090,6 +1166,10 @@ impl HonchoMemoryPlugin {
 impl MemoryProviderPlugin for HonchoMemoryPlugin {
     fn name(&self) -> &str {
         "honcho"
+    }
+
+    fn consumes_messages(&self) -> bool {
+        false
     }
 
     fn backup_paths(&self) -> Vec<std::path::PathBuf> {
@@ -1604,6 +1684,9 @@ fn config_refresh_lock_handles_parentless_invalid_path() {
     let lock = ConfigRefreshLock::acquire(Path::new("bad\0name"));
     assert!(lock.file.is_none());
 }
+
+#[cfg(test)]
+pub(in crate::memory_plugins) mod client_reuse_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "honcho_coverage_gen.rs"]

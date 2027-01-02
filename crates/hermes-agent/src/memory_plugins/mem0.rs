@@ -483,6 +483,10 @@ impl MemoryProviderPlugin for Mem0MemoryPlugin {
         "mem0"
     }
 
+    fn consumes_messages(&self) -> bool {
+        false
+    }
+
     fn is_available(&self) -> bool {
         !std::env::var("MEM0_API_KEY")
             .unwrap_or_default()

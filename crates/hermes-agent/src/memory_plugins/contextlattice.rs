@@ -328,11 +328,8 @@ impl ContextLatticeMemoryPlugin {
             .ok_or_else(|| "ContextLattice plugin not initialized".to_string())
     }
 
-    fn client(config: &ContextLatticeConfig) -> Result<reqwest::blocking::Client, String> {
-        reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs_f64(config.timeout_secs))
-            .build()
-            .map_err(|e| format!("ContextLattice HTTP client build failed: {e}"))
+    fn client() -> Result<reqwest::blocking::Client, String> {
+        super::honcho::shared_blocking_client("ContextLattice HTTP client build failed")
     }
 
     /// The address to call, and the form of it for messages.
@@ -350,7 +347,7 @@ impl ContextLatticeMemoryPlugin {
         payload: &Value,
     ) -> Result<Value, String> {
         let (url, shown) = Self::request_url(config, path);
-        let req = Self::client(config)?
+        let req = Self::client()?
             .request(method.clone(), url)
             .header("Content-Type", "application/json")
             .json(payload);
@@ -363,7 +360,7 @@ impl ContextLatticeMemoryPlugin {
         path: &str,
     ) -> Result<Value, String> {
         let (url, shown) = Self::request_url(config, path);
-        let req = Self::client(config)?.request(method.clone(), url);
+        let req = Self::client()?.request(method.clone(), url);
         Self::send(config, req, &format!("{method} {shown}"))
     }
 
@@ -372,6 +369,7 @@ impl ContextLatticeMemoryPlugin {
         mut req: reqwest::blocking::RequestBuilder,
         target: &str,
     ) -> Result<Value, String> {
+        req = req.timeout(Duration::from_secs_f64(config.timeout_secs));
         if let Some(api_key) = &config.api_key {
             req = req
                 .header("Authorization", format!("Bearer {api_key}"))
@@ -542,6 +540,10 @@ impl ContextLatticeMemoryPlugin {
 impl MemoryProviderPlugin for ContextLatticeMemoryPlugin {
     fn name(&self) -> &str {
         "contextlattice"
+    }
+
+    fn consumes_messages(&self) -> bool {
+        false
     }
 
     fn is_available(&self) -> bool {
@@ -996,6 +998,9 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod client_reuse_tests;
 
 #[cfg(all(test, any(coverage, feature = "coverage-gen")))]
 #[path = "contextlattice_coverage_gen.rs"]
