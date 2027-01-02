@@ -289,6 +289,26 @@ pub fn earlier_home() -> PathBuf {
     user_home_dir().join(EARLIER_HOME_DIR)
 }
 
+/// Hermes's own default home: `~/.hermes`, or `%LOCALAPPDATA%\hermes` on
+/// Windows, with `HERMES_DATA_DIR_SUFFIX` appended. Never `HERMES_HOME`, which
+/// names Reformed's home here.
+pub fn default_upstream_home() -> PathBuf {
+    let mut name = std::ffi::OsString::from(if cfg!(windows) { "hermes" } else { ".hermes" });
+    name.push(std::env::var_os("HERMES_DATA_DIR_SUFFIX").unwrap_or_default());
+    #[cfg(windows)]
+    let base = std::env::var("LOCALAPPDATA")
+        .ok()
+        .map(|path| path.trim().to_string())
+        .filter(|path| !path.is_empty())
+        .map_or_else(
+            || user_home_dir().join("AppData").join("Local"),
+            PathBuf::from,
+        );
+    #[cfg(not(windows))]
+    let base = user_home_dir();
+    base.join(name)
+}
+
 /// What makes a home hold a user's data: configuration, credentials, the state
 /// database or profiles. A folder that only a lock file or one launch created
 /// holds none of these.

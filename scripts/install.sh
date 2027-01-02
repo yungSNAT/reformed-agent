@@ -669,6 +669,33 @@ if [[ ! -x "${INSTALL_DIR}/${CANONICAL_BIN_NAME}" ]]; then
   exit 1
 fi
 
+# Whether the CLI starts on the default home without a profile choice: no explicit
+# home, no upstream home, no other home folder or link beside the default, and no
+# profile data in the default.
+sole_default_home() {
+  [[ -z "${explicit_home}" && -n "${HOME:-}" && -d "$HOME" ]] || return 1
+  local upstreams=("$HOME/.hermes${HERMES_DATA_DIR_SUFFIX:-}")
+  case "$(uname -s 2>/dev/null || true)" in
+    MINGW*|MSYS*|CYGWIN*) [[ -z "${LOCALAPPDATA:-}" ]] || upstreams+=("${LOCALAPPDATA}/hermes${HERMES_DATA_DIR_SUFFIX:-}") ;;
+  esac
+  local upstream entry base marker
+  for upstream in "${upstreams[@]}"; do
+    if [[ -e "$upstream" || -L "$upstream" ]]; then return 1; fi
+  done
+  local own="$HOME/.reformed-agent"
+  if [[ -L "$own" || ( -e "$own" && ! -d "$own" ) ]]; then return 1; fi
+  for entry in "$HOME"/.[Hh][Ee][Rr][Mm][Ee][Ss]* "$HOME"/.[Rr][Ee][Ff][Oo][Rr][Mm][Ee][Dd]-[Aa][Gg][Ee][Nn][Tt]*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    base="${entry##*/}"
+    [[ "$base" == ".reformed-agent" ]] && continue
+    if [[ -d "$entry" || -L "$entry" ]]; then return 1; fi
+  done
+  for marker in config.yaml cli-config.yaml gateway.json state.db auth.json .env profiles; do
+    if [[ -e "${HERMES_HOME}/${marker}" || -L "${HERMES_HOME}/${marker}" ]]; then return 1; fi
+  done
+  return 0
+}
+
 profile_selected=false
 if [[ "$earlier_profile" == true && -z "${explicit_home}" ]]; then
   echo "This archive uses the earlier CLI profile. Set HERMES_HOME to select a profile for both the installer and the CLI."
@@ -678,6 +705,9 @@ else
   for marker in config.yaml cli-config.yaml gateway.json state.db auth.json; do
     if [[ -f "${HERMES_HOME}/${marker}" ]]; then profile_selected=true; break; fi
   done
+  if [[ "${profile_selected}" != true ]] && sole_default_home; then
+    profile_selected=true
+  fi
 fi
 if [[ "${profile_selected}" != true ]]; then
   echo "Set HERMES_HOME to your existing profile directory before starting the CLI, or run reformed setup to create a new profile."

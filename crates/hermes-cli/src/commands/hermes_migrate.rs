@@ -53,20 +53,7 @@ pub struct MigrateReport {
 /// Windows, with `HERMES_DATA_DIR_SUFFIX` appended. Never `HERMES_HOME`, which
 /// names Reformed's home here.
 pub fn default_hermes_home() -> PathBuf {
-    let mut name = std::ffi::OsString::from(if cfg!(windows) { "hermes" } else { ".hermes" });
-    name.push(std::env::var_os("HERMES_DATA_DIR_SUFFIX").unwrap_or_default());
-    #[cfg(windows)]
-    let base = std::env::var("LOCALAPPDATA")
-        .ok()
-        .map(|path| path.trim().to_string())
-        .filter(|path| !path.is_empty())
-        .map_or_else(
-            || hermes_config::user_home_dir().join("AppData").join("Local"),
-            PathBuf::from,
-        );
-    #[cfg(not(windows))]
-    let base = hermes_config::user_home_dir();
-    base.join(name)
+    hermes_config::paths::default_upstream_home()
 }
 
 fn refuse(message: String) -> AgentError {

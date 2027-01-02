@@ -7,29 +7,55 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The shell to start for a POSIX script: `unix_shell`, or on Windows the full
-/// path of the `sh.exe` (else `bash.exe`) that `PATH` leads to. A standard Git
-/// for Windows install puts only its `cmd` folder on `PATH`, which has none.
+/// path of the `sh.exe` (else `bash.exe`) that `PATH` leads to, or a standard
+/// Git for Windows install. A standard install puts only its `cmd` folder on
+/// `PATH`, which has none, or nothing on `PATH` at all.
 pub fn posix_shell(unix_shell: &str) -> io::Result<String> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    posix_shell_in(
+    let env = shell_env();
+    posix_shell_env_in(
         unix_shell,
-        &path.to_string_lossy(),
+        &env,
         cfg!(windows).then_some(';'),
         Path::is_file,
     )
 }
 
+fn shell_env() -> BTreeMap<String, String> {
+    [
+        "PATH",
+        "ProgramFiles",
+        "ProgramW6432",
+        "ProgramFiles(x86)",
+        "LOCALAPPDATA",
+    ]
+    .into_iter()
+    .filter_map(|key| {
+        std::env::var_os(key).map(|value| (key.to_string(), value.to_string_lossy().into_owned()))
+    })
+    .collect()
+}
+
+#[cfg(test)]
 fn posix_shell_in(
     unix_shell: &str,
     path: &str,
     windows_sep: Option<char>,
     is_file: fn(&Path) -> bool,
 ) -> io::Result<String> {
+    let env = BTreeMap::from([("PATH".to_string(), path.to_string())]);
+    posix_shell_env_in(unix_shell, &env, windows_sep, is_file)
+}
+
+fn posix_shell_env_in(
+    unix_shell: &str,
+    env: &BTreeMap<String, String>,
+    windows_sep: Option<char>,
+    is_file: fn(&Path) -> bool,
+) -> io::Result<String> {
     if windows_sep.is_none() {
         return Ok(unix_shell.to_string());
     }
-    let env = BTreeMap::from([("PATH".to_string(), path.to_string())]);
-    find_windows_shell("sh", &env, windows_sep, is_file).ok_or_else(|| {
+    find_windows_shell("sh", env, windows_sep, is_file).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             "no `sh` found. Install Git for Windows (https://git-scm.com/downloads/win), \
@@ -61,19 +87,57 @@ fn find_windows_shell(
                 && !has_path_segment_ci(e, "WindowsApps")
         })
         .collect();
+    let git_roots = git_install_roots(env);
     names.iter().find_map(|name| {
         safe_dirs
             .iter()
-            .find_map(|d| {
-                let exe = Path::new(d.as_ref()).join(name);
-                is_file(&exe).then(|| exe.to_string_lossy().into_owned())
-            })
+            .find_map(|d| existing_exe(Path::new(d.as_ref()).join(name), is_file))
             .or_else(|| {
                 safe_dirs
                     .iter()
                     .find_map(|d| find_git_sibling_shell(Path::new(d.as_ref()), name, is_file))
             })
+            .or_else(|| {
+                git_roots
+                    .iter()
+                    .find_map(|root| find_git_root_shell(root, name, is_file))
+            })
     })
+}
+
+fn existing_exe(path: PathBuf, is_file: fn(&Path) -> bool) -> Option<String> {
+    is_file(&path).then(|| path.to_string_lossy().into_owned())
+}
+
+/// Standard Git for Windows install folders named by the environment.
+fn git_install_roots(env: &BTreeMap<String, String>) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter_map(|key| env_path(env, key))
+        .map(|base| base.join("Git"))
+        .collect();
+    if let Some(local) = env_path(env, "LOCALAPPDATA") {
+        roots.push(local.join("Programs").join("Git"));
+    }
+    roots
+}
+
+fn env_path(env: &BTreeMap<String, String>, key: &str) -> Option<PathBuf> {
+    let raw = env
+        .get(key)
+        .or_else(|| {
+            env.iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(key))
+                .map(|(_, value)| value)
+        })?
+        .trim();
+    is_local_absolute_path(raw).then(|| PathBuf::from(raw))
+}
+
+fn find_git_root_shell(root: &Path, shell: &str, is_file: fn(&Path) -> bool) -> Option<String> {
+    [&["bin"][..], &["usr", "bin"][..]]
+        .into_iter()
+        .find_map(|rel| existing_exe(join_segments(root, rel).join(shell), is_file))
 }
 
 /// The Windows shell binary for `lang` that `PATH` leads to, else
@@ -94,13 +158,7 @@ fn find_git_sibling_shell(dir: &Path, shell: &str, is_file: fn(&Path) -> bool) -
     {
         return None;
     }
-    let root = dir.parent()?;
-    [&["bin"][..], &["usr", "bin"][..]]
-        .into_iter()
-        .find_map(|rel| {
-            let exe = join_segments(root, rel).join(shell);
-            is_file(&exe).then(|| exe.to_string_lossy().into_owned())
-        })
+    find_git_root_shell(dir.parent()?, shell, is_file)
 }
 
 /// A `PATH` entry without the quotes Windows allows around one.
@@ -223,6 +281,72 @@ mod tests {
         );
         touch(&msys.join("sh.exe"));
         assert_eq!(Path::new(&find_sh(&path).unwrap()), msys.join("sh.exe"));
+    }
+
+    #[test]
+    fn posix_shell_finds_a_standard_git_install_when_path_has_no_shell() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let program_files = tmp.path().join("Program Files");
+        let git = program_files.join("Git");
+        let usr_bin = git.join("usr").join("bin").join("sh.exe");
+        touch(&usr_bin);
+        let env = BTreeMap::from([
+            (
+                "PATH".to_string(),
+                tmp.path().join("System32").display().to_string(),
+            ),
+            (
+                "ProgramFiles".to_string(),
+                program_files.display().to_string(),
+            ),
+        ]);
+        let found = posix_shell_env_in("sh", &env, Some(';'), Path::is_file).unwrap();
+        assert_eq!(Path::new(&found), usr_bin);
+
+        // `bin\sh.exe` comes before `usr\bin\sh.exe`, and PATH still comes first.
+        let bin_sh = git.join("bin").join("sh.exe");
+        touch(&bin_sh);
+        let found = posix_shell_env_in("sh", &env, Some(';'), Path::is_file).unwrap();
+        assert_eq!(Path::new(&found), bin_sh);
+        let tools = tmp.path().join("tools");
+        let path_sh = tools.join("sh.exe");
+        touch(&path_sh);
+        let with_path = BTreeMap::from([
+            ("PATH".to_string(), tools.display().to_string()),
+            (
+                "ProgramFiles".to_string(),
+                program_files.display().to_string(),
+            ),
+        ]);
+        let found = posix_shell_env_in("sh", &with_path, Some(';'), Path::is_file).unwrap();
+        assert_eq!(Path::new(&found), path_sh);
+    }
+
+    #[test]
+    fn standard_git_locations_ignore_relative_and_unc_folders() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let local = tmp.path().join("Local");
+        let sh = local
+            .join("Programs")
+            .join("Git")
+            .join("usr")
+            .join("bin")
+            .join("sh.exe");
+        touch(&sh);
+        let env = BTreeMap::from([
+            ("PATH".to_string(), String::new()),
+            ("LOCALAPPDATA".to_string(), local.display().to_string()),
+            ("ProgramFiles".to_string(), "relative".to_string()),
+            ("ProgramW6432".to_string(), r"\\server\share".to_string()),
+        ]);
+        let found = posix_shell_env_in("sh", &env, Some(';'), Path::is_file).unwrap();
+        assert_eq!(Path::new(&found), sh);
+        let none = BTreeMap::from([
+            ("PATH".to_string(), String::new()),
+            ("ProgramFiles".to_string(), "relative".to_string()),
+        ]);
+        let err = posix_shell_env_in("sh", &none, Some(';'), Path::is_file).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

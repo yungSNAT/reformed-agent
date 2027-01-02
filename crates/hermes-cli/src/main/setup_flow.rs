@@ -304,7 +304,7 @@ const SETUP_MODEL_OPTIONS: &[SetupModelOption] = &[
     },
     SetupModelOption {
         provider: "anthropic",
-        model: "anthropic:claude-3-5-sonnet",
+        model: "anthropic:claude-sonnet-4-6",
         label: "Anthropic Claude (OAuth/API key)",
     },
     SetupModelOption {

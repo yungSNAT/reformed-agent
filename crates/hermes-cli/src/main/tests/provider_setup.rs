@@ -995,6 +995,32 @@
     }
 
     #[test]
+    fn setup_offers_no_retired_models() {
+        let providers = setup_provider_defaults();
+        for retired in [
+            "anthropic:claude-3-5-sonnet",
+            "anthropic:claude-3-opus",
+            "openai:gpt-4o",
+            "openai:gpt-4o-mini",
+            "openai:gpt-4.1",
+        ] {
+            assert!(
+                !providers.iter().any(|option| option.model == retired),
+                "{retired}"
+            );
+        }
+        let anthropic = providers
+            .iter()
+            .find(|option| option.provider == "anthropic")
+            .expect("anthropic setup option");
+        assert_eq!(anthropic.model, "anthropic:claude-sonnet-4-6");
+        assert!(
+            hermes_cli::model_switch::provider_curated_models("anthropic")
+                .contains(&"claude-sonnet-4-6")
+        );
+    }
+
+    #[test]
     fn setup_and_suggestions_offer_the_replacement_of_retiring_openai_models() {
         let suggested = hermes_cli::model_switch::provider_curated_models("openai");
         let offered = |model: &str| {

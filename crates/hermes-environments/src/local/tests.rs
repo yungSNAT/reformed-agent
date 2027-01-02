@@ -1502,9 +1502,16 @@ fn a_command_without_a_shell_names_git_for_windows() {
         return;
     }
     let empty = tempdir().unwrap();
+    // Also clear the standard Git install folders, or a real install is found.
     assert!(passes_in_child(
         "local::tests::a_command_without_a_shell_names_git_for_windows",
-        &[("PATH".into(), empty.path().into())],
+        &[
+            ("PATH".into(), empty.path().into()),
+            ("ProgramFiles".into(), empty.path().into()),
+            ("ProgramW6432".into(), empty.path().into()),
+            ("ProgramFiles(x86)".into(), empty.path().into()),
+            ("LOCALAPPDATA".into(), empty.path().into()),
+        ],
     ));
 }
 

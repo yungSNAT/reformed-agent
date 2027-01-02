@@ -1117,6 +1117,13 @@ jobs:
           "${smoke}/server/linux-x64/reformed" --version | grep -F "${ver}"
           "${smoke}/server/reformed-mcp" --help > /dev/null
           unzip -p dist/reformed-agent-windows-x86_64.zip reformed.exe | cmp - "${smoke}/server/win32-x64/reformed.exe"
+          mcp_home="${RUNNER_TEMP}/mcpb-empty-home"
+          mcp_out="${RUNNER_TEMP}/mcpb-initialize.out"
+          rm -rf "${mcp_home}" && mkdir -p "${mcp_home}"
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"mcpb-smoke","version":"1"}}}' |
+            env -u HERMES_HOME -u REFORMED_AGENT_HOME -u HERMES_AGENT_ULTRA_HOME "HOME=${mcp_home}" "USERPROFILE=${mcp_home}" "LOCALAPPDATA=${mcp_home}/AppData/Local" "${smoke}/server/reformed-mcp" > "${mcp_out}"
+          grep -F '"protocolVersion"' "${mcp_out}"
+          grep -F '"serverInfo"' "${mcp_out}"
       - name: Validate MCP Registry listing (server.json)
         env:
           VERSION: ${{ needs.qualify.outputs.version }}
@@ -1349,6 +1356,12 @@ jobs:
           grep -F "${VERSION#v}" version.txt
           "${bin}" tools list > tools.txt
           grep -F skills_list tools.txt
+          mcp_home="${RUNNER_TEMP}/mcp-empty-home"
+          rm -rf "${mcp_home}" && mkdir -p "${mcp_home}"
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"smoke-direct","version":"1"}}}' |
+            env -u HERMES_HOME -u REFORMED_AGENT_HOME -u HERMES_AGENT_ULTRA_HOME "HOME=${mcp_home}" "USERPROFILE=${mcp_home}" "LOCALAPPDATA=${mcp_home}/AppData/Local" "${bin}" mcp serve > mcp-init.out
+          grep -F '"protocolVersion"' mcp-init.out
+          grep -F '"serverInfo"' mcp-init.out
 
   # Builds the container image from each staged Linux binary and runs it on
   # its own architecture (arm/v7 and riscv64 under QEMU, 386 natively on

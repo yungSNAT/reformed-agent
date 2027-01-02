@@ -1092,7 +1092,7 @@ fn required_signature_refuses_a_verified_archive_without_a_binary() {
 }
 
 #[test]
-fn unselected_home_waits_for_a_choice_before_bootstrap() {
+fn clean_default_home_offers_setup_without_creating_a_profile() {
     let fixture = InstallerFixture::new("default-home");
 
     let output = fixture
@@ -1105,12 +1105,51 @@ fn unselected_home_waits_for_a_choice_before_bootstrap() {
 
     assert!(output.status.success(), "{text}");
     assert!(
-        text.contains("Set HERMES_HOME to your existing profile"),
+        text.contains("Post-install setup skipped (non-interactive install). Run later:"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Set HERMES_HOME to your existing profile"),
         "{text}"
     );
     assert!(!fixture.home_dir.join(".reformed-agent").exists(), "{text}");
     assert!(!fixture.home_dir.join(".hermes").exists(), "{text}");
     assert!(!fixture.invocation_log.exists(), "{text}");
+
+    let beside = InstallerFixture::new("default-home-beside");
+    fs::create_dir(beside.home_dir.join(".hermes")).unwrap();
+    let output = beside
+        .command()
+        .env_remove("HERMES_HOME")
+        .env_remove("REFORMED_AGENT_HOME")
+        .output()
+        .expect("run installer beside another home");
+    let text = output_text(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        text.contains("Set HERMES_HOME to your existing profile"),
+        "{text}"
+    );
+    assert!(!beside.home_dir.join(".reformed-agent").exists(), "{text}");
+    assert!(!beside.invocation_log.exists(), "{text}");
+
+    let keyed = InstallerFixture::new("default-home-env");
+    let own = keyed.home_dir.join(".reformed-agent");
+    fs::create_dir(&own).unwrap();
+    fs::write(own.join(".env"), "KEY=1\n").unwrap();
+    let output = keyed
+        .command()
+        .env_remove("HERMES_HOME")
+        .env_remove("REFORMED_AGENT_HOME")
+        .output()
+        .expect("run installer with a keyed default home");
+    let text = output_text(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(
+        text.contains("Set HERMES_HOME to your existing profile"),
+        "{text}"
+    );
+    assert!(!keyed.invocation_log.exists(), "{text}");
 
     let profile = fixture.home_dir.join(".reformed-agent");
     fs::create_dir(&profile).unwrap();
