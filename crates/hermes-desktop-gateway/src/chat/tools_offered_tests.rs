@@ -267,7 +267,7 @@ fn desktop_search_script(
     env_file: &std::path::Path,
     key_file: &std::path::Path,
 ) -> Vec<Reply> {
-    // Split refusals across rounds (2 each) to stay under rollback_on_tool_error_threshold (3).
+    // Refusals come in rounds of 2.
     vec![
         Reply::Batch(vec![
             search_call("ORDINARY_MARKER", work, "content"),

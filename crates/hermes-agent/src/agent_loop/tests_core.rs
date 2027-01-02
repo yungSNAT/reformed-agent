@@ -165,7 +165,7 @@ fn test_agent_config_default() {
     assert_eq!(config.cost_guard_degrade_at_ratio, 0.8);
     assert!(config.cost_guard_degrade_model.is_none());
     assert_eq!(config.checkpoint_interval_turns, 3);
-    assert_eq!(config.rollback_on_tool_error_threshold, 3);
+    assert_eq!(config.rollback_on_tool_error_threshold, 0);
     assert!(!config.smart_model_routing.enabled);
     assert!(config.background_review_metrics_enabled);
     assert_eq!(config.stream_read_max_retries, 2);
