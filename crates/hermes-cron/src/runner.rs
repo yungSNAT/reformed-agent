@@ -584,8 +584,7 @@ fn build_cron_skill_prompt(identifiers: &[String]) -> Result<Option<String>, Cro
             category: Some("cron".to_string()),
             description: None,
         };
-        SkillGuard::for_loaded_skills()
-            .scan_security_only(&probe)
+        SkillGuard::scan_loaded_file(&content, &probe)
             .map_err(|e| CronError::InvalidJob(format!("blocked cron skill '{name}': {e}")))?;
         if let Some(rule) = detect_cron_prompt_injection(body) {
             return Err(CronError::InvalidJob(format!(
@@ -2152,6 +2151,23 @@ tools_config:
         assert!(err.to_string().contains("Skill 'kit' is revoked"), "{err}");
         let prompt = build_cron_skill_prompt(&["notes".to_string()]).unwrap();
         assert!(prompt.unwrap().contains("Survey the nests."));
+    }
+
+    #[test]
+    fn a_job_can_use_a_shipped_skill() {
+        let _lock = crate::test_env_lock();
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../skills/productivity/airtable/SKILL.md"
+        );
+        let home = tempfile::tempdir().unwrap();
+        let skill = home.path().join("skills/airtable");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::copy(shipped, skill.join("SKILL.md")).unwrap();
+        let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
+
+        let prompt = build_cron_skill_prompt(&["airtable".to_string()]).unwrap();
+        assert!(prompt.unwrap().contains("preloaded the \"airtable\" skill"));
     }
 
     #[test]

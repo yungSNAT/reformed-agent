@@ -8,6 +8,8 @@ WORKDIR /app
 # Copy workspace manifests first for better layer caching
 COPY --link Cargo.toml Cargo.lock ./
 COPY --link crates crates
+# hermes-skills records the hashes of the shipped skills at build time.
+COPY --link skills skills
 # The workspace patches one crate from third_party; the build fails without it.
 COPY --link third_party third_party
 

@@ -241,16 +241,14 @@ fn skill_matches_platform(skill: &SkillInfo, platform: Option<&str>) -> bool {
         .any(|alias| match_platform(skill, alias))
 }
 
-fn security_gate_skill_content(name: &str, body: &str) -> Result<(), String> {
+fn security_gate_skill_content(skill: &SkillInfo) -> Result<(), String> {
     let probe = Skill {
-        name: name.to_string(),
-        content: body.to_string(),
+        name: skill.name.clone(),
+        content: skill.body.clone(),
         category: Some("external".to_string()),
         description: None,
     };
-    SkillGuard::for_loaded_skills()
-        .scan_security_only(&probe)
-        .map_err(|err| err.to_string())
+    SkillGuard::scan_loaded_file(&skill.content, &probe).map_err(|err| err.to_string())
 }
 
 fn skill_description(skill: &SkillInfo) -> String {
@@ -309,7 +307,7 @@ pub fn installed_skill_slash_command_snapshot(
             skipped = skipped.saturating_add(1);
             continue;
         }
-        match security_gate_skill_content(&skill.name, &skill.body) {
+        match security_gate_skill_content(&skill) {
             Ok(()) => available.push(skill_command_entry(&skill, &slug, None)),
             Err(err) => blocked.push(skill_command_entry(&skill, &slug, Some(err))),
         }
@@ -444,7 +442,7 @@ pub fn resolve_installed_skill_slash_command(
         if !skill_allowed(&skill.name, &slug, &config.enabled, &config.disabled) {
             return Ok(None);
         }
-        security_gate_skill_content(&skill.name, &skill.body)?;
+        security_gate_skill_content(&skill)?;
         let skill_md_path = skill.path.join("SKILL.md");
         let description = skill_description(&skill);
         let message = build_skill_slash_invocation_message(&skill.name, &skill.body, args);
@@ -809,6 +807,27 @@ mod tests {
             .expect_err("dangerous skill should be blocked");
         assert!(err.contains("Guard violation:"));
         assert!(err.contains("Blocked content:"));
+    }
+
+    #[test]
+    fn a_shipped_skill_is_an_available_command() {
+        let shipped = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../skills/productivity/airtable/SKILL.md"
+        );
+        let tmp = tempdir().unwrap();
+        fs::create_dir(tmp.path().join("airtable")).unwrap();
+        fs::copy(shipped, tmp.path().join("airtable/SKILL.md")).unwrap();
+        let config = SkillCommandResolverConfig {
+            roots: vec![tmp.path().to_path_buf()],
+            ..Default::default()
+        };
+
+        let snapshot = installed_skill_slash_command_snapshot(&config);
+        assert!(snapshot.blocked.is_empty(), "{:?}", snapshot.blocked);
+        assert_eq!(snapshot.available[0].command, "/airtable");
+        let invocation = resolve_installed_skill_slash_command("/airtable", "", &config).unwrap();
+        assert_eq!(invocation.unwrap().skill_name, "airtable");
     }
 
     #[test]

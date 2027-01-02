@@ -14,6 +14,7 @@ pub mod index_desc;
 pub mod proposals;
 mod provenance;
 mod revocation;
+mod shipped;
 mod skill;
 mod store;
 mod sync;
