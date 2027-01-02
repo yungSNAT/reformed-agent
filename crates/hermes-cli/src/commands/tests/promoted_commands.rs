@@ -462,7 +462,7 @@
         };
 
         for (folder, text) in [(&first, "first text"), (&second, "second text")] {
-            std::fs::write(folder.path().join("only-here.txt"), text).unwrap();
+            tokio::fs::write(folder.path().join("only-here.txt"), text).await.unwrap();
             let tools = tools_in(&executor, folder.path());
             let read = call(&tools, "read_file", serde_json::json!({"path": "only-here.txt"}));
             assert!(read.contains(text), "{read}");
@@ -473,7 +473,7 @@
             );
             assert!(written.contains("Successfully wrote"), "{written}");
             let target = folder.path().join("acp-relative.txt");
-            assert_eq!(std::fs::read_to_string(target).unwrap(), text);
+            assert_eq!(tokio::fs::read_to_string(target).await.unwrap(), text);
         }
 
         // A remote terminal has its own folders, and a relative session folder names none here.
