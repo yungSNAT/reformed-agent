@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 mod plan;
 
 use super::line_endings::LfView;
-use super::LocalPatchBackend;
+use super::{FuzzyMatch, LocalPatchBackend};
 use crate::credential_guard::{local_write_path, CredentialGuard};
 use crate::tools::file::{file_edit_lock, PatchBackend};
 use crate::v4a_patch::{
@@ -453,13 +453,18 @@ fn apply_hunks(path: &str, current: &str, hunks: &[Hunk]) -> Result<String, Stri
         }
         let view = LfView::new(&text);
         match LocalPatchBackend::fuzzy_find(view.text(), &search) {
-            Some(found) if found.count > 1 => {
-                return Err(fail(&format!(
-                    "matches {} places; add context lines to make it unique",
-                    found.count
-                )));
+            Some(found) => {
+                let (span, count) =
+                    whole_line_match(view.text(), &search, &found).ok_or_else(|| {
+                        fail("matches only part of a line; send each line as it is in the file")
+                    })?;
+                if count > 1 {
+                    return Err(fail(&format!(
+                        "matches {count} places; add context lines to make it unique"
+                    )));
+                }
+                text = view.replace(&[span], &replace);
             }
-            Some(found) => text = view.replace(&[(found.start, found.end)], &replace),
             None if !already_applied(view.text(), &search, &replace) => {
                 return Err(fail("not found"))
             }
@@ -467,6 +472,37 @@ fn apply_hunks(path: &str, current: &str, hunks: &[Hunk]) -> Result<String, Stri
         }
     }
     Ok(text)
+}
+
+/// The first match that covers whole lines, and how many there are. A hunk is
+/// made of lines, so `timeout = 30` must not change part of `timeout = 300`.
+fn whole_line_match(
+    text: &str,
+    search: &str,
+    found: &FuzzyMatch,
+) -> Option<((usize, usize), usize)> {
+    let fuzzy = (found.start, found.end);
+    if search.trim().is_empty() {
+        return Some((fuzzy, found.count));
+    }
+    let exact: Vec<(usize, usize)> = text
+        .match_indices(search)
+        .map(|(start, line)| (start, start + line.len()))
+        .filter(|&span| covers_whole_lines(text, span))
+        .collect();
+    match exact.first() {
+        Some(&first) => Some((first, exact.len())),
+        None => covers_whole_lines(text, fuzzy).then_some((fuzzy, found.count)),
+    }
+}
+
+/// Whether only white space shares the first and last lines with the span. A
+/// line break at either edge of the span already ends a line there.
+fn covers_whole_lines(text: &str, (start, end): (usize, usize)) -> bool {
+    let (before, span, after) = (&text[..start], &text[start..end], &text[end..]);
+    let blank = |line: Option<&str>| line.unwrap_or_default().trim().is_empty();
+    (span.starts_with('\n') || blank(before.rsplit('\n').next()))
+        && (span.ends_with('\n') || blank(after.split('\n').next()))
 }
 
 /// Whether a re-sent hunk is already in place: its non-trivial result is there
