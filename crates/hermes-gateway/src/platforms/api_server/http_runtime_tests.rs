@@ -19,17 +19,7 @@ pub(super) async fn read_http_request(
     Ok(buf)
 }
 
-fn test_runtime_with_auth(dir: &Path, auth_token: Option<&str>) -> ApiServerRuntime {
-    ApiServerRuntime {
-        mailbox: Arc::new(RwLock::new(ResponseMailbox::default())),
-        response_store: Arc::new(RwLock::new(ResponseStore::default())),
-        run_cancels: Arc::new(RwLock::new(RunCancelRegistry::default())),
-        run_store: Arc::new(RwLock::new(RunStore::default())),
-        cron_scheduler: Arc::new(hermes_cron::cron_scheduler_for_data_dir(dir.to_path_buf())),
-        inbound_tx: Arc::new(RwLock::new(None)),
-        auth_token: auth_token.map(str::to_owned),
-    }
-}
+use super::peer_owner_tests::peer_test_runtime as test_runtime_with_auth;
 
 async fn bind_loopback() -> (tokio::net::TcpListener, SocketAddr) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

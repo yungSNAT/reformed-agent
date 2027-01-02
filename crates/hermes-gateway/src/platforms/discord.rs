@@ -243,12 +243,8 @@ fn split_message(text: &str, max_len: usize) -> Vec<String> {
 
 /// URL-encode a unicode emoji for use in reaction endpoints.
 pub fn encode_emoji(emoji: &str) -> String {
-    percent_encode_emoji(emoji)
-}
-
-fn percent_encode_emoji(s: &str) -> String {
     let mut out = String::new();
-    for byte in s.as_bytes() {
+    for byte in emoji.as_bytes() {
         if byte.is_ascii_alphanumeric() || *byte == b'-' || *byte == b'_' || *byte == b':' {
             out.push(*byte as char);
         } else {

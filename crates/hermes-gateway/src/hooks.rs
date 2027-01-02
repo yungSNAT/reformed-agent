@@ -546,20 +546,8 @@ impl HookHandler for CommandHookHandler {
 // BootMdHook — built-in equivalent of Python's gateway/builtin_hooks/boot_md.py
 // ---------------------------------------------------------------------------
 
-/// Built-in hook that, on `gateway:startup`, reads `~/.hermes/BOOT.md` and
-/// emits a structured log entry containing the boot instructions.
-///
-/// **Difference from Python**: the Python version spawns a one-shot
-/// `AIAgent` to execute the BOOT.md instructions. Doing that in Rust
-/// would require `hermes-gateway` depending on `hermes-agent` (a higher
-/// crate), which is a layering inversion. Instead, this Rust hook
-/// surfaces the BOOT.md content via a `tracing::info!` event with the
-/// `boot_md` target, and stores the content in the hook itself so a
-/// downstream wiring layer (e.g. `hermes-cli`) can register a follow-on
-/// in-process handler that actually runs the agent.
-///
-/// In practice, most operators run BOOT.md from `hermes-cli` startup
-/// directly anyway; the hook surface is preserved purely for parity.
+/// On gateway startup, log the path and trimmed byte length of a nonempty BOOT.md.
+/// Running its instructions is the responsibility of the application using the gateway.
 #[derive(Debug)]
 pub struct BootMdHook {
     boot_path: PathBuf,

@@ -21,17 +21,13 @@ use hermes_core::types::Message;
 pub(crate) use hermes_tools::gateway_approval::SessionGeneration;
 use hermes_tools::session_browsers::{BrowserLease, BrowserReleaseSlot, BrowserRetirer};
 
-// ---------------------------------------------------------------------------
 // Re-export session types from hermes-config for convenience
-// ---------------------------------------------------------------------------
 
 pub use hermes_config::session::{
     DailyReset, IdleReset, SessionConfig, SessionResetPolicy as ResetPolicy,
 };
 
-// ---------------------------------------------------------------------------
 // Session
-// ---------------------------------------------------------------------------
 
 /// A conversation session, tracking messages and metadata for a user/chat.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,35 +110,25 @@ impl Session {
     }
 
     fn should_reset_at(&self, now: Timestamp) -> bool {
+        let idle =
+            |minutes: u64| now.duration_since(self.last_active_at).as_mins() >= minutes as i64;
+        let daily = |hour: u8| {
+            let now = utc_civil(now);
+            now.hour() as u8 == hour && now.date() != utc_civil(self.last_active_at).date()
+        };
         match &self.reset_policy {
             SessionResetPolicy::None => false,
-            SessionResetPolicy::Idle { timeout_minutes } => {
-                let elapsed = now.duration_since(self.last_active_at).as_mins();
-                elapsed >= *timeout_minutes as i64
-            }
-            SessionResetPolicy::Daily { at_hour } => {
-                // Reset if current hour matches and we haven't reset today
-                let now = utc_civil(now);
-                now.hour() as u8 == *at_hour && now.date() != utc_civil(self.last_active_at).date()
-            }
+            SessionResetPolicy::Idle { timeout_minutes } => idle(*timeout_minutes),
+            SessionResetPolicy::Daily { at_hour } => daily(*at_hour),
             SessionResetPolicy::Both {
                 daily: DailyReset { at_hour },
                 idle: IdleReset { timeout_minutes },
-            } => {
-                // Reset if either condition is met
-                let idle_elapsed = now.duration_since(self.last_active_at).as_mins();
-                let now = utc_civil(now);
-                idle_elapsed >= *timeout_minutes as i64
-                    || (now.hour() as u8 == *at_hour
-                        && now.date() != utc_civil(self.last_active_at).date())
-            }
+            } => idle(*timeout_minutes) || daily(*at_hour),
         }
     }
 }
 
-// ---------------------------------------------------------------------------
 // SessionContext (dynamic system prompt building)
-// ---------------------------------------------------------------------------
 
 /// Dynamic context assembled per-session for prompt construction.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,9 +188,7 @@ impl SessionContext {
     }
 }
 
-// ---------------------------------------------------------------------------
 // PII Redaction
-// ---------------------------------------------------------------------------
 
 /// A rule for redacting PII from text.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1025,7 +1009,6 @@ impl SessionManager {
         for session in &user_sessions {
             all_messages.extend(session.messages.clone());
         }
-        // Sort by created_at to maintain chronological order
         all_messages
     }
 

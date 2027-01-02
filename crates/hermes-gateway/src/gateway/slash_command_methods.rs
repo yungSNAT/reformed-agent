@@ -84,11 +84,7 @@ impl Gateway {
         if !incoming.platform.eq_ignore_ascii_case("discord") {
             return None;
         }
-        let thread_id = incoming
-            .thread_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())?;
+        let thread_id = Self::reply_thread_id(incoming)?;
         let adapter = self.get_adapter(&incoming.platform).await?;
         match adapter.rename_thread(thread_id, title).await {
             Ok(_) => None,

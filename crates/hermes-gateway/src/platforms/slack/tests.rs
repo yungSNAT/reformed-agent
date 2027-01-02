@@ -940,13 +940,7 @@ async fn list_user_conversations_paginates_and_skips_invalid_channels() {
 
     let adapter = SlackAdapter::new(SlackConfig {
         token: "xoxb-test-token".into(),
-        app_token: None,
-        socket_mode: false,
-        reactions: true,
-        require_mention: false,
-        bot_user_id: None,
-        mention_patterns: Vec::new(),
-        proxy: AdapterProxyConfig::default(),
+        ..slack_test_config()
     })
     .expect("adapter");
 
@@ -979,13 +973,7 @@ async fn list_user_conversations_not_ok_returns_error() {
 
     let adapter = SlackAdapter::new(SlackConfig {
         token: "xoxb-test-token".into(),
-        app_token: None,
-        socket_mode: false,
-        reactions: true,
-        require_mention: false,
-        bot_user_id: None,
-        mention_patterns: Vec::new(),
-        proxy: AdapterProxyConfig::default(),
+        ..slack_test_config()
     })
     .expect("adapter");
 

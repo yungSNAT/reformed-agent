@@ -3,12 +3,10 @@
 
 //! WeCom (Enterprise WeChat) API adapter.
 
-use std::sync::Arc;
-
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
 use hermes_core::errors::GatewayError;
@@ -45,7 +43,6 @@ pub struct WeComAdapter {
     client: Client,
     api_base: String,
     access_token: RwLock<Option<String>>,
-    stop_signal: Arc<Notify>,
 }
 
 impl WeComAdapter {
@@ -59,7 +56,6 @@ impl WeComAdapter {
             client,
             api_base: WECOM_API_BASE.into(),
             access_token: RwLock::new(None),
-            stop_signal: Arc::new(Notify::new()),
         })
     }
 
@@ -149,7 +145,6 @@ impl PlatformAdapter for WeComAdapter {
     async fn stop(&self) -> Result<(), GatewayError> {
         info!("WeCom adapter stopping");
         self.base.mark_stopped();
-        self.stop_signal.notify_one();
         Ok(())
     }
 

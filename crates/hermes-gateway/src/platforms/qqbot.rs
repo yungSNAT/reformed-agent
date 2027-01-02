@@ -3,14 +3,13 @@
 
 //! QQ Bot (official QQ v2 API) adapter.
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use base64::Engine;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
 use hermes_core::errors::GatewayError;
@@ -40,7 +39,6 @@ pub struct QqBotAdapter {
     client: Client,
     token_url: String,
     api_base: String,
-    stop_signal: Arc<Notify>,
     access_token: RwLock<Option<(String, Instant)>>,
 }
 
@@ -66,7 +64,6 @@ impl QqBotAdapter {
             client,
             token_url: QQ_TOKEN_URL.to_string(),
             api_base: QQ_API_BASE.to_string(),
-            stop_signal: Arc::new(Notify::new()),
             access_token: RwLock::new(None),
         })
     }
@@ -304,7 +301,6 @@ impl PlatformAdapter for QqBotAdapter {
     async fn stop(&self) -> Result<(), GatewayError> {
         info!("QQBot adapter stopping");
         self.base.mark_stopped();
-        self.stop_signal.notify_one();
         Ok(())
     }
 

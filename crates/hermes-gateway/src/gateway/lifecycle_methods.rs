@@ -437,12 +437,7 @@ impl Gateway {
             if incoming.is_dm { "dm" } else { "group" },
         )
         .with_user(&incoming.user_id);
-        if let Some(thread_id) = incoming
-            .thread_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        if let Some(thread_id) = Self::reply_thread_id(incoming) {
             source = source.with_thread(thread_id);
         }
         let mut event = MessageEvent::text(text, source);
