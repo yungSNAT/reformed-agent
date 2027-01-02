@@ -60,6 +60,28 @@ async fn local_execute_with_timeout() {
 }
 
 #[tokio::test]
+async fn local_timeout_reports_the_output_so_far() {
+    let backend = LocalBackend::new(60, 1_048_576);
+    for (command, expected) in [
+        (
+            "echo starting; echo step1-ok; echo slow >&2; sleep 30",
+            "Command timed out after 3 seconds\n\
+             Output before the timeout:\nstarting\nstep1-ok\n\
+             STDERR before the timeout:\nslow",
+        ),
+        ("sleep 30", "Command timed out after 3 seconds"),
+    ] {
+        let result = backend
+            .execute_command(command, Some(3), None, false, false)
+            .await;
+        match result {
+            Err(AgentError::Timeout(message)) => assert_eq!(message, expected),
+            other => panic!("Expected Timeout error, got: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn local_execute_background() {
     let backend = LocalBackend::default();
     let output = backend
