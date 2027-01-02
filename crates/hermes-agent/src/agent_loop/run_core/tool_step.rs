@@ -490,6 +490,7 @@ impl AgentLoop {
             self.config.session_id.as_deref(),
         );
         self.apply_budget_pressure_to_tool_results(state.total_turns, &mut results);
+        self.append_subdirectory_hints(active_calls, &mut results);
         let stop_after =
             self.append_tool_results_to_context(state, assistant_idx, active_calls, results);
         if stop_after {

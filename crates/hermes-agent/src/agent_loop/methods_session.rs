@@ -476,6 +476,7 @@ impl AgentLoop {
         let route_learning = Arc::new(Mutex::new(Self::load_route_learning_state(&config)));
         let code_index = Self::init_code_index(&config);
         let lsp_context = Self::build_lsp_context_config(&config);
+        let subdirectory_hints = Self::init_subdirectory_hints(&config);
         Self {
             config,
             tool_registry,
@@ -497,6 +498,7 @@ impl AgentLoop {
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            subdirectory_hints,
             compaction_refill_watch: Mutex::default(),
         }
     }
@@ -532,6 +534,7 @@ impl AgentLoop {
         let route_learning = Arc::new(Mutex::new(Self::load_route_learning_state(&config)));
         let code_index = Self::init_code_index(&config);
         let lsp_context = Self::build_lsp_context_config(&config);
+        let subdirectory_hints = Self::init_subdirectory_hints(&config);
         Self {
             config,
             tool_registry,
@@ -553,6 +556,7 @@ impl AgentLoop {
             session_budget_root: None,
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            subdirectory_hints,
             compaction_refill_watch: Mutex::default(),
         }
     }
@@ -598,6 +602,23 @@ impl AgentLoop {
         });
         self.code_index = Some(reusable.unwrap_or(own));
         self.code_index.clone()
+    }
+
+    fn init_subdirectory_hints(
+        config: &AgentConfig,
+    ) -> Arc<Mutex<crate::subdirectory_hints::SubdirectoryHintTracker>> {
+        let working_dir = config
+            .workspace_dir
+            .clone()
+            .or_else(|| {
+                std::env::var_os("TERMINAL_CWD")
+                    .filter(|dir| !dir.is_empty())
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        Arc::new(Mutex::new(
+            crate::subdirectory_hints::SubdirectoryHintTracker::new(&working_dir),
+        ))
     }
 
     fn build_lsp_context_config(config: &AgentConfig) -> LspContextConfig {
@@ -844,6 +865,7 @@ impl AgentLoop {
             session_budget_root: self.session_budget_root.clone(),
             last_turn_meter: Arc::new(Mutex::new(None)),
             skill_index_cache: Arc::new(Mutex::new(hermes_skills::SkillIndexCache::default())),
+            subdirectory_hints: self.subdirectory_hints.clone(),
             // The CLI narrows tools mid-conversation: keep any pause.
             compaction_refill_watch: Mutex::new(self.refill_watch().clone()),
         }
