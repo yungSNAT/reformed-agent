@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE and NOTICE for copyright notices and Reformed Agent attribution.
 
-//! Real code execution backend: run snippets via tokio::process::Command.
+//! Real code execution backend: run snippets through the program launcher.
 
 use async_trait::async_trait;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Stdio;
-use tokio::process::Command as TokioCommand;
 
 use crate::ansi_strip::strip_ansi;
 use crate::tools::code_execution::{
@@ -17,6 +16,7 @@ use crate::tools::code_execution::{
 use hermes_core::{
     subprocess::CommandNoWindowExt, windows_shell::resolve_windows_shell_or_default, ToolError,
 };
+use hermes_environments::launcher::ProgramLauncher;
 
 /// Code execution backend using local non-Python interpreters.
 pub struct LocalCodeExecutionBackend {
@@ -79,7 +79,7 @@ impl Default for LocalCodeExecutionBackend {
 
 async fn run_code_command(
     interpreter: &str,
-    cmd: &mut TokioCommand,
+    cmd: &mut ProgramLauncher,
     timeout_secs: Option<u64>,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), ToolError> {
     let exec = async {
@@ -132,7 +132,7 @@ async fn prepare_code_command(
     code: &str,
     temp_dir: &std::path::Path,
     interpreter_override: Option<&str>,
-) -> Result<(String, TokioCommand), ToolError> {
+) -> Result<(String, ProgramLauncher), ToolError> {
     // Model-written code gets the environment without provider keys and
     // other credentials, except those the user passed through, as the
     // terminal tool does. On Windows, inherited MSIX Git directories on
@@ -140,7 +140,7 @@ async fn prepare_code_command(
     let passthrough = crate::tools::env_passthrough::get_all_passthrough();
     let env = prepare_code_subprocess_env(&passthrough);
     let interpreter = resolve_interpreter(lang, default_interpreter, interpreter_override, &env);
-    let mut cmd = TokioCommand::new(&interpreter);
+    let mut cmd = ProgramLauncher::new(&interpreter);
     if lang == "typescript" {
         let tmp = temp_dir.join(format!("hermes_exec_{}.ts", uuid::Uuid::new_v4()));
         tokio::fs::write(&tmp, code)
@@ -222,7 +222,7 @@ fn code_subprocess_home() -> Option<std::path::PathBuf> {
     }
 }
 
-fn apply_code_subprocess_home(cmd: &mut TokioCommand) {
+fn apply_code_subprocess_home(cmd: &mut ProgramLauncher) {
     if let Some(real_home) = real_home_dir() {
         cmd.env("HERMES_REAL_HOME", real_home);
     }

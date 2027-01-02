@@ -73,6 +73,7 @@ async fn each_file_the_scheduler_cannot_load_is_named_and_the_rest_still_read() 
     not_text.extend_from_slice(b",\"note\":\"\xff\"}");
     write("not-text.json", &not_text).unwrap();
     std::fs::create_dir(dir.path().join("a-folder.json")).unwrap();
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut faults = vec![
         "a-folder.json",
         "broken.json",

@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
+use hermes_environments::launcher::ProgramLauncher;
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -1390,10 +1391,10 @@ async fn probe_debug_adapters() -> Vec<Value> {
 }
 
 async fn command_available(bin: &str) -> bool {
-    tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(format!("command -v {} >/dev/null 2>&1", shell_quote(bin)))
-        .output()
+    let mut cmd = ProgramLauncher::new("sh");
+    cmd.arg("-c")
+        .arg(format!("command -v {} >/dev/null 2>&1", shell_quote(bin)));
+    cmd.output()
         .await
         .map(|out| out.status.success())
         .unwrap_or(false)
@@ -1796,15 +1797,13 @@ async fn subagent_workspace(params: Value, state: &UltraFeatureState) -> Result<
                         "invalid git branch name: {branch_name}"
                     )));
                 }
-                let status = tokio::process::Command::new("git")
-                    .args(["worktree", "add", "-b", &branch_name])
+                let mut cmd = ProgramLauncher::new("git");
+                cmd.args(["worktree", "add", "-b", &branch_name])
                     .arg(&path)
-                    .arg("HEAD")
-                    .status()
-                    .await
-                    .map_err(|e| {
-                        ToolError::ExecutionFailed(format!("git worktree add failed: {e}"))
-                    })?;
+                    .arg("HEAD");
+                let status = cmd.status().await.map_err(|e| {
+                    ToolError::ExecutionFailed(format!("git worktree add failed: {e}"))
+                })?;
                 if !status.success() {
                     return Err(ToolError::ExecutionFailed(format!(
                         "git worktree add exited with {status}"
@@ -1895,14 +1894,11 @@ async fn subagent_workspace(params: Value, state: &UltraFeatureState) -> Result<
             let manifest = read_subagent_manifest_path(&workspace.join("manifest.json"))?;
             refuse_guarded_delete(&workspace)?;
             if manifest.git_worktree {
-                let status = tokio::process::Command::new("git")
-                    .args(["worktree", "remove", "--force"])
-                    .arg(&workspace)
-                    .status()
-                    .await
-                    .map_err(|e| {
-                        ToolError::ExecutionFailed(format!("git worktree remove failed: {e}"))
-                    })?;
+                let mut cmd = ProgramLauncher::new("git");
+                cmd.args(["worktree", "remove", "--force"]).arg(&workspace);
+                let status = cmd.status().await.map_err(|e| {
+                    ToolError::ExecutionFailed(format!("git worktree remove failed: {e}"))
+                })?;
                 if !status.success() {
                     return Err(ToolError::ExecutionFailed(format!(
                         "git worktree remove exited with {status}"
@@ -2146,7 +2142,7 @@ async fn run_command_with_timeout(
     args: &[&str],
     timeout_secs: u64,
 ) -> Result<String, ToolError> {
-    let mut command = tokio::process::Command::new(cmd);
+    let mut command = ProgramLauncher::new(cmd);
     command.args(args);
     let out = tokio::time::timeout(Duration::from_secs(timeout_secs), command.output())
         .await

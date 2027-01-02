@@ -11,6 +11,8 @@ use std::sync::Arc;
 use tokio::process::{Child, Command as TokioCommand};
 use tokio::task::JoinHandle;
 
+use crate::launcher::ProgramLauncher;
+
 use super::process_tree::{self, ProcessTree};
 
 mod eof;
@@ -278,7 +280,7 @@ fn finish_spawn<T>(child: &mut Child, tree: &ProcessTree, result: io::Result<T>)
 }
 
 pub(super) fn spawn(
-    cmd: &mut TokioCommand,
+    cmd: &mut ProgramLauncher,
     piped_stdin: bool,
     on_chunk: impl FnMut(&[u8]) + Send + 'static,
 ) -> io::Result<(Child, ProcessTree, JoinHandle<()>, Option<MacosPtyStdin>)> {
@@ -287,9 +289,9 @@ pub(super) fn spawn(
     // Clone before spawning so an `EMFILE` failure cannot leak an unreaped
     // child; `OwnedFd::try_clone` sets `FD_CLOEXEC`.
     let reader_fd = master.try_clone()?;
-    let slave_keepalive = configure_pty_slave_stdio(cmd, slave, piped_stdin)?;
+    let slave_keepalive = configure_pty_slave_stdio(cmd.command_mut(), slave, piped_stdin)?;
 
-    let spawned = process_tree::spawn_in_own_session(cmd);
+    let spawned = cmd.spawn_in_own_session();
     // Clear the parent's `Stdio::Fd(slave)` copies held on `cmd` so only the
     // child keeps the slave open once `spawn` returns.
     cmd.stdin(Stdio::null())

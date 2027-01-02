@@ -31,12 +31,12 @@ use hermes_core::{
     subprocess::CommandNoWindowExt, windows_shell::posix_shell, AgentError, AgentResult,
     LlmProvider, Message, Skill, ToolSchema,
 };
+use hermes_environments::launcher::ProgramLauncher;
 use hermes_skills::{RevokedInstalls, SkillGuard};
 use hermes_tools::{
     redact_sensitive_text, SharedBrowser, ToolRegistry as ToolsetRegistry, ToolsetManager,
 };
 use regex::Regex;
-use tokio::process::Command;
 use tokio::time::timeout;
 
 use crate::job::{normalize_workdir, CronJob, DeliverConfig, DeliverTarget};
@@ -264,16 +264,15 @@ async fn find_python<F: Future<Output = bool> + Send>(
 }
 
 async fn runs_python3((program, args): Python) -> bool {
-    let Ok(mut child) = Command::new(program)
-        .args(args)
+    let mut cmd = ProgramLauncher::new(program);
+    cmd.args(args)
         .args(["-c", "import sys; sys.exit(sys.version_info[0] < 3)"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .suppress_windows_console()
-        .kill_on_drop(true)
-        .spawn()
-    else {
+        .kill_on_drop(true);
+    let Ok((mut child, tree)) = cmd.spawn() else {
         return false;
     };
     // A stalled launcher must leave time for the next name. The job timeout
@@ -281,6 +280,7 @@ async fn runs_python3((program, args): Python) -> bool {
     match timeout(StdDuration::from_secs(3), child.wait()).await {
         Ok(status) => status.is_ok_and(|status| status.success()),
         Err(_) => {
+            let _ = tree.kill();
             let _ = child.kill().await;
             false
         }
@@ -428,20 +428,20 @@ fn without_verbatim_disk_prefix(path: PathBuf) -> PathBuf {
     }
 }
 
-async fn command_for_script_path(script_path: &Path) -> Result<Command, CronError> {
+async fn command_for_script_path(script_path: &Path) -> Result<ProgramLauncher, CronError> {
     let ext = script_path
         .extension()
         .and_then(|v| v.to_str())
         .map(|v| v.to_ascii_lowercase())
         .unwrap_or_default();
     if ext == "sh" || ext == "bash" {
-        let mut command = Command::new(default_script_shell()?);
+        let mut command = ProgramLauncher::new(default_script_shell()?);
         command.arg(script_path);
         command.suppress_windows_console();
         Ok(command)
     } else {
         let (python, args) = python_for_scripts().await?;
-        let mut command = Command::new(python);
+        let mut command = ProgramLauncher::new(python);
         command.args(args);
         command.arg(script_path);
         command.suppress_windows_console();
@@ -963,7 +963,7 @@ impl CronRunner {
             let mut command = if let Some(script_path) = resolve_cron_script_path(script)? {
                 command_for_script_path(&script_path).await?
             } else {
-                let mut command = Command::new(shell_for_inline_script(job)?);
+                let mut command = ProgramLauncher::new(shell_for_inline_script(job)?);
                 command.arg("-lc").arg(script);
                 command.suppress_windows_console();
                 command
@@ -972,8 +972,8 @@ impl CronRunner {
                 command.current_dir(workdir);
                 command.env("TERMINAL_CWD", workdir);
             }
+            command.kill_on_drop(true);
             command
-                .kill_on_drop(true)
                 .output()
                 .await
                 .map_err(|e| CronError::Scheduler(format!("script execution failed: {e}")))

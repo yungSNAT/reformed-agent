@@ -9,11 +9,13 @@ use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 pub(crate) use hermes_core::git::apply_scrubbed_subprocess_env;
 #[cfg(test)]
 pub(crate) use hermes_core::git::{filter_scrubbed_env, is_allowed_subprocess_env_key};
 use hermes_core::git::{lazy_fetch_guard, LazyFetchGuard};
 use hermes_core::subprocess::CommandNoWindowExt;
+use hermes_environments::launcher::ProgramLauncher;
 use tempfile::TempDir;
 use thiserror::Error;
 
@@ -288,13 +290,16 @@ pub(crate) fn hardened_git_cmd(
     index_file: Option<&Path>,
 ) -> Result<Command, CheckpointError> {
     let guard = lazy_fetch_guard().ok_or(CheckpointError::UnsupportedGitVersion)?;
-    let mut cmd = Command::new("git");
-    apply_scrubbed_subprocess_env(&mut cmd);
+    let mut launcher = ProgramLauncher::new("git");
+    launcher
+        .env_clear()
+        .envs(hermes_core::git::filter_scrubbed_env(std::env::vars_os()));
     let now_epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(1_700_000_000, |d| d.as_secs());
     let date = format!("{now_epoch} +0000");
-    cmd.current_dir(worktree_root)
+    launcher
+        .current_dir(worktree_root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -310,14 +315,15 @@ pub(crate) fn hardened_git_cmd(
         .env("GIT_COMMITTER_DATE", &date)
         .suppress_windows_console();
     if guard == LazyFetchGuard::Flag {
-        cmd.arg("--no-lazy-fetch");
+        launcher.arg("--no-lazy-fetch");
     }
-    cmd.args(HARDENED_GIT_FLAGS)
+    launcher
+        .args(HARDENED_GIT_FLAGS)
         .args(["-c", &format!("core.hooksPath={}", hooks_dir.display())]);
     if let Some(idx) = index_file {
-        cmd.env("GIT_INDEX_FILE", idx);
+        launcher.env("GIT_INDEX_FILE", idx);
     }
-    Ok(cmd)
+    Ok(launcher.into_std_command())
 }
 
 /// Runs `cmd` with an operation-wide `deadline`, optional stdin bytes and bounded

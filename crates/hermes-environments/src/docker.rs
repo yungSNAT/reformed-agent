@@ -6,9 +6,9 @@
 use std::path::Path;
 
 use async_trait::async_trait;
-use tokio::process::Command as TokioCommand;
 use tokio::sync::Mutex;
 
+use crate::launcher::ProgramLauncher;
 use crate::shell::{bounded, output_with_stdin, quote_path, read_command, write_command};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
@@ -24,8 +24,8 @@ struct ContainerSlot {
 }
 
 /// A `docker` command with `args`, killed when dropped, as a timeout drops it.
-fn docker<S: AsRef<std::ffi::OsStr>>(args: impl IntoIterator<Item = S>) -> TokioCommand {
-    let mut command = TokioCommand::new("docker");
+fn docker<S: AsRef<std::ffi::OsStr>>(args: impl IntoIterator<Item = S>) -> ProgramLauncher {
+    let mut command = ProgramLauncher::new("docker");
     command
         .args(args)
         .kill_on_drop(true)
@@ -197,7 +197,7 @@ impl DockerBackend {
     }
 
     async fn inspect_container_mounts_with(
-        cmd: &mut TokioCommand,
+        cmd: &mut ProgramLauncher,
         timeout: std::time::Duration,
     ) -> Option<String> {
         let Ok(Ok(output)) = tokio::time::timeout(timeout, cmd.output()).await else {
@@ -374,7 +374,10 @@ impl DockerBackend {
         .await
     }
 
-    async fn container_is_gone_with(cmd: &mut TokioCommand, timeout: std::time::Duration) -> bool {
+    async fn container_is_gone_with(
+        cmd: &mut ProgramLauncher,
+        timeout: std::time::Duration,
+    ) -> bool {
         let Ok(Ok(output)) = tokio::time::timeout(timeout, cmd.output()).await else {
             return false;
         };

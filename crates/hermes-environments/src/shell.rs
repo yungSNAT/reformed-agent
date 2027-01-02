@@ -7,6 +7,13 @@
 //! The quoted form is read the same way by a POSIX shell, which is what these
 //! backends assume, and by zsh and fish.
 
+#[cfg(any(
+    all(unix, test),
+    feature = "docker",
+    feature = "ssh",
+    feature = "singularity"
+))]
+use crate::launcher::ProgramLauncher;
 #[cfg(any(feature = "docker", feature = "ssh", feature = "singularity"))]
 use hermes_core::AgentError;
 #[cfg(any(
@@ -15,21 +22,7 @@ use hermes_core::AgentError;
     feature = "ssh",
     feature = "singularity"
 ))]
-use std::process::{Output, Stdio};
-#[cfg(any(
-    all(unix, test),
-    feature = "docker",
-    feature = "ssh",
-    feature = "singularity"
-))]
-use tokio::io::AsyncWriteExt;
-#[cfg(any(
-    all(unix, test),
-    feature = "docker",
-    feature = "ssh",
-    feature = "singularity"
-))]
-use tokio::process::Command;
+use std::process::Output;
 
 /// Quotes `word` as one shell argument, as Python's `shlex.quote` does, with
 /// three changes: `=` is quoted, as zsh expands a leading one; `%` is quoted,
@@ -166,30 +159,10 @@ pub(crate) async fn bounded<T>(
     feature = "singularity"
 ))]
 pub(crate) async fn output_with_stdin(
-    command: &mut Command,
+    command: &mut ProgramLauncher,
     content: &[u8],
 ) -> std::io::Result<Output> {
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = {
-        #[cfg(unix)]
-        let _spawn_guard = crate::local::process_tree::read_fd_allocation_guard();
-        command.spawn()?
-    };
-    let mut stdin = child.stdin.take().expect("stdin is piped");
-    let (written, output) = tokio::join!(
-        // Dropping stdin after the write sends end of input.
-        async move { stdin.write_all(content).await },
-        child.wait_with_output()
-    );
-    let output = output?;
-    if output.status.success() {
-        written?;
-    }
-    Ok(output)
+    command.output_with_stdin(content).await
 }
 
 #[cfg(test)]
@@ -326,7 +299,7 @@ mod tests {
             Some(bin) => format!("{}:/usr/bin:/bin", bin.display()),
             None => "/usr/bin:/bin".to_owned(),
         };
-        let mut sh = Command::new("/bin/sh");
+        let mut sh = ProgramLauncher::new("/bin/sh");
         sh.args(["-c", &write_command(path, content.len())])
             .current_dir(dir)
             .env("HOME", dir)

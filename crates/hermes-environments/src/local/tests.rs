@@ -2518,7 +2518,7 @@ pub(super) async fn wait_for_process_log(
 
 #[tokio::test]
 async fn spawn_helpers_report_missing_binary_error() {
-    let fg_cmd = TokioCommand::new("/nonexistent-hermes-binary-for-test");
+    let fg_cmd = ProgramLauncher::new("/nonexistent-hermes-binary-for-test");
     let err = LocalBackend::default()
         .collect_foreground_child(fg_cmd, 5, None, false)
         .await
@@ -2526,7 +2526,7 @@ async fn spawn_helpers_report_missing_binary_error() {
     assert!(err.to_string().contains("Failed to spawn command"), "{err}");
 
     let output = Arc::new(Mutex::new(String::new()));
-    let mut bg_cmd = TokioCommand::new("/nonexistent-hermes-binary-for-test");
+    let mut bg_cmd = ProgramLauncher::new("/nonexistent-hermes-binary-for-test");
     let bg_err = LocalBackend::spawn_background_child(&mut bg_cmd, false, &output, 1024)
         .err()
         .expect("missing binary should fail background spawn");

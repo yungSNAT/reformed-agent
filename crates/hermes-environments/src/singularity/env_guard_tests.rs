@@ -9,13 +9,12 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, ReadBuf};
-use tokio::process::Command as TokioCommand;
 
 use super::{
     apply_scrubbed_env_from, filter_parent_env, is_allowed_env_key_for, is_inherited_env_key,
     read_bounded_stream, read_optional_pipe, run_bounded_output, STREAM_CHUNK_BYTES,
 };
-use crate::{singularity::SingularityBackend, BackendManager};
+use crate::{launcher::ProgramLauncher, singularity::SingularityBackend, BackendManager};
 use hermes_config::{TerminalBackendType, TerminalConfig};
 use hermes_core::{
     subprocess::CommandNoWindowExt, subprocess_env::SUBPROCESS_ENV_PASSTHROUGH_VAR, AgentError,
@@ -113,15 +112,15 @@ exit 0\n";
 }
 
 #[cfg(windows)]
-fn env_dump_command() -> TokioCommand {
-    let mut cmd = TokioCommand::new("cmd");
+fn env_dump_command() -> ProgramLauncher {
+    let mut cmd = ProgramLauncher::new("cmd");
     cmd.args(["/D", "/C", "set"]).suppress_windows_console();
     cmd
 }
 
 #[cfg(not(windows))]
-fn env_dump_command() -> TokioCommand {
-    let mut cmd = TokioCommand::new("sh");
+fn env_dump_command() -> ProgramLauncher {
+    let mut cmd = ProgramLauncher::new("sh");
     cmd.args(["-c", "env"]).suppress_windows_console();
     cmd
 }
@@ -308,7 +307,12 @@ async fn subprocess_scrubs_synthetic_secrets_and_reports_spawn_error() {
         ),
         (OsString::from("LC_ALL"), OsString::from("C")),
     ]);
-    apply_scrubbed_env_from(&mut cmd, synthetic, &BTreeSet::new(), cfg!(windows));
+    apply_scrubbed_env_from(
+        cmd.command_mut(),
+        synthetic,
+        &BTreeSet::new(),
+        cfg!(windows),
+    );
 
     let out = run_bounded_output(&mut cmd, 64 * 1024, 64 * 1024)
         .await
@@ -327,7 +331,7 @@ async fn subprocess_scrubs_synthetic_secrets_and_reports_spawn_error() {
 
 #[tokio::test]
 async fn missing_runtime_reports_bounded_and_mkdir_spawn_errors() {
-    let mut missing = TokioCommand::new("/nonexistent/hermes-singularity-guard-bin");
+    let mut missing = ProgramLauncher::new("/nonexistent/hermes-singularity-guard-bin");
     missing.suppress_windows_console();
     assert!(run_bounded_output(&mut missing, 32, 32).await.is_err());
 

@@ -11,7 +11,9 @@ use std::process::{ExitStatus, Stdio};
 
 use hermes_core::{subprocess_env::normalize_env_passthrough_name, AgentError};
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::{Child, Command as TokioCommand};
+use tokio::process::Command as TokioCommand;
+
+use crate::launcher::ProgramLauncher;
 
 const STREAM_CHUNK_BYTES: usize = 8 * 1024;
 pub(super) const OUTPUT_TAIL_MARGIN_BYTES: usize = 4 * 1024;
@@ -164,14 +166,8 @@ pub(super) async fn read_optional_pipe<R: AsyncRead + Unpin>(
     }
 }
 
-fn spawn_child(cmd: &mut TokioCommand) -> io::Result<Child> {
-    #[cfg(unix)]
-    let _spawn_guard = crate::local::process_tree::read_fd_allocation_guard();
-    cmd.spawn()
-}
-
 pub(super) async fn run_bounded_output(
-    cmd: &mut TokioCommand,
+    cmd: &mut ProgramLauncher,
     stdout_limit: usize,
     stderr_limit: usize,
 ) -> io::Result<BoundedOutput> {
@@ -179,7 +175,7 @@ pub(super) async fn run_bounded_output(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = spawn_child(cmd)?;
+    let (mut child, _tree) = cmd.spawn()?;
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
     let (stdout_res, stderr_res) = tokio::join!(
@@ -197,7 +193,7 @@ pub(super) async fn run_bounded_output(
 }
 
 pub(super) async fn ensure_parent_dir(
-    mkdir: &mut TokioCommand,
+    mkdir: &mut ProgramLauncher,
     parent_dir: &str,
 ) -> Result<(), AgentError> {
     let mkdir_output = run_bounded_output(mkdir, MAX_DIAG_OUTPUT_BYTES, MAX_DIAG_OUTPUT_BYTES)

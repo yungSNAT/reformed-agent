@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+#[cfg(unix)]
+use std::process::Command;
 use std::sync::{MutexGuard, PoisonError};
 
 use super::*;

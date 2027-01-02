@@ -15,6 +15,7 @@
 //! See [`training`] for traits and notes.
 
 pub mod file_sync;
+pub mod launcher;
 pub mod local;
 pub mod manager;
 
@@ -53,6 +54,7 @@ pub mod training;
 // Re-export core trait and local types
 pub use file_sync::FileSync;
 pub use hermes_core::TerminalBackend;
+pub use launcher::ProgramLauncher;
 pub use local::LocalBackend;
 pub use manager::BackendManager;
 pub use training::{HermesBaseEnv, HermesEpisode};
