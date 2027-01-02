@@ -395,6 +395,35 @@ mod mcp_preset_tests {
         }
     }
 
+    #[tokio::test]
+    async fn mcp_add_refuses_a_servers_file_it_cannot_read() {
+        let tmp = tempdir().unwrap();
+        let dir = tmp.path();
+        let json = dir.join("mcp_servers.json");
+        let args = || McpCoreArgs {
+            selected: None,
+            name: Some("remote".into()),
+            server: None,
+            url: Some("http://127.0.0.1:1/x".into()),
+            command: None,
+            parallel_tools: false,
+        };
+        for raw in [r#"{"good":{"command":"srv","args":["a"]},}"#, "[]"] {
+            tokio::fs::write(&json, raw).await.unwrap();
+            let err = handle_mcp_add(dir, args()).await.unwrap_err().to_string();
+            assert!(err.contains("mcp_servers.json"), "{err}");
+            assert_eq!(tokio::fs::read_to_string(&json).await.unwrap(), raw);
+            assert!(!tokio::fs::try_exists(dir.join("config.yaml")).await.unwrap());
+        }
+
+        tokio::fs::write(&json, r#"{"good":{"command":"srv","args":["a"]}}"#).await.unwrap();
+        handle_mcp_add(dir, args()).await.unwrap();
+        let servers: serde_json::Value =
+            serde_json::from_str(&tokio::fs::read_to_string(&json).await.unwrap()).unwrap();
+        assert_eq!(servers["good"]["args"][0], "a");
+        assert_eq!(servers["remote"]["url"], "http://127.0.0.1:1/x");
+    }
+
     #[test]
     fn removing_a_yaml_only_preset_preserves_other_json_servers() {
         let tmp = tempdir().unwrap();
