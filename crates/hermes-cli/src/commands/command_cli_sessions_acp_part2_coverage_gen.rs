@@ -20,7 +20,7 @@ async fn reports(home: &Path) {
             "id": "recent",
             "source": "cli", "model": "fixture-model",
             "messages": [{"role":"user"}, {"role":"assistant"}],
-            "usage": {"input_tokens":121, "output_tokens":79, "cost":12.5}
+            "session_info": {"usage": {"prompt_tokens":121, "completion_tokens":79, "total_tokens":200}}
         }),
     );
     let earlier = write_snapshot(

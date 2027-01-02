@@ -1596,12 +1596,7 @@ pub async fn handle_cli_insights(
         .checked_sub(std::time::Duration::from_secs(u64::from(days) * 86400))
         .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
 
-    let mut total_sessions = 0u32;
-    let mut total_messages = 0u64;
-    let mut total_input_tokens = 0u64;
-    let mut total_output_tokens = 0u64;
-    let mut total_cost_cents = 0.0f64;
-    let mut models_used: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    let mut totals = insights::InsightTotals::default();
     let mut daily_counts: std::collections::BTreeMap<String, u32> =
         std::collections::BTreeMap::new();
 
@@ -1633,28 +1628,7 @@ pub async fn handle_cli_insights(
                         }
                     }
 
-                    total_sessions += 1;
-
-                    if let Some(msgs) = data.get("messages").and_then(|m| m.as_array()) {
-                        total_messages += msgs.len() as u64;
-                    }
-
-                    if let Some(usage) = data.get("usage") {
-                        total_input_tokens += usage
-                            .get("input_tokens")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0);
-                        total_output_tokens += usage
-                            .get("output_tokens")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0);
-                        total_cost_cents +=
-                            usage.get("cost").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    }
-
-                    if let Some(model) = data.get("model").and_then(|m| m.as_str()) {
-                        *models_used.entry(model.to_string()).or_insert(0) += 1;
-                    }
+                    totals.add(&data);
 
                     let dur = modified
                         .duration_since(std::time::SystemTime::UNIX_EPOCH)
@@ -1668,37 +1642,7 @@ pub async fn handle_cli_insights(
         }
     }
 
-    println!("Sessions:       {}", total_sessions);
-    println!("Messages:       {}", total_messages);
-    println!("Input tokens:   {}", total_input_tokens);
-    println!("Output tokens:  {}", total_output_tokens);
-    let total_tokens = total_input_tokens + total_output_tokens;
-    println!("Total tokens:   {}", total_tokens);
-    if total_cost_cents > 0.0 {
-        println!("Estimated cost: ${:.4}", total_cost_cents / 100.0);
-    }
-
-    if !models_used.is_empty() {
-        println!("\nModels Used:");
-        let mut model_vec: Vec<_> = models_used.into_iter().collect();
-        model_vec.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-        for (model, count) in &model_vec {
-            println!("  {:30} {:>5} session(s)", model, count);
-        }
-    }
-
-    if total_sessions > 0 {
-        println!("\nAverages per session:");
-        println!(
-            "  Messages: {:.1}",
-            total_messages as f64 / total_sessions as f64
-        );
-        println!(
-            "  Tokens:   {:.0}",
-            total_tokens as f64 / total_sessions as f64
-        );
-    }
-
+    print!("{}", totals.report());
     Ok(())
 }
 
@@ -2456,6 +2400,8 @@ fn count_files_recursive(dir: &std::path::Path) -> usize {
 
 include!("command_cli_sessions_acp/acp_backup.rs");
 
+#[path = "command_cli_sessions_acp/insights.rs"]
+mod insights;
 #[path = "command_cli_sessions_acp/openclaw_shell.rs"]
 mod openclaw_shell;
 #[path = "command_cli_sessions_acp/session_names.rs"]

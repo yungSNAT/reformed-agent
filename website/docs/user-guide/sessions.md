@@ -238,7 +238,7 @@ Session statistics:
   Directory:      /home/you/.reformed-agent/sessions
 ```
 
-For session and message counts over a period, use [`hermes insights`](/reference/cli-commands#commands).
+For sessions, messages, tokens, models and estimated cost over a period, use [`hermes insights`](/reference/cli-commands#commands).
 
 ## Session Search Tool
 

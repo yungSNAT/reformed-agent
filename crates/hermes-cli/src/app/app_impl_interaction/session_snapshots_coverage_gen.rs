@@ -12,6 +12,14 @@ fn snapshot_info(stem: &str) -> SessionInfo {
         personality: None,
         message_count: 0,
         created_at: "2026-01-01T00:00:00Z".to_owned(),
+        usage: None,
+    }
+}
+
+fn one_message(text: &str) -> hermes_core::AgentResult {
+    hermes_core::AgentResult {
+        messages: vec![hermes_core::Message::user(text)],
+        ..Default::default()
     }
 }
 
@@ -104,11 +112,11 @@ fn oneshot_database_failure_does_not_create_a_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("sessions.db");
     fs::create_dir(&db_path).unwrap();
-    let messages = [hermes_core::Message::user(String::from("not saved"))];
+    let result = one_message("not saved");
 
-    let result = save_oneshot_session(dir.path(), "coverage-model", None, &messages, &[]);
+    let saved = save_oneshot_session(dir.path(), "coverage-model", None, &result);
 
-    assert!(result.is_err(), "database failure was not propagated");
+    assert!(saved.is_err(), "database failure was not propagated");
     assert!(db_path.is_dir());
     assert!(!dir.path().join("sessions").exists());
 }
@@ -118,12 +126,10 @@ fn oneshot_snapshot_directory_failure_is_reported_after_database_write() {
     let dir = tempfile::tempdir().unwrap();
     let sessions = dir.path().join("sessions");
     fs::write(&sessions, b"not a directory").unwrap();
-    let messages = [hermes_core::Message::user(String::from(
-        "saved to the database",
-    ))];
+    let result = one_message("saved to the database");
 
     let message = io_message(
-        save_oneshot_session(dir.path(), "coverage-model", None, &messages, &[]).unwrap_err(),
+        save_oneshot_session(dir.path(), "coverage-model", None, &result).unwrap_err(),
     );
 
     assert!(message.starts_with(&format!(

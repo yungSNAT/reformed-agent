@@ -146,6 +146,7 @@ mod tests {
             last_usage: None,
             session_usage: None,
             session_cost_usd: 0.0,
+            resumed_usage: None,
             current_personality: None,
             input_history: Vec::new(),
             history_index: 0,
@@ -1964,6 +1965,7 @@ mod tests {
             personality: Some("helpful".to_string()),
             message_count: 5,
             created_at: "2025-01-01T00:00:00Z".to_string(),
+            usage: None,
         };
         let json = serde_json::to_string(&info).unwrap();
         let back: SessionInfo = serde_json::from_str(&json).unwrap();

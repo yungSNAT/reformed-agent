@@ -119,6 +119,7 @@ impl App {
         self.last_usage = None;
         self.session_usage = None;
         self.session_cost_usd = 0.0;
+        self.resumed_usage = None;
         self.pending_image_hint = None;
         self.session_objective = None;
         self.input_history.clear();
@@ -151,6 +152,7 @@ impl App {
         self.last_usage = None;
         self.session_usage = None;
         self.session_cost_usd = 0.0;
+        self.resumed_usage = None;
         self.pending_image_hint = None;
         self.session_objective = None;
         self.input_history.clear();
@@ -469,6 +471,13 @@ impl App {
         let agent = self.build_agent_for_session(&session_id)?;
         if session_id != self.session_id {
             self.discard_current_session_if_empty();
+            self.session_usage = None;
+            self.resumed_usage = saved_session_usage(&self.state_root, &session_id);
+            if let Some(cost) = self.resumed_usage.as_mut().and_then(|u| u.estimated_cost.as_mut())
+            {
+                // A spending cap already brings the stored spend back.
+                *cost = (*cost - spent).max(0.0);
+            }
         }
         self.session_id = session_id;
         self.session_cost_usd = spent;

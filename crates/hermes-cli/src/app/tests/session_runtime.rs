@@ -21,7 +21,16 @@ fn cli_sessions_prune_yields_to_completed_saves_in_both_runtimes() {
                 app.messages = messages;
                 app.persist_session_snapshot(None).unwrap();
             } else {
-                assert!(save_oneshot_session(&home, "test", None, &messages, &[]).unwrap());
+                let result = hermes_core::AgentResult {
+                    messages,
+                    usage: Some(hermes_core::UsageStats {
+                        prompt_tokens: 10,
+                        ..Default::default()
+                    }),
+                    session_cost_usd: Some(0.25),
+                    ..Default::default()
+                };
+                assert!(save_oneshot_session(&home, "test", None, &result).unwrap());
             }
             tx.send(()).unwrap();
         });
@@ -34,6 +43,9 @@ fn cli_sessions_prune_yields_to_completed_saves_in_both_runtimes() {
         let mut snapshots = std::fs::read_dir(tmp.path().join("sessions")).unwrap();
         let snapshot = snapshots.next().unwrap().unwrap().path();
         assert!(snapshots.next().is_none());
+        let data: Value = serde_json::from_slice(&std::fs::read(&snapshot).unwrap()).unwrap();
+        let usage = &data["session_info"]["usage"];
+        assert_eq!(usage["estimated_cost"].as_f64(), (!app_runtime).then_some(0.25));
         let id = snapshot.file_stem().unwrap().to_str().unwrap();
         let saved = store.load_session(id).unwrap();
         assert_eq!(saved[0].content.as_deref(), Some("saved reply"));
@@ -271,6 +283,66 @@ fn test_resume_session_id_rebuilds_the_agent_for_that_session() {
         Some("resumed-session"),
         "the agent and its sub-agent orchestrator follow the resumed session"
     );
+}
+
+#[test]
+fn saved_usage_grows_across_runs_and_resumes_of_a_session() {
+    let _guard = env_test_lock();
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |app: &mut App, cost: Option<f64>| {
+        let result = hermes_core::AgentResult {
+            messages: vec![hermes_core::Message::assistant("reply")],
+            usage: Some(hermes_core::UsageStats {
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                total_tokens: 15,
+                ..Default::default()
+            }),
+            session_cost_usd: cost,
+            ..Default::default()
+        };
+        app.count_run_cost(&result);
+        app.apply_agent_result_and_persist(result).unwrap();
+        let path = tmp.path().join(format!("sessions/{}.json", app.session_id));
+        let data: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let usage = data["session_info"]["usage"].clone();
+        let tokens = [&usage["prompt_tokens"], &usage["completion_tokens"]];
+        (tokens.map(Value::as_u64), usage["estimated_cost"].as_f64())
+    };
+
+    let mut first = build_minimal_test_app_with_memory(tmp.path().to_owned(), false);
+    let id = first.session_id.clone();
+    assert_eq!(run(&mut first, None), ([Some(10), Some(5)], None));
+    assert_eq!(run(&mut first, Some(0.25)), ([Some(20), Some(10)], Some(0.25)));
+
+    // Another chat first, whose usage must not reach the resumed one.
+    let mut second = build_minimal_test_app_with_memory(tmp.path().to_owned(), false);
+    second.session_id = "another".to_string();
+    assert_eq!(run(&mut second, Some(4.0)), ([Some(10), Some(5)], Some(4.0)));
+    second.resume_session_id(id.clone()).unwrap();
+    second.persist_session_snapshot(None).unwrap();
+    assert_eq!(run(&mut second, Some(0.5)), ([Some(30), Some(15)], Some(0.75)));
+    second.resume_session_id(id.clone()).unwrap();
+    assert_eq!(run(&mut second, None), ([Some(40), Some(20)], Some(0.75)));
+
+    // With a cap the stored spend comes back too, and is not counted twice.
+    let mut capped = build_minimal_test_app_with_memory(tmp.path().to_owned(), false);
+    capped.session_id = "capped".to_string();
+    let mut config = (*capped.config).clone();
+    config.agent.max_session_cost_usd = Some(100.0);
+    capped.config = Arc::new(config);
+    let db = rusqlite::Connection::open(tmp.path().join("sessions.db")).unwrap();
+    let spend = "UPDATE sessions SET spent_usd = 0.5 WHERE id = ?1";
+    assert_eq!(db.execute(spend, [&id]).unwrap(), 1);
+    drop(db);
+    capped.resume_session_id(id.clone()).unwrap();
+    assert_eq!(run(&mut capped, Some(0.25)), ([Some(50), Some(25)], Some(1.0)));
+
+    capped.reset_session();
+    assert_eq!(run(&mut capped, None), ([Some(10), Some(5)], None));
+    capped.resume_session_id("another".to_string()).unwrap();
+    capped.new_session().unwrap();
+    assert_eq!(run(&mut capped, None), ([Some(10), Some(5)], None));
 }
 
 #[tokio::test]
@@ -655,6 +727,7 @@ fn write_test_snapshot(root: &Path, stem: &str) -> Result<PathBuf, AgentError> {
         personality: None,
         message_count: 1,
         created_at: String::new(),
+        usage: None,
     };
     let source = is_oneshot_session_id(stem).then_some("oneshot");
     let messages = [hermes_core::Message::user("snapshot payload")];
