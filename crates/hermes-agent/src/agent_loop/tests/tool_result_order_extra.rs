@@ -17,6 +17,7 @@ fn make_tool_delta_chunk(
                     name: name.map(str::to_owned),
                     arguments: args.map(str::to_owned),
                 }),
+                extra_content: None,
             }]),
             extra: None,
         }),

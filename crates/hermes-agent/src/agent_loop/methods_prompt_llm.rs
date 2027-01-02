@@ -1417,6 +1417,9 @@ impl AgentLoop {
                             if let Some(ref id) = tcd.id {
                                 tool_calls[idx].id = id.clone();
                             }
+                            if let Some(ref extra_content) = tcd.extra_content {
+                                tool_calls[idx].extra_content = Some(extra_content.clone());
+                            }
                             if let Some(ref fc) = tcd.function {
                                 if let Some(ref name) = fc.name {
                                     tool_calls[idx].function.name = name.clone();

@@ -92,6 +92,7 @@ fn parse_sse_tool_calls(delta_obj: Option<&Value>) -> Option<Vec<ToolCallDelta>>
                 index,
                 id,
                 function,
+                extra_content: tc.get("extra_content").filter(|v| !v.is_null()).cloned(),
             })
         })
         .collect();

@@ -73,6 +73,7 @@ mod coverage_agent_loop {
                                         name: Some(tc.function.name.clone()),
                                         arguments: Some(tc.function.arguments.clone()),
                                     }),
+                                    extra_content: None,
                                 })
                                 .collect()
                         });

@@ -403,6 +403,9 @@ pub struct ToolCallDelta {
     pub id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub function: Option<FunctionCallDelta>,
+    /// Provider data to send back with the call, such as a Gemini thought signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_content: Option<serde_json::Value>,
 }
 
 /// Delta content in a streaming chunk.

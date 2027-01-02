@@ -146,6 +146,10 @@ mod unified_run_parity_tests;
 mod next_turn_history_tests;
 
 #[cfg(test)]
+#[path = "agent_loop/tests/streamed_thought_signature.rs"]
+mod streamed_thought_signature_tests;
+
+#[cfg(test)]
 #[path = "agent_loop/tests/repo_report_intent.rs"]
 mod repo_report_intent_tests;
 

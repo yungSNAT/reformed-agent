@@ -96,6 +96,7 @@ impl LlmProvider for ScriptedDualProvider {
                             name: Some(tc.function.name.clone()),
                             arguments: Some(tc.function.arguments.clone()),
                         }),
+                        extra_content: None,
                     })
                     .collect()
             });

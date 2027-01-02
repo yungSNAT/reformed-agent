@@ -783,6 +783,7 @@ impl LlmProvider for CodexProvider {
                                         name: text("/item/name"),
                                         arguments,
                                     }),
+                                    extra_content: None,
                                 }]),
                                 extra: None,
                             }),
@@ -827,6 +828,7 @@ impl LlmProvider for CodexProvider {
                             name: text("name"),
                             arguments: (!calls[index].1).then(|| CUT_ARGUMENTS.to_string()),
                         }),
+                        extra_content: None,
                     }
                 })
                 .collect();

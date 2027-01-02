@@ -61,6 +61,8 @@ struct OpenAiSseToolCallDelta {
     call_id: Option<String>,
     #[serde(default)]
     function: Option<OpenAiSseFunctionDelta>,
+    #[serde(default)]
+    extra_content: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -139,6 +141,7 @@ impl OpenAiSseToolCallDelta {
             index,
             id,
             function,
+            extra_content: self.extra_content,
         })
     }
 }

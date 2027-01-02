@@ -88,6 +88,7 @@ mod coverage_agent_loop_part5 {
                         index: 0,
                         id: Some("id-only".into()),
                         function: None,
+                        extra_content: None,
                     }]),
                     extra: Some(json!({"thinking": "silent"})),
                 }),

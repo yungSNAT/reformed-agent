@@ -162,6 +162,7 @@ impl LlmProvider for TurnBudgetProvider {
                             name: Some("record_nest".into()),
                             arguments: Some("{}".into()),
                         }),
+                        extra_content: None,
                     }]),
                     extra: None,
                 }),

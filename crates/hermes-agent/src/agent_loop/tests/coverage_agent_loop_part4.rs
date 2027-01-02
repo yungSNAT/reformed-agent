@@ -149,6 +149,7 @@ mod coverage_agent_loop_part4 {
                                     name: None,
                                     arguments: Some("{".into()),
                                 }),
+                                extra_content: None,
                             }]),
                             extra: Some(json!({"thinking": "thought"})),
                         }),

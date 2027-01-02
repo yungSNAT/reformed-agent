@@ -58,6 +58,7 @@ fn delta(index: u32, id: Option<&str>, name: Option<&str>, args: Option<&str>) -
             name: name.map(str::to_string),
             arguments: args.map(str::to_string),
         }),
+        extra_content: None,
     }
 }
 

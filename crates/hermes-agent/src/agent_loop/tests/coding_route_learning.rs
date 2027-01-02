@@ -630,6 +630,7 @@ async fn a_steer_during_a_streamed_tool_call_reaches_the_next_stream() {
                         name: Some("plain_tool".to_string()),
                         arguments: Some("{}".to_string()),
                     }),
+                    extra_content: None,
                 }]),
                 extra: None,
             };
@@ -860,6 +861,7 @@ async fn a_streamed_steer_delivered_before_a_rollback_is_not_lost() {
                 name: Some(name.to_string()),
                 arguments: Some(args.to_string()),
             }),
+            extra_content: None,
         }
     }
 

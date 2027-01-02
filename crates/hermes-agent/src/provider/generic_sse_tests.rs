@@ -265,6 +265,33 @@ fn typed_sse_chunk_handles_finish_only_empty_shapes_and_malformed_json() {
 }
 
 #[test]
+fn tool_call_deltas_keep_extra_content_on_both_paths() {
+    // A mistyped field sends the chunk to the untyped path.
+    for content in ["null", "[]"] {
+        let raw = format!(
+            r#"{{"choices":[{{"delta":{{"content":{content},"tool_calls":[{{"index":0,"extra_content":{{"google":{{"thought_signature":"SIG"}}}}}},{{"index":1,"extra_content":null}},{{"index":2}}]}}}}]}}"#
+        );
+        let calls = parse_openai_sse_chunk(&raw)
+            .expect("valid json")
+            .expect("chunk")
+            .delta
+            .expect("delta")
+            .tool_calls
+            .expect("tool calls");
+        let extra: Vec<_> = calls.into_iter().map(|call| call.extra_content).collect();
+        assert_eq!(
+            extra,
+            [
+                Some(serde_json::json!({"google": {"thought_signature": "SIG"}})),
+                None,
+                None
+            ],
+            "content: {content}"
+        );
+    }
+}
+
+#[test]
 fn untyped_fallback_keeps_reasoning_when_another_field_is_mistyped() {
     let thinking_of = |raw: &str| {
         parse_openai_sse_chunk(raw)
