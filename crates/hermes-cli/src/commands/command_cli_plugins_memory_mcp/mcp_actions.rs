@@ -209,6 +209,11 @@ async fn handle_mcp_serve() -> Result<(), hermes_core::AgentError> {
     let skill_provider: Arc<dyn hermes_core::SkillProvider> =
         Arc::new(SkillManager::new(skill_store));
     hermes_tools::register_builtin_tools(&tool_registry, terminal_backend, skill_provider);
+    // These only ask a running agent session to act. Here nothing would, and
+    // the host would take the request for a job saved or a message sent.
+    for name in ["clarify", "cronjob", "delegate_task", "send_message"] {
+        tool_registry.deregister(name);
+    }
 
     let mcp_server = hermes_mcp::McpServer::new(tool_registry);
     let transport = Box::new(hermes_mcp::ServerStdioTransport::new());

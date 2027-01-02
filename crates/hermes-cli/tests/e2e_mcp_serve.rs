@@ -3,7 +3,7 @@
 
 //! `reformed mcp serve` lists each built-in tool with the MCP behaviour hints
 //! its code supports. The server runs over stdio with an empty, isolated home
-//! and no inherited environment; the only tools called are withheld ones.
+//! and no inherited environment; the only tools called are ones it must refuse.
 
 #[path = "support/isolated_hermes.rs"]
 mod support;
@@ -86,9 +86,8 @@ async fn list_tools(sandbox: &std::path::Path) -> Vec<Value> {
 
 // Written out here, not read from `TOOL_HINTS`, so a hint made more
 // permissive there fails until these lists are changed too.
-const READ_ONLY_TOOLS: [&str; 28] = [
+const READ_ONLY_TOOLS: [&str; 27] = [
     "auth_snapshot",
-    "clarify",
     "credential_files",
     "ha_get_state",
     "ha_list_entities",
@@ -117,9 +116,8 @@ const READ_ONLY_TOOLS: [&str; 28] = [
     "web_search",
 ];
 
-const LOCAL_ONLY_TOOLS: [&str; 28] = [
+const LOCAL_ONLY_TOOLS: [&str; 27] = [
     "auth_snapshot",
-    "clarify",
     "credential_files",
     "disk_cleanup",
     "harness_cockpit",
@@ -204,7 +202,6 @@ fn assert_permissive_hint_sets(tools: &[Value]) {
     );
     let mut never_destroys = BTreeSet::from(READ_ONLY_TOOLS);
     never_destroys.extend([
-        "send_message",
         "spotify_queue",
         "ultra-feature-1",
         "ultra-feature-11",
@@ -253,6 +250,31 @@ async fn mcp_serve_neither_lists_nor_runs_withheld_tools() {
         assert_eq!(result["isError"], true, "{result}");
         let text = result["content"][0]["text"].as_str().expect("text");
         assert!(text.contains("withheld in this release"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn mcp_serve_does_not_offer_tools_that_need_an_agent_session() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let tools = list_tools(sandbox.path()).await;
+    let calls = [
+        ("clarify", json!({"question": "Which one?"})),
+        (
+            "cronjob",
+            json!({"action": "create", "schedule": "0 9 * * *", "task": "hello"}),
+        ),
+        ("delegate_task", json!({"task": "say hello"})),
+        (
+            "send_message",
+            json!({"platform": "telegram", "recipient": "1", "message": "hello"}),
+        ),
+    ]
+    .map(|(name, arguments)| {
+        assert!(!tools.iter().any(|tool| tool["name"] == name), "{name}");
+        ("tools/call", json!({"name": name, "arguments": arguments}))
+    });
+    for result in call_server(sandbox.path(), &calls).await {
+        assert_eq!(result["isError"], true, "{result}");
     }
 }
 

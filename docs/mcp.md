@@ -66,6 +66,9 @@ between messages are skipped.
 `reformed mcp serve` answers either framing: it judges the client's framing
 from its first message and replies in kind.
 
+It does not offer `clarify`, `cronjob`, `delegate_task` or `send_message`, which
+need a running agent session. To schedule a job, use `reformed cron create`.
+
 ```yaml
 mcp_servers:
   - name: local-sdk
