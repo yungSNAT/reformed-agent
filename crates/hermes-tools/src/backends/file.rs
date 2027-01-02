@@ -1119,6 +1119,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_page_of_matches_stops_a_search_early() {
+        let re = Regex::new("needle").unwrap();
+        for (count_all, stops) in [(false, true), (true, false)] {
+            let mut found = ContentMatches {
+                count_all,
+                ..ContentMatches::default()
+            };
+            assert!(!found.is_full(2));
+            let text = "needle\n".repeat(5);
+            found.add_file(std::path::Path::new("a.txt"), &text, &re, 0, 2);
+            assert_eq!(found.is_full(2), stops);
+            assert_eq!(found.counts["a.txt"], if stops { 2 } else { 5 });
+        }
+    }
+
     #[tokio::test]
     async fn search_modes_report_every_file_and_say_when_a_page_is_cut() {
         let tmp = tempfile::tempdir().unwrap();
