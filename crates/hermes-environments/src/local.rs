@@ -712,12 +712,15 @@ impl LocalBackend {
                     stderr: Self::decode_output(stderr),
                 });
             }
-            Ok(Err(err)) => err,
-            Err(_) => AgentError::Timeout(timeout_msg),
+            Ok(Err(err)) => Some(err),
+            Err(_) => None,
         };
         child_guard.terminate().await;
         Self::finish_or_abort_readers(stdout_task, stderr_task).await;
-        Err(err)
+        Err(err.unwrap_or_else(|| {
+            let (stdout, stderr) = (Self::decode_output(stdout), Self::decode_output(stderr));
+            AgentError::Timeout(with_output_so_far(timeout_msg, &stdout, &stderr))
+        }))
     }
 
     async fn collect_foreground_child(
@@ -765,6 +768,19 @@ impl LocalBackend {
         )
         .await
     }
+}
+
+/// Adds what a command printed before its timeout, to show where it hung.
+fn with_output_so_far(mut message: String, stdout: &str, stderr: &str) -> String {
+    for (label, text) in [("Output", stdout), ("STDERR", stderr)] {
+        if !text.trim().is_empty() {
+            message.push_str(&format!(
+                "\n{label} before the timeout:\n{}",
+                text.trim_end()
+            ));
+        }
+    }
+    message
 }
 
 include!("local/env_shell.rs");

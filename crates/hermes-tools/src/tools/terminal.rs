@@ -344,9 +344,22 @@ impl TerminalHandler {
                 }
                 Ok(format_command_output_for_command(command, &output))
             }
-            Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
+            Err(e) => Err(ToolError::ExecutionFailed(format_backend_error(
+                command,
+                &e.to_string(),
+            ))),
         }
     }
+}
+
+/// A timeout carries the command's output so far, so an error is redacted and
+/// shortened as output is.
+fn format_backend_error(command: &str, error: &str) -> String {
+    use crate::tools::terminal_normalizer::{
+        is_already_compressed_command, normalize_terminal_stream,
+    };
+    let clean = redact_terminal_output_text(&strip_ansi(error));
+    normalize_terminal_stream(&clean, 1, is_already_compressed_command(command))
 }
 
 #[async_trait]
@@ -1115,6 +1128,12 @@ mod tests {
             _pty: bool,
             _stdin_data: Option<&str>,
         ) -> Result<CommandOutput, AgentError> {
+            if cmd.ends_with("hang") {
+                let lines: String = (0..400).map(|i| format!("line {i}\n")).collect();
+                return Err(AgentError::Timeout(format!(
+                    "timed out\n\x1b[31mAPI_KEY=fixture-value\x1b[0m\n{lines}last"
+                )));
+            }
             Ok(CommandOutput {
                 exit_code: 7,
                 stdout: format!("stdout from {cmd}"),
@@ -1214,6 +1233,30 @@ mod tests {
             .expect("timeout description");
         assert!(timeout_desc.contains("600s"));
         assert!(timeout_desc.contains("background=true"));
+    }
+
+    #[test]
+    fn a_backend_error_is_redacted_and_shortened_like_output() {
+        let _lock = lock_env();
+        let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
+        let _sudo = EnvGuard::remove("SUDO_PASSWORD");
+        let handler = TerminalHandler::new(std::sync::Arc::new(NonzeroExitBackend));
+        let error = |command: &str| {
+            let result = block_on(handler.execute(json!({ "command": command })));
+            result.unwrap_err().to_string()
+        };
+
+        let shown = error("./hang");
+        assert!(
+            shown.starts_with(
+                "Tool execution failed: Timeout error: timed out\nAPI_KEY=<redacted>\nline 0\n"
+            ),
+            "{shown}"
+        );
+        assert!(shown.contains(" lines omitted; "), "{shown}");
+        assert!(shown.ends_with("\nline 399\nlast"), "{shown}");
+        // As for its output, a command that already runs `rtk` is not shortened.
+        assert!(error("rtk ./hang").contains("\nline 200\n"));
     }
 
     #[test]
