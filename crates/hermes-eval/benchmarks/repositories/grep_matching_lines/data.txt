@@ -1,0 +1,5 @@
+alpha
+a.b
+axb
+a.b again
+literal x+y
