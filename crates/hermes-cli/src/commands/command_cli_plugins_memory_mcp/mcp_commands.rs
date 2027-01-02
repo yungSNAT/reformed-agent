@@ -409,17 +409,17 @@ mod mcp_preset_tests {
             parallel_tools: false,
         };
         for raw in [r#"{"good":{"command":"srv","args":["a"]},}"#, "[]"] {
-            std::fs::write(&json, raw).unwrap();
+            tokio::fs::write(&json, raw).await.unwrap();
             let err = handle_mcp_add(dir, args()).await.unwrap_err().to_string();
             assert!(err.contains("mcp_servers.json"), "{err}");
-            assert_eq!(std::fs::read_to_string(&json).unwrap(), raw);
-            assert!(!dir.join("config.yaml").exists());
+            assert_eq!(tokio::fs::read_to_string(&json).await.unwrap(), raw);
+            assert!(!tokio::fs::try_exists(dir.join("config.yaml")).await.unwrap());
         }
 
-        std::fs::write(&json, r#"{"good":{"command":"srv","args":["a"]}}"#).unwrap();
+        tokio::fs::write(&json, r#"{"good":{"command":"srv","args":["a"]}}"#).await.unwrap();
         handle_mcp_add(dir, args()).await.unwrap();
         let servers: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&json).unwrap()).unwrap();
+            serde_json::from_str(&tokio::fs::read_to_string(&json).await.unwrap()).unwrap();
         assert_eq!(servers["good"]["args"][0], "a");
         assert_eq!(servers["remote"]["url"], "http://127.0.0.1:1/x");
     }
