@@ -20,6 +20,7 @@ You need at least one way to connect to an LLM. Use `reformed setup` to choose a
 | **Anthropic** | `reformed setup` (Claude Max + extra usage credits via OAuth; also supports Anthropic API key or manual setup-token — see note below) |
 | **OpenRouter** | `OPENROUTER_API_KEY` in `~/.reformed-agent/.env` |
 | **TrustedRouter** | `TRUSTEDROUTER_API_KEY` in `~/.reformed-agent/.env` (provider: `trustedrouter`; aliases: `trusted-router`, `trustedrouter.com`) |
+| **AI API (aiapi.network)** | `AIAPI_NETWORK_API_KEY` in `~/.reformed-agent/.env` (provider: `aiapi-network`; alias: `aiapi.network`) |
 | **AI Gateway** | `AI_GATEWAY_API_KEY` in `~/.reformed-agent/.env` (provider: `ai-gateway`) |
 | **z.ai / GLM** | `GLM_API_KEY` in `~/.reformed-agent/.env` (provider: `zai`) |
 | **Kimi / Moonshot** | `KIMI_API_KEY` in `~/.reformed-agent/.env` (provider: `kimi-coding`) |
@@ -408,6 +409,27 @@ model:
 `trustedrouter/auto` picks a model for each request. To choose one yourself, use its vendor and name, such as `anthropic/claude-sonnet-5.6`. `/model` lists the text models that support tools, read live from TrustedRouter once your key is set, and falls back to a short built-in list.
 
 The base URL can be overridden with `TRUSTEDROUTER_BASE_URL` (default: `https://api.trustedrouter.com/v1`). Requests carry the app name `Reformed Agent` in an `X-Title` header for app attribution.
+
+### AI API (aiapi.network)
+
+Models from several labs through one key and one OpenAI-compatible API, via [AI API (aiapi.network)](https://docs.aiapi.network) (`--provider aiapi-network`, alias `aiapi.network`). Create a key at [aiapi.network/keys](https://aiapi.network/keys).
+
+```bash
+# AI API (aiapi.network)
+reformed chat --provider aiapi-network --model deepseek-v4.1-flash
+# Requires: AIAPI_NETWORK_API_KEY in ~/.reformed-agent/.env
+```
+
+Or set it permanently in `config.yaml`:
+```yaml
+model:
+  provider: "aiapi-network"
+  default: "deepseek-v4.1-flash"
+```
+
+Model ids have no vendor prefix, such as `deepseek-v4.1-flash`, `glm-5.3-flash` or `gpt-6.1-terra`. `/model` lists the text models that support tools, read live once your key is set, together with those three.
+
+The base URL can be overridden with `AIAPI_NETWORK_BASE_URL` (default: `https://api.aiapi.network/v1`).
 
 ### GMI Cloud
 

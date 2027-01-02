@@ -14,7 +14,7 @@ Put variables in `~/.reformed-agent/.env`, or export them in the shell that star
 
 ## LLM Providers
 
-For chat requests, a `base_url` under `llm_providers` in `config.yaml` is used before the provider's `*_BASE_URL` variable. The variables for Arcee, GMI Cloud, Xiaomi MiMo, Tencent TokenHub, Together AI, Reka, bf16.ai, TrustedRouter and local Ollama work the other way round: they replace the `config.yaml` value.
+For chat requests, a `base_url` under `llm_providers` in `config.yaml` is used before the provider's `*_BASE_URL` variable. The variables for Arcee, GMI Cloud, Xiaomi MiMo, Tencent TokenHub, Together AI, Reka, bf16.ai, TrustedRouter, AI API (aiapi.network) and local Ollama work the other way round: they replace the `config.yaml` value.
 
 Azure AI Foundry has no variables of its own. For an OpenAI-style endpoint, set `llm_providers.azure-foundry.base_url` in `config.yaml`, and set `llm_providers.azure-foundry.api_key_env` to the name of the variable that holds your key. For an Anthropic-style endpoint, set `llm_providers.anthropic.base_url` and use `ANTHROPIC_API_KEY`.
 
@@ -81,6 +81,8 @@ Azure AI Foundry has no variables of its own. For an OpenAI-style endpoint, set 
 | `BF16_BASE_URL` | Override bf16.ai base URL (default: `https://api.bf16.ai/v1`) |
 | `TRUSTEDROUTER_API_KEY` | TrustedRouter API key for the `trustedrouter` provider ([trustedrouter.com/docs](https://trustedrouter.com/docs)) |
 | `TRUSTEDROUTER_BASE_URL` | Override TrustedRouter base URL (default: `https://api.trustedrouter.com/v1`) |
+| `AIAPI_NETWORK_API_KEY` | AI API (aiapi.network) key for the `aiapi-network` provider ([aiapi.network/keys](https://aiapi.network/keys)) |
+| `AIAPI_NETWORK_BASE_URL` | Override AI API (aiapi.network) base URL (default: `https://api.aiapi.network/v1`) |
 | `STEPFUN_API_KEY` | StepFun API key for Step-series models ([platform.stepfun.com](https://platform.stepfun.com)) |
 | `STEPFUN_BASE_URL` | Override StepFun base URL (default: `https://api.stepfun.ai/step_plan/v1`) |
 | `OLLAMA_API_KEY` | Ollama Cloud API key, for hosted models without a local GPU ([ollama.com/settings/keys](https://ollama.com/settings/keys)) |

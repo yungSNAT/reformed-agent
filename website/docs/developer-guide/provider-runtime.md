@@ -29,7 +29,7 @@ For the provider's **address**, most providers use the first of:
 2. the provider's address variable, such as `DEEPSEEK_BASE_URL`
 3. the provider's default address
 
-For `gmi`, `arcee`, `xiaomi`, `tencent-tokenhub`, `deepinfra`, `upstage`, `together`, `reka`, `bf16`, `trustedrouter` and the local servers, such as `ollama-local` and `lmstudio`, the address variable comes before `base_url`. `HERMES_BASE_URL` replaces the address of every provider in the config. `openrouter` always uses its own address.
+For `gmi`, `arcee`, `xiaomi`, `tencent-tokenhub`, `deepinfra`, `upstage`, `together`, `reka`, `bf16`, `trustedrouter`, `aiapi-network` and the local servers, such as `ollama-local` and `lmstudio`, the address variable comes before `base_url`. `HERMES_BASE_URL` replaces the address of every provider in the config. `openrouter` always uses its own address.
 
 For its **API key**, Hermes uses the first of:
 
@@ -46,6 +46,7 @@ Current provider families include (see `KNOWN_PROVIDERS` in `providers.rs` for t
 - AI Gateway (Vercel)
 - OpenRouter
 - TrustedRouter
+- AI API (aiapi.network)
 - Nous Portal
 - OpenAI Codex
 - Copilot / Copilot ACP

@@ -741,6 +741,7 @@ pub fn infer_provider_from_url(base_url: &str) -> Option<&'static str> {
         ("api.together.ai", "together"),
         ("api.reka.ai", "reka"),
         ("api.bf16.ai", "bf16"),
+        ("api.aiapi.network", "aiapi-network"),
     ];
 
     for (pattern, provider) in mappings {
@@ -1231,6 +1232,7 @@ mod tests {
             ("https://api.reka.ai/v1", "reka"),
             ("https://api.bf16.ai/v1", "bf16"),
             ("https://api.trustedrouter.com/v1", "trustedrouter"),
+            ("https://api.aiapi.network/v1", "aiapi-network"),
         ] {
             assert_eq!(infer_provider_from_url(url), Some(provider), "{url}");
         }

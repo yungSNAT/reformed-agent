@@ -80,6 +80,7 @@ const REDACTED_META: &str = "[REDACTED_METADATA]";
 const MAX_SCOPE_LEN: usize = 256;
 
 const ALLOWED_PROVIDERS: &[&str] = &[
+    "aiapi-network",
     "anthropic",
     "bedrock",
     "copilot",

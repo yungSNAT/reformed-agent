@@ -22,6 +22,7 @@ fn keep_catalog_row(provider: &str, row: &Value) -> bool {
         },
         "reka" => reka_agent_capable(row),
         "trustedrouter" => !declares_no_tool_support(row),
+        "aiapi-network" => aiapi_network_agent_capable(row),
         _ => true,
     }
 }
@@ -44,7 +45,8 @@ fn record_reka_reasoning(rows: &[Value]) {
 /// `provider`'s picker, without repeats. Together keeps only chat models (a row
 /// without a `type` counts as chat), Reka only models that can run an agent turn,
 /// with its preferred models first, and TrustedRouter leaves out models that
-/// declare no tool support and also puts its bundled models first. The catalogue
+/// declare no tool support and also puts its bundled models first. AI API keeps
+/// only text models that list the `tools` feature. The catalogue
 /// plugin providers keep ids exactly as listed; other providers' ids are trimmed
 /// and de-duplicated ignoring case. A Reka listing also records each model's
 /// declared reasoning levels for its requests.
@@ -87,6 +89,16 @@ pub(super) fn catalog_model_ids(provider: &str, payload: &Value) -> Vec<String> 
         })
     });
     models
+}
+
+/// Whether an AI API row is a text model that lists the `tools` feature. Its
+/// listing also has image, video, audio and embedding models.
+fn aiapi_network_agent_capable(row: &Value) -> bool {
+    row.get("type").and_then(Value::as_str) == Some("text")
+        && row
+            .get("features")
+            .and_then(Value::as_array)
+            .is_some_and(|features| features.iter().any(|name| name == "tools"))
 }
 
 /// Whether a row lists its request parameters and `tools` is not one of them. An

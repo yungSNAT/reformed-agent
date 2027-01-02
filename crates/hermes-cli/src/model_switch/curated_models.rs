@@ -194,6 +194,10 @@ pub(super) const CURATED_PROVIDER_MODELS: &[(&str, &[&str])] = &[
             "bf16/auto:reasoning",
         ],
     ),
+    (
+        "aiapi-network",
+        &["deepseek-v4.1-flash", "glm-5.3-flash", "gpt-6.1-terra"],
+    ),
     ("cohere", &["command-a", "command-r7b"]),
     (
         "perplexity",

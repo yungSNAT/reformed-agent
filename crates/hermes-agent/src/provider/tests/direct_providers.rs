@@ -17,6 +17,35 @@ fn direct_provider_body(profile: &str, model: &str, extra_body: Option<&Value>) 
 }
 
 #[test]
+fn aiapi_network_turns_thinking_off_only_for_short_answers() {
+    let sent = |profile: &str, model: &str, max_tokens: Option<u32>, extra: Option<&Value>| {
+        GenericProvider::new("https://example.invalid/v1", "key", model)
+            .with_provider_profile(profile)
+            .chat_request_body(ChatRequestParams {
+                messages: &[Message::user("hello")],
+                tools: &[],
+                max_tokens,
+                temperature: None,
+                effective_model: model,
+                extra_body: extra,
+                stream: false,
+            })
+            .get("reasoning_effort")
+            .cloned()
+    };
+    for model in ["deepseek-v4.1-flash", "glm-5.3-flash", "gpt-6.1-terra"] {
+        assert_eq!(sent("aiapi-network", model, Some(32), None), Some("none".into()), "{model}");
+    }
+    let flash = "deepseek-v4.1-flash";
+    let high = serde_json::json!({"reasoning_effort": "high"});
+    assert_eq!(sent("aiapi-network", flash, Some(32), Some(&high)), Some("high".into()));
+    assert_eq!(sent("aiapi-network", flash, None, None), None);
+    assert_eq!(sent("aiapi-network", flash, Some(8192), None), None);
+    assert_eq!(sent("aiapi-network", "another-model", Some(32), None), None);
+    assert_eq!(sent("trustedrouter", flash, Some(32), None), None);
+}
+
+#[test]
 fn deepinfra_fireworks_and_upstage_resolve_to_their_own_endpoints() {
     use crate::provider_profiles::{normalize_runtime_provider_name, provider_default_base_url};
     const DEEPINFRA_BASE_URL: &str = "https://api.deepinfra.com/v1/openai";
@@ -158,7 +187,7 @@ fn reasoning_off_reaches_only_the_models_that_take_it() {
     // These would be sent the `reasoning` object as it is, or have no switch in this client.
     for provider in [
         "openai", "openai-codex", "anthropic", "bedrock", "gemini", "vertex", "qwen", "copilot",
-        "xai", "nvidia", "together", "coreweave", "bf16", "trustedrouter", "custom", "ollama-local", "moa",
+        "xai", "nvidia", "together", "coreweave", "bf16", "trustedrouter", "aiapi-network", "custom", "ollama-local", "moa",
     ] {
         assert!(!can_turn_reasoning_off(provider, "m", Some(ANY)), "{provider}");
     }
@@ -447,7 +476,7 @@ fn reka_sends_a_top_level_effort_only_for_hermes_levels() {
 #[test]
 fn coreweave_and_together_pass_reasoning_through_unchanged() {
     let extra = serde_json::json!({"reasoning_effort": "high"});
-    for profile in ["coreweave", "together", "bf16", "bf16.ai", "bf16-ai", "trustedrouter"] {
+    for profile in ["coreweave", "together", "bf16", "bf16.ai", "bf16-ai", "trustedrouter", "aiapi-network"] {
         let sent = direct_provider_body(profile, "m", Some(&extra));
         assert_eq!(sent["reasoning_effort"], "high", "{profile}");
     }

@@ -64,6 +64,7 @@ mod default_base_urls {
     pub const REKA: &str = crate::provider_profiles::REKA_BASE_URL;
     pub const BF16: &str = crate::provider_profiles::BF16_BASE_URL;
     pub const TRUSTEDROUTER: &str = crate::provider_profiles::TRUSTEDROUTER_BASE_URL;
+    pub const AIAPI_NETWORK: &str = crate::provider_profiles::AIAPI_NETWORK_BASE_URL;
     pub const TENCENT_TOKENHUB: &str = "https://tokenhub.tencentmaas.com/v1";
 }
 
@@ -523,6 +524,7 @@ fn provider_api_key_from_env(label: &str) -> Option<String> {
         "openai-codex" => &["HERMES_OPENAI_CODEX_API_KEY"],
         "openrouter" => &["OPENROUTER_API_KEY"],
         "trustedrouter" => &["TRUSTEDROUTER_API_KEY"],
+        "aiapi-network" => &["AIAPI_NETWORK_API_KEY"],
         "anthropic" => &[
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_TOKEN",
@@ -596,6 +598,7 @@ fn default_base_url(label: &str) -> Option<&'static str> {
         "reka" => Some(default_base_urls::REKA),
         "bf16" => Some(default_base_urls::BF16),
         "trustedrouter" => Some(default_base_urls::TRUSTEDROUTER),
+        "aiapi-network" => Some(default_base_urls::AIAPI_NETWORK),
         _ => None,
     }
 }
@@ -797,6 +800,16 @@ mod tests {
             ("bf16.ai", "bf16", "https://api.bf16.ai/v1"),
             ("bf16-ai", "bf16", "https://api.bf16.ai/v1"),
             (
+                "aiapi-network",
+                "aiapi-network",
+                "https://api.aiapi.network/v1",
+            ),
+            (
+                "aiapi.network",
+                "aiapi-network",
+                "https://api.aiapi.network/v1",
+            ),
+            (
                 "trustedrouter",
                 "trustedrouter",
                 "https://api.trustedrouter.com/v1",
@@ -823,6 +836,7 @@ mod tests {
             ("reka", "REKA_API_KEY"),
             ("bf16", "BF16_API_KEY"),
             ("trustedrouter", "TRUSTEDROUTER_API_KEY"),
+            ("aiapi-network", "AIAPI_NETWORK_API_KEY"),
         ];
         let read = {
             let _lock = crate::agent_loop::tests::env_test_lock();
@@ -991,6 +1005,8 @@ mod tests {
         "BF16_BASE_URL",
         "TRUSTEDROUTER_API_KEY",
         "TRUSTEDROUTER_BASE_URL",
+        "AIAPI_NETWORK_API_KEY",
+        "AIAPI_NETWORK_BASE_URL",
         "DEEPSEEK_API_KEY",
         "DASHSCOPE_API_KEY",
         "GITHUB_COPILOT_TOKEN",

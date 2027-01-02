@@ -130,6 +130,42 @@ fn trustedrouter_catalog_lists_tool_models_with_the_bundled_ones_first() {
     );
 }
 
+#[test]
+fn aiapi_network_catalog_uses_its_key_and_lists_text_models_with_tools() {
+    let _lock = test_env_lock::lock();
+    let _env = test_env_lock::EnvGuard::capture(&["AIAPI_NETWORK_API_KEY", "AIAPI_NETWORK_BASE_URL"]);
+    std::env::remove_var("AIAPI_NETWORK_API_KEY");
+    std::env::remove_var("AIAPI_NETWORK_BASE_URL");
+    assert_eq!(openai_compatible_catalog_credentials("aiapi-network"), None);
+
+    std::env::set_var("AIAPI_NETWORK_API_KEY", " aiapi-token ");
+    let pair = |url: &str| Some((url.to_string(), "aiapi-token".to_string()));
+    assert_eq!(
+        openai_compatible_catalog_credentials("aiapi-network"),
+        pair("https://api.aiapi.network/v1")
+    );
+    std::env::set_var("AIAPI_NETWORK_BASE_URL", "https://1.0.0.1/v1");
+    assert_eq!(
+        openai_compatible_catalog_credentials("aiapi-network"),
+        pair("https://1.0.0.1/v1")
+    );
+
+    assert_eq!(
+        openai_compatible_models_url("aiapi-network", "https://api.aiapi.network/v1"),
+        "https://api.aiapi.network/v1/models"
+    );
+    let payload = json!({
+        "data": [
+            {"id": "text-with-tools", "type": "text", "features": ["tools"]},
+            {"id": "text-only", "type": "text", "features": ["structured_output"]},
+            {"id": "text-undeclared", "type": "text"},
+            {"id": "picture", "type": "image", "features": ["tools"]},
+            {"id": "vectors", "type": "embeddings"}
+        ]
+    });
+    assert_eq!(catalog_model_ids("aiapi-network", &payload), ["text-with-tools"]);
+}
+
 #[tokio::test]
 async fn trustedrouter_catalog_may_be_larger_than_other_listings() {
     let server = MockServer::start().await;

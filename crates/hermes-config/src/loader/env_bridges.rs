@@ -421,6 +421,7 @@ fn apply_terminal_env_overrides(config: &mut TerminalConfig) {
 ///   ANTHROPIC_API_KEY          -> llm_providers["anthropic"].api_key
 ///   OPENROUTER_API_KEY         -> llm_providers["openrouter"].api_key
 ///   TRUSTEDROUTER_API_KEY      -> llm_providers["trustedrouter"].api_key
+///   AIAPI_NETWORK_API_KEY      -> llm_providers["aiapi-network"].api_key
 ///   DASHSCOPE_API_KEY          -> llm_providers["qwen"].api_key
 ///   MOONSHOT_API_KEY           -> llm_providers["kimi"].api_key
 ///   MINIMAX_API_KEY            -> llm_providers["minimax"].api_key
@@ -534,6 +535,7 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
         ("ANTHROPIC_API_KEY", "anthropic"),
         ("OPENROUTER_API_KEY", "openrouter"),
         ("TRUSTEDROUTER_API_KEY", "trustedrouter"),
+        ("AIAPI_NETWORK_API_KEY", "aiapi-network"),
         ("HERMES_OPENAI_CODEX_API_KEY", "openai-codex"),
         ("DASHSCOPE_API_KEY", "qwen"),
         ("HERMES_QWEN_OAUTH_API_KEY", "qwen-oauth"),
@@ -595,6 +597,7 @@ pub fn apply_env_overrides(config: &mut GatewayConfig) {
         ("REKA_BASE_URL", "reka"),
         ("BF16_BASE_URL", "bf16"),
         ("TRUSTEDROUTER_BASE_URL", "trustedrouter"),
+        ("AIAPI_NETWORK_BASE_URL", "aiapi-network"),
         ("OLLAMA_BASE_URL", "ollama-local"),
         ("LLAMA_CPP_BASE_URL", "llama-cpp"),
         ("VLLM_BASE_URL", "vllm"),

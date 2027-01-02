@@ -165,7 +165,9 @@ fn openai_compatible_models_endpoint(
     provider: &str,
     base_url: &str,
 ) -> Result<crate::auth_http::ValidatedHttpEndpoint, crate::auth_http::AuthHttpError> {
-    let query: &[(&str, &str)] = if is_catalogue_plugin_provider(provider) {
+    let query: &[(&str, &str)] = if is_catalogue_plugin_provider(provider)
+        || provider == "aiapi-network"
+    {
         &[]
     } else if provider == "trustedrouter" {
         &[("output_modalities", "text")]

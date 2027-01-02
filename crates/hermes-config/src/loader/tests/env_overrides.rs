@@ -365,6 +365,8 @@ fn apply_env_overrides_bridges_catalogue_plugin_provider_env_vars() {
         ("BF16_BASE_URL", "  https://bf16.example/v1  "),
         ("TRUSTEDROUTER_API_KEY", "trustedrouter-token"),
         ("TRUSTEDROUTER_BASE_URL", "https://trustedrouter.example/v1"),
+        ("AIAPI_NETWORK_API_KEY", " aiapi-token "),
+        ("AIAPI_NETWORK_BASE_URL", "https://aiapi.example/v1"),
     ];
     unsafe {
         for (name, value) in vars {
@@ -410,6 +412,14 @@ fn apply_env_overrides_bridges_catalogue_plugin_provider_env_vars() {
     assert_eq!(
         provider("trustedrouter").base_url.as_deref(),
         Some("https://trustedrouter.example/v1")
+    );
+    assert_eq!(
+        provider("aiapi-network").api_key.as_deref(),
+        Some("aiapi-token")
+    );
+    assert_eq!(
+        provider("aiapi-network").base_url.as_deref(),
+        Some("https://aiapi.example/v1")
     );
 }
 

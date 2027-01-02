@@ -1977,6 +1977,7 @@ mod tests {
         for (provider, runtime, model) in [
             ("gemini", "gemini", "gemini-2.5-flash"),
             ("trusted-router", "trustedrouter", "openai/gpt-6-luna"),
+            ("aiapi.network", "aiapi-network", "deepseek-v4.1-flash"),
         ] {
             let res = verify_api_key(&ApiKeyVerificationRequest {
                 provider: provider.to_string(),

@@ -214,6 +214,7 @@ pub const SUBPROCESS_ALWAYS_STRIP_KEYS: &[&str] = &[
 /// spawn a model-driving child can opt into retaining these while Tier-1 keys
 /// remain stripped.
 pub const SUBPROCESS_ENV_BLOCKLIST_EXACT: &[&str] = &[
+    "AIAPI_NETWORK_API_KEY",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_TOKEN",
     "AWS_BEARER_TOKEN_BEDROCK",

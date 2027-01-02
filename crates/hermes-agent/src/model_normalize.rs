@@ -23,6 +23,7 @@ fn canonical_provider(provider: &str) -> String {
         "claude" | "claude-code" => "anthropic".to_string(),
         "google" | "google-gemini" | "google-ai-studio" => "gemini".to_string(),
         "trusted-router" | "trustedrouter.com" => "trustedrouter".to_string(),
+        "aiapi.network" => "aiapi-network".to_string(),
         other => other.to_string(),
     }
 }

@@ -320,6 +320,7 @@ fn direct_provider_keys_are_stripped_by_default() {
             ("REKA_API_KEY", "rk-test"),
             ("BF16_API_KEY", "bf16-test"),
             ("TRUSTEDROUTER_API_KEY", "tr-test"),
+            ("AIAPI_NETWORK_API_KEY", "aiapi-test"),
         ],
         false,
     );
@@ -331,6 +332,7 @@ fn direct_provider_keys_are_stripped_by_default() {
     assert!(!env.contains_key("REKA_API_KEY"));
     assert!(!env.contains_key("BF16_API_KEY"));
     assert!(!env.contains_key("TRUSTEDROUTER_API_KEY"));
+    assert!(!env.contains_key("AIAPI_NETWORK_API_KEY"));
 }
 
 #[test]

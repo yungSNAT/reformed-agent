@@ -449,6 +449,10 @@ async fn catalogue_plugin_providers_list_bundled_or_cached_models() {
         provider_model_ids("trusted-router").await,
         provider_curated_models("trustedrouter")
     );
+    assert_eq!(
+        provider_model_ids("aiapi.network").await,
+        ["deepseek-v4.1-flash", "glm-5.3-flash", "gpt-6.1-terra"]
+    );
     assert!(provider_curated_models("coreweave").is_empty());
     assert!(curated_provider_slugs().contains(&"coreweave"));
     assert!(provider_model_ids("coreweave").await.is_empty());

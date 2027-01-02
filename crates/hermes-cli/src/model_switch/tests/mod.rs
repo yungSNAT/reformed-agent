@@ -97,12 +97,13 @@ pub(super) fn seeded_client(seed: Value) -> ModelsDevClient {
 
 #[test]
 fn scoped_catalog_env_hides_the_real_home_and_every_direct_provider_key() {
-    const KEYS: [&str; 5] = [
+    const KEYS: [&str; 6] = [
         "COREWEAVE_API_KEY",
         "TOGETHER_API_KEY",
         "REKA_API_KEY",
         "BF16_API_KEY",
         "TRUSTEDROUTER_API_KEY",
+        "AIAPI_NETWORK_API_KEY",
     ];
     let _guard = env_guard();
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -407,6 +408,10 @@ fn catalogue_plugin_descriptions_match_contract() {
         (
             "trustedrouter",
             "TrustedRouter (OpenAI-compatible gateway to many providers)",
+        ),
+        (
+            "aiapi-network",
+            "AI API (aiapi.network) (OpenAI-compatible API, models from several labs)",
         ),
     ] {
         assert_eq!(provider_picker_description(provider), description);
