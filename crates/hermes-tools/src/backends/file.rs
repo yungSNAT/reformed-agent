@@ -17,7 +17,7 @@ use crate::tools::file::{
 use hermes_core::ToolError;
 use line_endings::{to_lf, with_line_endings_of, LfView};
 
-mod line_endings;
+pub(crate) mod line_endings;
 mod nearest;
 mod similarity;
 pub(crate) mod v4a_apply;

@@ -20,6 +20,23 @@ pub(super) fn with_line_endings_of(content: &str, text: &str) -> String {
     }
 }
 
+/// `content` for a whole-file write over `existing`, as upstream writes it:
+/// models send LF text without a byte-order mark, so a CRLF file keeps its
+/// endings and a marked file its mark, which Windows PowerShell 5.1 needs.
+pub(crate) fn kept_format(existing: &str, content: &str) -> String {
+    const MARK: char = '\u{feff}';
+    let text = if existing.contains("\r\n") {
+        with_line_endings_of(existing, content)
+    } else {
+        content.to_string()
+    };
+    if existing.starts_with(MARK) && !content.starts_with(MARK) {
+        format!("{MARK}{text}")
+    } else {
+        text
+    }
+}
+
 /// A file's text with LF endings, and the way back to the bytes on disk.
 pub(super) struct LfView<'a> {
     original: &'a str,
@@ -147,6 +164,48 @@ mod tests {
         let (reply, file) = patch("a\r\nb\r\n", "", "c\nd\n", false).await;
         reply.unwrap();
         assert_eq!(file, "a\r\nb\r\n\r\nc\r\nd\r\n");
+    }
+
+    #[test]
+    fn write_file_keeps_the_line_endings_and_bom_of_the_file_it_replaces() {
+        use crate::tools::file::WriteFileHandler;
+        use hermes_core::ToolHandler;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("script.ps1");
+        let backend = hermes_environments::LocalBackend::new(30, 100_000);
+        let handler = WriteFileHandler::new(std::sync::Arc::new(backend));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let write = |content: &str, expected: &str| {
+            let call = serde_json::json!({"path": path.to_str().unwrap(), "content": content});
+            let reply = runtime.block_on(handler.execute(call)).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+            assert!(
+                reply.contains(&format!("wrote {} bytes", expected.len())),
+                "{reply}"
+            );
+        };
+        let env = [
+            ("TERMINAL_ENV", None),
+            ("TERMINAL_BACKEND", None),
+            ("HERMES_WRITE_SAFE_ROOT", None),
+        ];
+        crate::test_env::with_env(&env, || {
+            for (existing, sent, expected) in [
+                ("\u{feff}one\r\ntwo\r\n", "one\n2\n", "\u{feff}one\r\n2\r\n"),
+                ("\u{feff}one\n", "\u{feff}1\n", "\u{feff}1\n"),
+                ("one\r\ntwo\r\n", "one\r\n2\n", "one\r\n2\r\n"),
+                // Endings are only added: a model may turn an LF file into CRLF.
+                ("one\ntwo\n", "one\r\n2\r\n", "one\r\n2\r\n"),
+                ("one\ntwo\n", "one\n2\n", "one\n2\n"),
+            ] {
+                let _ = std::fs::remove_file(&path);
+                write(existing, existing);
+                // Twice: the session knows what it wrote, so it needs no new read.
+                write(sent, expected);
+                write(sent, expected);
+            }
+        });
     }
 
     #[tokio::test]
