@@ -703,7 +703,7 @@ async fn isolated_environment_configuration() {
                 ("FIRECRAWL_API_URL", "http://["),
             ],
         );
-        for provider in ["exa", "tavily", "firecrawl", "xai", "searxng", "brave-free"] {
+        for provider in ["tavily", "firecrawl", "xai", "searxng", "brave-free"] {
             run_environment_case("unconfigured", &[("HERMES_WEB_BACKEND", provider)]);
         }
         return;
@@ -793,7 +793,7 @@ async fn isolated_environment_configuration() {
                 expected.map_err(|error| error.to_string())
             );
 
-            if matches!(provider.as_str(), "exa" | "tavily" | "firecrawl") {
+            if matches!(provider.as_str(), "tavily" | "firecrawl") {
                 let invalid_url = "http://[";
                 let expected = SimpleExtractBackend::new()
                     .extract(invalid_url, false)

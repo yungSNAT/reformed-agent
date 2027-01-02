@@ -302,24 +302,31 @@ fn parallel_extract_response(url: &str, documents: Vec<Value>) -> Result<String,
 ///
 /// Priority:
 /// 1. Explicit `HERMES_WEB_SEARCH_BACKEND` override, then legacy `HERMES_WEB_BACKEND`
-///    - `exa`, `tavily`, `parallel`, `firecrawl`, `xai`, `searxng`, `brave-free`, `ddgs`, `fallback`
+///    - `exa`, `tavily`, `parallel`, `firecrawl`, `xai`, `searxng`, `brave-free`, `ddgs`, `keyless`,
+///      `fallback`
 ///    - `keenable` and `perplexity` are supported only in `HERMES_WEB_SEARCH_BACKEND`.
+///    - `exa` and `parallel` use the provider's public MCP server when its key is missing.
 /// 2. Exa (`EXA_API_KEY`)
 /// 3. Tavily (`TAVILY_API_KEY`, optional `TAVILY_BASE_URL`)
 /// 4. Parallel REST (`PARALLEL_API_KEY`)
 /// 5. Firecrawl (`FIRECRAWL_API_KEY`, `FIRECRAWL_API_URL`, or managed gateway)
 /// 6. SearXNG (`SEARXNG_BASE_URL` or `SEARXNG_URL`)
 /// 7. Brave (`BRAVE_SEARCH_API_KEY`)
-/// 8. Local fallback helper response
+/// 8. Keyless search: Keenable, then Exa, then Parallel
+///
+/// `fallback` turns web search off: it only explains how to configure a provider.
 pub fn search_backend_from_env_or_fallback() -> Box<dyn WebSearchBackend> {
     match search_backend_choice_from_env() {
         "exa" => ExaSearchBackend::from_env()
             .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
-            .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
+            .unwrap_or_else(|_| Box::new(HostedExaSearch::new())),
         "tavily" => TavilySearchBackend::from_env()
             .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
             .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
-        "parallel" => Box::new(ParallelWebBackend::from_env()),
+        "parallel" if env_present_nonempty("PARALLEL_API_KEY") => {
+            Box::new(ParallelWebBackend::from_env())
+        }
+        "parallel" => Box::new(HostedParallelSearch::new()),
         "firecrawl" => FirecrawlSearchBackend::from_env_or_managed()
             .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
             .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
@@ -338,9 +345,8 @@ pub fn search_backend_from_env_or_fallback() -> Box<dyn WebSearchBackend> {
         "perplexity" => PerplexitySearchBackend::from_env()
             .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
             .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
-        "keenable" => KeenableSearchBackend::from_env()
-            .map(|b| Box::new(b) as Box<dyn WebSearchBackend>)
-            .unwrap_or_else(|_| Box::new(FallbackSearchBackend::new())),
+        "keenable" => Box::new(KeenableSearchBackend::from_env()),
+        "keyless" => Box::new(KeylessSearchBackend::from_env()),
         _ => Box::new(FallbackSearchBackend::new()),
     }
 }
@@ -371,7 +377,7 @@ fn search_backend_choice_from_env() -> &'static str {
     } else if env_present_nonempty("BRAVE_SEARCH_API_KEY") {
         "brave-free"
     } else {
-        "fallback"
+        "keyless"
     }
 }
 
@@ -385,6 +391,7 @@ fn normalize_search_backend_choice(choice: &str) -> Option<&'static str> {
         "searxng" | "searx" => Some("searxng"),
         "brave" | "brave-free" | "brave_free" => Some("brave-free"),
         "ddg" | "ddgs" | "duckduckgo" => Some("ddgs"),
+        "keyless" => Some("keyless"),
         "fallback" | "none" | "off" | "disabled" => Some("fallback"),
         _ => None,
     }

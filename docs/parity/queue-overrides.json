@@ -9006,7 +9006,7 @@
     },
     "e0e25717116c": {
       "disposition": "superseded",
-      "notes": "Upstream later reverted the keyless Parallel MCP search fallback in f3fe99863d13. Current Rust web tools intentionally keep Parallel search/extract REST-only behind PARALLEL_API_KEY."
+      "notes": "Upstream later reverted the keyless Parallel MCP search fallback in f3fe99863d13. Upstream has since added it again, and crates/hermes-tools/src/backends/web/keyless.rs now implements keyless search; Parallel extract stays REST-only behind PARALLEL_API_KEY."
     },
     "e0f6a35ac659": {
       "disposition": "superseded",
@@ -9821,7 +9821,7 @@
     },
     "f3fe99863d13": {
       "disposition": "ported",
-      "notes": "Rust web backends removed the keyless Parallel MCP fallback. Parallel search/extract are REST-only with PARALLEL_API_KEY, and no-key search/extract fall back to local fallback/simple behavior with tests."
+      "notes": "Rust web backends removed the keyless Parallel MCP fallback. Keyless search was added later in crates/hermes-tools/src/backends/web/keyless.rs, as upstream also did; Parallel extract is REST-only with PARALLEL_API_KEY, and no-key extract falls back to the simple local extractor with tests."
     },
     "f4031df05dd4": {
       "disposition": "superseded",

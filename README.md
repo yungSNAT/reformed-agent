@@ -895,6 +895,14 @@ At startup the search runs from the verified Git root to the working directory, 
 working directory without a verified root. A matching Hermes project file takes priority over
 `AGENTS.md`. Discovery **below** the working directory is [roadmap item 3.6](./docs/roadmap.md#milestone-3-less-context-better-used).
 
+### Web search without an API key
+
+`web_search` works with no setup. When no search provider is configured, it asks Keenable, then Exa,
+then Parallel through their free public endpoints, and moves on when one is rate-limited, down or
+finds nothing. A configured provider comes first. Set `web.search_backend: none` to turn search off,
+or `keyless` to keep using the free endpoints when a key is present. See
+[Web Search](./website/docs/user-guide/features/web-search.md#keyless-search-no-setup).
+
 ### Perplexity web search
 
 Set `HERMES_WEB_SEARCH_BACKEND=perplexity` (or `web.search_backend: perplexity` in

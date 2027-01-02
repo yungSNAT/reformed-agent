@@ -230,7 +230,7 @@ mod web_search_env_tests {
     fn search_backend_choice_uses_xai_only_when_explicit() {
         let _scope = EnvScope::new();
         std::env::set_var("XAI_API_KEY", "xai-key");
-        assert_eq!(search_backend_choice_from_env(), "fallback");
+        assert_eq!(search_backend_choice_from_env(), "keyless");
         std::env::set_var("HERMES_WEB_SEARCH_BACKEND", "xai");
         assert_eq!(search_backend_choice_from_env(), "xai");
     }
@@ -290,9 +290,31 @@ mod web_search_env_tests {
     }
 
     #[test]
-    fn search_backend_choice_uses_fallback_as_last_resort() {
+    fn search_backend_choice_uses_keyless_search_as_last_resort() {
         let _scope = EnvScope::new();
-        assert_eq!(search_backend_choice_from_env(), "fallback");
+        assert_eq!(search_backend_choice_from_env(), "keyless");
+        std::env::set_var("HERMES_WEB_SEARCH_BACKEND", "auto");
+        assert_eq!(search_backend_choice_from_env(), "keyless");
+    }
+
+    #[test]
+    fn search_backend_choice_accepts_keyless_over_a_configured_key() {
+        for name in ["HERMES_WEB_SEARCH_BACKEND", "HERMES_WEB_BACKEND"] {
+            let _scope = EnvScope::new();
+            std::env::set_var("EXA_API_KEY", "exa-key");
+            std::env::set_var(name, " Keyless ");
+            assert_eq!(search_backend_choice_from_env(), "keyless");
+            assert_eq!(extract_backend_choice_from_env(), "exa");
+        }
+    }
+
+    #[test]
+    fn search_backend_choice_can_turn_search_off() {
+        for name in ["HERMES_WEB_SEARCH_BACKEND", "HERMES_WEB_BACKEND"] {
+            let _scope = EnvScope::new();
+            std::env::set_var(name, "none");
+            assert_eq!(search_backend_choice_from_env(), "fallback");
+        }
     }
 
     #[test]
@@ -322,9 +344,9 @@ mod web_search_env_tests {
             let _scope = EnvScope::new();
             std::env::set_var("PERPLEXITY_API_KEY", "mock");
             std::env::set_var("PERPLEXITY_BASE_URL", server.uri());
-            assert_eq!(search_backend_choice_from_env(), "fallback");
+            assert_eq!(search_backend_choice_from_env(), "keyless");
             std::env::set_var("HERMES_WEB_BACKEND", "perplexity");
-            assert_eq!(search_backend_choice_from_env(), "fallback");
+            assert_eq!(search_backend_choice_from_env(), "keyless");
             std::env::set_var("EXA_API_KEY", "mock");
             assert_eq!(search_backend_choice_from_env(), "exa");
 
@@ -347,7 +369,7 @@ mod web_search_env_tests {
     fn keenable_requires_the_explicit_search_override() {
         let _scope = EnvScope::new();
         std::env::set_var("KEENABLE_API_KEY", "test-key");
-        assert_eq!(search_backend_choice_from_env(), "fallback");
+        assert_eq!(search_backend_choice_from_env(), "keyless");
 
         std::env::set_var("EXA_API_KEY", "exa-key");
         std::env::set_var("HERMES_WEB_BACKEND", "keenable");
