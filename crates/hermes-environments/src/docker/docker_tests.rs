@@ -108,12 +108,12 @@ fn build_run_args_skips_cwd_mount_when_cwd_is_user_home() {
 
 #[tokio::test]
 async fn container_probes_handle_spawn_error_and_timeout() {
-    let mut missing = TokioCommand::new("hermes-nonexistent-docker-binary-xyz");
+    let mut missing = ProgramLauncher::new("hermes-nonexistent-docker-binary-xyz");
     assert!(
         !DockerBackend::container_is_gone_with(&mut missing, std::time::Duration::from_secs(5))
             .await
     );
-    let mut missing_inspect = TokioCommand::new("hermes-nonexistent-docker-binary-xyz");
+    let mut missing_inspect = ProgramLauncher::new("hermes-nonexistent-docker-binary-xyz");
     assert!(DockerBackend::inspect_container_mounts_with(
         &mut missing_inspect,
         std::time::Duration::from_secs(5)
@@ -123,13 +123,13 @@ async fn container_probes_handle_spawn_error_and_timeout() {
 
     #[cfg(unix)]
     let make_slow = || {
-        let mut cmd = TokioCommand::new("sh");
+        let mut cmd = ProgramLauncher::new("sh");
         cmd.args(["-c", "sleep 5"]).kill_on_drop(true);
         cmd
     };
     #[cfg(windows)]
     let make_slow = || {
-        let mut cmd = TokioCommand::new("cmd");
+        let mut cmd = ProgramLauncher::new("cmd");
         cmd.args(["/C", "ping -n 6 127.0.0.1 >nul"])
             .kill_on_drop(true)
             .suppress_windows_console();

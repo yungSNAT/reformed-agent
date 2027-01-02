@@ -721,16 +721,18 @@ fn create_temp_script_in(
 
 /// `sh -c <script>`, or on Windows `sh <file>` when the script is too long
 /// for a command line. Keep the returned file until the shell has exited.
-fn shell_command(script: &str) -> Result<(TokioCommand, Option<tempfile::TempPath>), AgentError> {
+fn shell_command(
+    script: &str,
+) -> Result<(ProgramLauncher, Option<tempfile::TempPath>), AgentError> {
     shell_command_from(posix_shell("sh"), script)
 }
 
 fn shell_command_from(
     shell: std::io::Result<String>,
     script: &str,
-) -> Result<(TokioCommand, Option<tempfile::TempPath>), AgentError> {
+) -> Result<(ProgramLauncher, Option<tempfile::TempPath>), AgentError> {
     let shell = shell.map_err(|e| AgentError::Io(format!("Failed to spawn command: {e}")))?;
-    let mut cmd = TokioCommand::new(shell);
+    let mut cmd = ProgramLauncher::new(shell);
     #[cfg(windows)]
     if script.encode_utf16().count() > WINDOWS_INLINE_SCRIPT_MAX_UTF16 {
         let path = create_temp_script_in(&std::env::temp_dir(), script)?;

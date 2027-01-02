@@ -114,7 +114,7 @@ pub use spawn as spawn_supervised;
 /// Spawns a macOS PTY child whose fork hook establishes its own session and
 /// process group via `setsid()`.
 #[cfg(target_os = "macos")]
-pub(super) fn spawn_in_own_session(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
+pub(crate) fn spawn_in_own_session(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
     spawn_locked(cmd)
 }
 

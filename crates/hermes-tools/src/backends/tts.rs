@@ -12,7 +12,6 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 use tokio::time::timeout;
 
 use crate::cloud_guard::client_for;
@@ -24,6 +23,7 @@ use hermes_config::managed_gateway::{
     ResolveOptions,
 };
 use hermes_core::{subprocess::CommandNoWindowExt, ToolError};
+use hermes_environments::launcher::ProgramLauncher;
 
 pub const FALLBACK_MAX_TEXT_LENGTH: usize = 4_000;
 pub const DEFAULT_COMMAND_TTS_MAX_TEXT_LENGTH: usize = 15_000;
@@ -459,8 +459,8 @@ fn render_tts_template(
 fn command_tts_process(
     template: &str,
     placeholders: &BTreeMap<&str, String>,
-) -> Result<Command, ToolError> {
-    let mut command = Command::new("sh");
+) -> Result<ProgramLauncher, ToolError> {
+    let mut command = ProgramLauncher::new("sh");
     command
         .arg("-c")
         .arg(render_command_tts_template(template, placeholders));
@@ -471,7 +471,7 @@ fn command_tts_process(
 fn command_tts_process(
     template: &str,
     placeholders: &BTreeMap<&str, String>,
-) -> Result<Command, ToolError> {
+) -> Result<ProgramLauncher, ToolError> {
     let invalid = || {
         ToolError::ExecutionFailed(
         "Windows TTS commands require an executable and arguments. Put shell syntax in a helper and invoke its executable directly.".into(),
@@ -497,7 +497,7 @@ fn command_tts_process(
     {
         return Err(invalid());
     }
-    let mut command = Command::new(program);
+    let mut command = ProgramLauncher::new(program);
     command.args(
         args.iter()
             .map(|arg| render_tts_template(arg, placeholders, |_, value| value.to_owned())),
@@ -735,7 +735,7 @@ impl MultiTtsBackend {
         let output_path = output_path.map(PathBuf::from).unwrap_or_else(|| {
             std::env::temp_dir().join(format!("hermes_tts_{}.wav", uuid::Uuid::new_v4()))
         });
-        let mut cmd = Command::new(&binary);
+        let mut cmd = ProgramLauncher::new(&binary);
         cmd.arg("--model")
             .arg(&model)
             .arg("--output_file")
@@ -760,7 +760,7 @@ impl MultiTtsBackend {
         }
         cmd.suppress_windows_console();
 
-        let mut child = cmd.spawn().map_err(|e| {
+        let (mut child, _tree) = cmd.spawn().map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to start piper binary '{}': {}", binary, e))
         })?;
 

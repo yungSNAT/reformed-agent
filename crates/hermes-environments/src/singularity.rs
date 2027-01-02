@@ -4,8 +4,8 @@
 //! Singularity terminal backend – executes commands inside Singularity/Apptainer containers.
 
 use async_trait::async_trait;
-use tokio::process::Command as TokioCommand;
 
+use crate::launcher::ProgramLauncher;
 use crate::shell::{bounded, output_with_stdin, quote_path, read_command, write_command};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
@@ -131,9 +131,13 @@ impl SingularityBackend {
 
     /// The runtime running `script` with `sh -c` in the image, killed when
     /// dropped, as a timeout drops it.
-    fn sh_command(&self, workdir: Option<&str>, script: &str) -> Result<TokioCommand, AgentError> {
-        let mut command = TokioCommand::new(self.binary());
-        env_guard::apply_scrubbed_env(&mut command, &self.env_passthrough);
+    fn sh_command(
+        &self,
+        workdir: Option<&str>,
+        script: &str,
+    ) -> Result<ProgramLauncher, AgentError> {
+        let mut command = ProgramLauncher::new(self.binary());
+        env_guard::apply_scrubbed_env(command.command_mut(), &self.env_passthrough);
         command
             .args(self.build_exec_args(workdir)?)
             .args(["sh", "-c", script])

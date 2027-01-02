@@ -10,7 +10,7 @@
 use std::env;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,7 @@ use hermes_config::managed_gateway::{
     resolve_modal_backend_state, ModalMode, ResolveOptions, SelectedBackend,
 };
 use hermes_core::subprocess::CommandNoWindowExt;
+use hermes_environments::launcher::ProgramLauncher;
 
 const REQUIREMENT_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUIREMENT_CACHE_TTL: Duration = Duration::from_secs(5);
@@ -379,14 +380,16 @@ where
 }
 
 fn command_success_with_timeout(executable: &Path, args: &[&str], timeout: Duration) -> bool {
-    let mut cmd = Command::new(executable);
-    cmd.args(args)
+    let mut launcher = ProgramLauncher::new(executable);
+    launcher
+        .args(args)
         .env_clear()
         .envs(filter_probe_env(env::vars_os(), cfg!(windows)))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .suppress_windows_console();
+    let mut cmd = launcher.into_std_command();
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(_) => return false,

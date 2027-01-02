@@ -63,7 +63,7 @@ async fn isolated_ssh_fixture(test: &str, ssh_script: &str) -> Option<std::path:
     tokio::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700))
         .await
         .unwrap();
-    let mut child = TokioCommand::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
     child
         .env_clear()
         .env("HOME", &fixture)

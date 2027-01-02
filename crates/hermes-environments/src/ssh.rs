@@ -5,8 +5,8 @@
 
 use async_trait::async_trait;
 use std::process::Stdio;
-use tokio::process::Command as TokioCommand;
 
+use crate::launcher::ProgramLauncher;
 use crate::shell::{bounded, output_with_stdin, quote, quote_path, read_command, write_command};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
@@ -96,8 +96,8 @@ impl SshBackend {
         }
     }
 
-    fn ssh_command(&self, args: &[String]) -> TokioCommand {
-        let mut command = TokioCommand::new("ssh");
+    fn ssh_command(&self, args: &[String]) -> ProgramLauncher {
+        let mut command = ProgramLauncher::new("ssh");
         // A timeout drops the future; the local `ssh` must not outlive it.
         command.args(args).stdin(Stdio::null()).kill_on_drop(true);
         command.suppress_windows_console();

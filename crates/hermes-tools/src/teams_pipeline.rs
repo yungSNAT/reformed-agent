@@ -18,12 +18,12 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::process::Command;
 use uuid::Uuid;
 
 use hermes_config::hermes_home;
 use hermes_core::time::checked_plus_secs;
 use hermes_core::{subprocess::CommandNoWindowExt, ToolError, ToolHandler};
+use hermes_environments::launcher::ProgramLauncher;
 
 mod graph_backend;
 mod store_records;
@@ -940,19 +940,17 @@ async fn prepare_audio_path(
         return Ok(recording_path.to_path_buf());
     }
     let audio_path = recording_path.with_extension("wav");
-    let output = Command::new("ffmpeg")
-        .arg("-y")
+    let mut cmd = ProgramLauncher::new("ffmpeg");
+    cmd.arg("-y")
         .arg("-i")
         .arg(recording_path)
         .arg(&audio_path)
-        .suppress_windows_console()
-        .output()
-        .await
-        .map_err(|e| {
-            TeamsPipelineError::Retryable(format!(
-                "Recording fallback requires ffmpeg for audio extraction, but ffmpeg failed to start: {e}"
-            ))
-        })?;
+        .suppress_windows_console();
+    let output = cmd.output().await.map_err(|e| {
+        TeamsPipelineError::Retryable(format!(
+            "Recording fallback requires ffmpeg for audio extraction, but ffmpeg failed to start: {e}"
+        ))
+    })?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(TeamsPipelineError::Retryable(format!(

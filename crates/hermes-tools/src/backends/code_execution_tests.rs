@@ -7,7 +7,7 @@ use hermes_config::managed_gateway::test_lock;
 #[cfg(unix)]
 #[tokio::test]
 async fn signalled_command_reports_no_exit_code() {
-    let mut cmd = TokioCommand::new("sh");
+    let mut cmd = ProgramLauncher::new("sh");
     cmd.args(["-c", "kill -KILL $$"]);
     let (exit_code, _, _) = run_code_command("sh", &mut cmd, None).await.unwrap();
     assert_eq!(exit_code, -1);

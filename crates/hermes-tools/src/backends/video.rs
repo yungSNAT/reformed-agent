@@ -12,11 +12,11 @@ use std::time::Duration;
 use async_trait::async_trait;
 #[cfg(test)]
 use base64::Engine;
-use tokio::process::Command;
 
 use crate::tools::video::VideoBackend;
 use crate::tools::vision::VisionBackend;
 use hermes_core::{subprocess::CommandNoWindowExt, ToolError};
+use hermes_environments::launcher::ProgramLauncher;
 
 /// Video backend that samples frames via ffmpeg and calls a vision backend.
 pub struct VisionFrameSamplingVideoBackend {
@@ -122,8 +122,8 @@ async fn run_ffmpeg(
     args: &[&OsStr],
     timeout: Duration,
 ) -> Result<ExitStatus, ToolError> {
-    let mut child = Command::new(program)
-        .args(args)
+    let mut cmd = ProgramLauncher::new(program);
+    cmd.args(args)
         .env_clear()
         .envs(hermes_core::subprocess_env::hermes_subprocess_env(false))
         // The program is looked up on the child's PATH; keep the caller's.
@@ -132,19 +132,14 @@ async fn run_ffmpeg(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)
-        .suppress_windows_console()
-        .spawn()
-        .map_err(|e| {
+        .suppress_windows_console();
+    match tokio::time::timeout(timeout, cmd.status()).await {
+        Ok(status) => status.map_err(|e| {
             ToolError::ExecutionFailed(format!("failed to execute ffmpeg (is it installed?): {e}"))
-        })?;
-    match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(status) => Ok(status?),
-        Err(_) => {
-            let _ = child.kill().await;
-            Err(ToolError::ExecutionFailed(
-                "ffmpeg timed out while extracting video frames".to_string(),
-            ))
-        }
+        }),
+        Err(_) => Err(ToolError::ExecutionFailed(
+            "ffmpeg timed out while extracting video frames".to_string(),
+        )),
     }
 }
 

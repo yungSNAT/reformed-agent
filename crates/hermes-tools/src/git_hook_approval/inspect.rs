@@ -10,6 +10,7 @@ use std::time::Instant;
 use sha2::{Digest, Sha256};
 
 use crate::git_checkpoint::limits::{run_git_bounded, CheckpointLimits, MAX_META_STDOUT_BYTES};
+use hermes_environments::launcher::ProgramLauncher;
 
 use super::{DetectedHook, GitContext, MAX_HOOK_BYTES};
 
@@ -177,11 +178,12 @@ pub(super) fn inspect_hook_file(path: &Path, name: &str) -> Result<Option<Detect
 }
 
 pub(super) fn git_command(ctx: GitContext<'_>) -> Command {
-    let mut cmd = Command::new(ctx.git);
-    cmd.current_dir(ctx.repo);
+    let mut launcher = ProgramLauncher::new(ctx.git);
+    launcher.current_dir(ctx.repo);
     for key in SANITIZED_GIT_ENV_KEYS {
-        cmd.env_remove(key);
+        launcher.env_remove(key);
     }
+    let mut cmd = launcher.into_std_command();
     #[cfg(test)]
     super::tests::isolate_git(&mut cmd);
     cmd.args(["-c", "protocol.allow=never", "-c", "core.fsmonitor=false"]);

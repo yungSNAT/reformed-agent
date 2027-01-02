@@ -24,6 +24,8 @@ use hermes_core::{
     TerminalBackend,
 };
 
+use crate::launcher::ProgramLauncher;
+
 #[cfg(target_os = "macos")]
 mod macos_pty;
 pub mod piped;
@@ -415,7 +417,7 @@ impl LocalBackend {
         command: &str,
         pty: bool,
         workdir: Option<&str>,
-    ) -> Result<(String, TokioCommand, Option<tempfile::TempPath>, bool), AgentError> {
+    ) -> Result<(String, ProgramLauncher, Option<tempfile::TempPath>, bool), AgentError> {
         let rewritten_command = rewrite_compound_background(command);
         let workdir = guard_command(&rewritten_command, workdir).await?;
         let subprocess_home = subprocess_home_for_mode(self.home_mode);
@@ -444,8 +446,8 @@ impl LocalBackend {
             (cmd, script_file, false)
         };
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        scrub_subprocess_env(&mut cmd, &self.env_passthrough);
-        apply_subprocess_home_policy(&mut cmd, subprocess_home.as_ref());
+        scrub_subprocess_env(cmd.command_mut(), &self.env_passthrough);
+        apply_subprocess_home_policy(cmd.command_mut(), subprocess_home.as_ref());
         if let Some(dir) = workdir {
             cmd.current_dir(dir);
         }
@@ -494,7 +496,7 @@ impl LocalBackend {
 
     #[allow(unused_variables)]
     fn spawn_foreground_child(
-        cmd: &mut TokioCommand,
+        cmd: &mut ProgramLauncher,
         pty: bool,
         piped_stdin: bool,
         stdout: &Arc<Mutex<Vec<u8>>>,
@@ -518,7 +520,8 @@ impl LocalBackend {
                 stdin: pty_stdin.map(ProcessStdin::Pty),
             });
         }
-        let (mut child, tree) = process_tree::spawn(cmd)
+        let (mut child, tree) = cmd
+            .spawn()
             .map_err(|e| AgentError::Io(format!("Failed to spawn {spawn_label}: {e}")))?;
         let (stdout_task, stderr_task, pipe_stdin) =
             Self::take_child_pipes(&mut child, stdout, stderr, max_bytes);
@@ -533,7 +536,7 @@ impl LocalBackend {
 
     #[allow(unused_variables)]
     fn spawn_background_child(
-        cmd: &mut TokioCommand,
+        cmd: &mut ProgramLauncher,
         pty: bool,
         output: &Arc<Mutex<String>>,
         max_output_chars: usize,
@@ -554,7 +557,8 @@ impl LocalBackend {
                 stdin: pty_stdin.map(ProcessStdin::Pty),
             });
         }
-        let (mut child, tree) = process_tree::spawn(cmd)
+        let (mut child, tree) = cmd
+            .spawn()
             .map_err(|e| AgentError::Io(format!("Failed to spawn command: {e}")))?;
         let stdin = child.stdin.take().map(ProcessStdin::Pipe);
         let stdout_task = Self::spawn_buffer_reader(child.stdout.take(), output, max_output_chars);
@@ -722,7 +726,7 @@ impl LocalBackend {
 
     async fn collect_foreground_child(
         &self,
-        mut cmd: TokioCommand,
+        mut cmd: ProgramLauncher,
         timeout_secs: u64,
         stdin_payload: Option<Vec<u8>>,
         pty: bool,
@@ -808,7 +812,7 @@ async fn write_resolved_file(
 /// unless given `-e`, so `SHELL` names sh for `script` and the command gets
 /// the caller's `SHELL` back.
 #[cfg(unix)]
-fn pty_command(script_body: &str) -> Result<TokioCommand, AgentError> {
+fn pty_command(script_body: &str) -> Result<ProgramLauncher, AgentError> {
     #[cfg(target_os = "macos")]
     {
         let (cmd, _script_file) = shell_command(script_body)?;
@@ -816,7 +820,7 @@ fn pty_command(script_body: &str) -> Result<TokioCommand, AgentError> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let mut cmd = TokioCommand::new("script");
+        let mut cmd = ProgramLauncher::new("script");
         cmd.arg("-q").arg("/dev/null");
         let restore_shell = match std::env::var("SHELL") {
             Ok(shell) => format!("SHELL={}; ", shell_single_quote(&shell)),

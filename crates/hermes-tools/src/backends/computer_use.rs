@@ -9,9 +9,10 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 
 use hermes_core::{subprocess::CommandNoWindowExt, ToolError};
+use hermes_environments::launcher::ProgramLauncher;
+use hermes_environments::local::process_tree::ProcessTree;
 
 use crate::tools::computer_use::ComputerUseBackend;
 
@@ -59,30 +60,29 @@ impl CuaDriverBackend {
         command_available(&cua_driver_command_from_env())
     }
 
-    async fn spawn_mcp_child(&self) -> Result<tokio::process::Child, ToolError> {
+    async fn spawn_mcp_child(&self) -> Result<(tokio::process::Child, ProcessTree), ToolError> {
         let (command, args) = if self.resolve_manifest {
             resolve_mcp_invocation(&self.command).await
         } else {
             (self.command.clone(), self.args.clone())
         };
-        let mut cmd = Command::new(&command);
-        env_guard::apply_scrubbed_env(&mut cmd);
+        let mut cmd = ProgramLauncher::new(&command);
+        env_guard::apply_scrubbed_env(cmd.command_mut());
         cmd.args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
-            .suppress_windows_console()
-            .spawn()
-            .map_err(|err| {
-                ToolError::ExecutionFailed(format!(
-                    "Failed to start cua-driver MCP backend '{command}': {err}"
-                ))
-            })
+            .suppress_windows_console();
+        cmd.spawn().map_err(|err| {
+            ToolError::ExecutionFailed(format!(
+                "Failed to start cua-driver MCP backend '{command}': {err}"
+            ))
+        })
     }
 
     async fn call_tool_inner(&self, tool: &str, arguments: Value) -> Result<Value, ToolError> {
-        let mut child = self.spawn_mcp_child().await?;
+        let (mut child, tree) = self.spawn_mcp_child().await?;
         let mut stdin = env_guard::take_piped(child.stdin.take(), "stdin")?;
         let stdout = env_guard::take_piped(child.stdout.take(), "stdout")?;
         let mut stdout = BufReader::new(stdout);
@@ -110,6 +110,7 @@ impl CuaDriverBackend {
         match tokio::time::timeout(self.timeout, run).await {
             Ok(result) => result,
             Err(_) => {
+                let _ = tree.kill();
                 let _ = child.kill().await;
                 let _ = tokio::time::timeout(STDERR_DRAIN_TIMEOUT, &mut stderr_task).await;
                 stderr_task.abort();
@@ -244,15 +245,15 @@ async fn resolve_mcp_invocation_with_timeout(
 }
 
 async fn run_manifest_probe(driver_cmd: &str, timeout: Duration) -> Option<Vec<u8>> {
-    let mut cmd = Command::new(driver_cmd);
-    env_guard::apply_scrubbed_env(&mut cmd);
+    let mut cmd = ProgramLauncher::new(driver_cmd);
+    env_guard::apply_scrubbed_env(cmd.command_mut());
     cmd.arg("manifest")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .suppress_windows_console();
-    let mut child = cmd.spawn().ok()?;
+    let (mut child, tree) = cmd.spawn().ok()?;
     let stdout_pipe = child.stdout.take()?;
     let read_and_wait = async {
         let mut limited = tokio::io::AsyncReadExt::take(stdout_pipe, MAX_MANIFEST_STDOUT_BYTES + 1);
@@ -266,7 +267,14 @@ async fn run_manifest_probe(driver_cmd: &str, timeout: Duration) -> Option<Vec<u
         let status = child.wait().await.ok()?;
         (status.success() && !stdout.is_empty()).then_some(stdout)
     };
-    tokio::time::timeout(timeout, read_and_wait).await.ok()?
+    match tokio::time::timeout(timeout, read_and_wait).await {
+        Ok(result) => result,
+        Err(_) => {
+            let _ = tree.kill();
+            let _ = child.kill().await;
+            None
+        }
+    }
 }
 
 async fn write_json_line(

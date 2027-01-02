@@ -39,8 +39,10 @@ use file_identity::{
 };
 #[cfg(test)]
 use path_rules::{fold_dots, is_windows_device_form, resolve_components};
+#[cfg(all(test, unix))]
+use stores::credential_stores;
 #[cfg(test)]
-use stores::{collect_profile_homes, credential_stores, is_profile_name};
+use stores::{collect_profile_homes, is_profile_name};
 #[cfg(test)]
 use write_deny::strip_windows_disk_prefix;
 
