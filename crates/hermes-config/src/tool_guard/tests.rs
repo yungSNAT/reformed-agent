@@ -564,7 +564,7 @@ async fn a_guard_behind_a_byte_order_mark_still_applies() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("config.yaml");
-    std::fs::write(&path, text).expect("write config");
+    tokio::fs::write(&path, text).await.expect("write config");
     let err = guard_in(&path).await.expect_err("invalid guard");
     assert!(err.contains("security.tool_guard is invalid"), "{err}");
 }
