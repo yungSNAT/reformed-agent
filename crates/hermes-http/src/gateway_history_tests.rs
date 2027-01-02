@@ -445,3 +445,70 @@ async fn side_runs_leave_the_chats_stored_history_alone() {
         .iter()
         .any(|id| store.load_session(id).unwrap() == first));
 }
+
+/// Asks for a tool for $0.20, then refuses the next request.
+struct ToolThenRefused;
+
+#[async_trait::async_trait]
+impl LlmProvider for ToolThenRefused {
+    async fn chat_completion(
+        &self,
+        messages: &[Message],
+        tools: &[ToolSchema],
+        _: Option<u32>,
+        _: Option<f64>,
+        _: Option<&str>,
+        _: Option<&serde_json::Value>,
+    ) -> Result<LlmResponse, AgentError> {
+        if !needs_tool(messages, None) {
+            return Err(AgentError::AuthFailed("fixture refusal".into()));
+        }
+        let mut reply = Fixture(None)
+            .chat_completion(messages, tools, None, None, None, None)
+            .await?;
+        reply.model = "gpt-4.1".into();
+        reply.usage = Some(hermes_core::UsageStats {
+            prompt_tokens: 100_000,
+            total_tokens: 100_000,
+            ..Default::default()
+        });
+        Ok(reply)
+    }
+
+    fn chat_completion_stream(
+        &self,
+        _: &[Message],
+        _: &[ToolSchema],
+        _: Option<u32>,
+        _: Option<f64>,
+        _: Option<&str>,
+        _: Option<&serde_json::Value>,
+    ) -> futures::stream::BoxStream<'static, Result<StreamChunk, AgentError>> {
+        unreachable!("this test does not stream")
+    }
+}
+
+#[tokio::test]
+async fn a_failed_turn_counts_towards_the_sessions_spend() {
+    let home = tempfile::tempdir().unwrap();
+    let config = GatewayConfig {
+        model: Some("openai:gpt-4.1".into()),
+        home_dir: Some(home.path().to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let ctx = GatewayRuntimeContext {
+        session_key: "http:failed-turn".into(),
+        session_generation: Some(Default::default()),
+        platform: HTTP_PLATFORM.into(),
+        ..Default::default()
+    };
+    // Without the telemetry callback, whose process-wide count another test reads.
+    let mut agent =
+        build_agent_for_gateway_context(&config, &ctx, Arc::new(AgentToolRegistry::new()))
+            .with_callbacks(hermes_agent::AgentCallbacks::default());
+    agent.llm_provider = Arc::new(ToolThenRefused);
+    let result = agent.run(vec![Message::user("look it up")], None).await;
+    assert!(finish_gateway_run(&config, &ctx, &agent, result).is_err());
+    let spent = ctx.session_spent_usd();
+    assert!((spent - 0.2).abs() < 1e-9, "{spent}");
+}

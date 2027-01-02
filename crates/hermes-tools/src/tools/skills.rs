@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 
+use super::skill_commands::default_skill_roots;
 use hermes_core::{tool_schema, JsonSchema, SkillProvider, ToolError, ToolHandler, ToolSchema};
 
 use std::collections::BTreeMap;
@@ -225,16 +226,6 @@ impl ToolHandler for SkillViewHandler {
             JsonSchema::object(props, vec!["name".into()]),
         )
     }
-}
-
-fn default_skill_roots() -> Vec<PathBuf> {
-    let mut roots = vec![hermes_config::skills_dir()];
-    if let Some(home) = hermes_config::paths::account_home_dir() {
-        roots.push(home.join(".hermes").join("skills"));
-    }
-    roots.sort();
-    roots.dedup();
-    roots
 }
 
 fn has_traversal_component(path: &str) -> bool {

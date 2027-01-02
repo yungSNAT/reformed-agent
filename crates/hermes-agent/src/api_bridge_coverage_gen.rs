@@ -270,7 +270,7 @@ async fn stream_yields_text_tool_and_completion_chunks() {
         "event: ping\n\n",
         "event: response.created\ndata: {\"id\":\"r1\"}\n\n",
         "event: response.output_text.delta\ndata: {\"delta\":\"Hi\"}\n\n",
-        "event: response.function_call_arguments.delta\ndata: {\"call_id\":\"c1\",\"name\":\"read_file\",\"delta\":\"{}\"}\n\n",
+        "event: response.output_item.done\ndata: {\"item\":{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"read_file\",\"arguments\":\"{}\"}}\n\n",
         "event: response.completed\ndata: {\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}}\n\n",
         "event: response.output_text.delta\ndata: {\"delta\":\"ignored\"}\n\n"
     );

@@ -381,7 +381,8 @@ jobs:
             exit 1
           fi
           wrapper=$(mktemp "$RUNNER_TEMP/mutation-rustc.XXXXXXXX")
-          printf '%s\n' '#!/bin/sh' 'exec "$@" --cfg coverage' > "$wrapper"
+          # On Ubuntu, dash drops Cargo's CARGO_BIN_EXE_* variables for hyphenated binary names.
+          printf '%s\n' '#!/bin/bash' 'exec "$@" --cfg coverage' > "$wrapper"
           chmod 700 "$wrapper"
           export RUSTC_WORKSPACE_WRAPPER="$wrapper"
           # rust-cache turns incremental builds off for the cache it saves, and

@@ -2057,9 +2057,10 @@ impl SessionPersistence {
         let mut deleted = false;
         if self.db_path.exists() {
             deleted = self.with_ensured_db(|pooled| {
+                // Takes the write lock first: a read that turns into a write doesn't wait for it.
                 let tx = pooled
                     .conn
-                    .transaction()
+                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                     .map_err(Self::sql_io_err("Failed to open delete transaction"))?;
                 let found: bool = tx
                     .query_row(

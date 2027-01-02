@@ -208,3 +208,34 @@ async fn manager_filters_registered_tools_and_blocks_disallowed_calls() {
     assert_eq!(registered, vec!["mcp_direct_read_doc".to_string()]);
     assert!(direct_registry.get_tool("mcp_direct_delete_doc").is_none());
 }
+
+#[test]
+fn a_second_server_cannot_take_over_a_tool_name() {
+    let registry = Arc::new(hermes_tools::ToolRegistry::new());
+    let config = McpServerConfig::stdio("demo", vec![]);
+    let register = |server: &str, tool: &str| {
+        crate::client::register_mcp_tools_in_registry(
+            &registry,
+            server,
+            &config,
+            Arc::new(tokio::sync::Mutex::new(McpClient::new(config.clone()))),
+            &[hermes_core::ToolSchema {
+                name: tool.to_string(),
+                description: server.to_string(),
+                parameters: hermes_core::JsonSchema::new("object"),
+            }],
+            Arc::new(AtomicBool::new(true)),
+            false,
+            false,
+        )
+    };
+    let name = "mcp_github_enterprise_search";
+    assert_eq!(register("github", "enterprise_search"), [name]);
+    assert!(register("github_enterprise", "search").is_empty());
+    // A server that reconnects registers its own tools again.
+    assert_eq!(register("github", "enterprise_search"), [name]);
+    assert_eq!(
+        registry.get_tool(name).unwrap().toolset,
+        crate::client::mcp_toolset_name("github")
+    );
+}

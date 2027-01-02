@@ -154,7 +154,8 @@ fn clean_tag(raw: &str) -> String {
 // Skill discovery
 // ---------------------------------------------------------------------------
 
-/// Scan multiple directories for skills (each subdirectory containing a SKILL.md).
+/// Scan multiple directories for skills (each subdirectory containing a SKILL.md). Those of an
+/// earlier directory come first, as callers take the first copy of a skill.
 pub fn discover_skills(dirs: &[PathBuf]) -> Vec<SkillInfo> {
     let mut skills = Vec::new();
 
@@ -163,6 +164,7 @@ pub fn discover_skills(dirs: &[PathBuf]) -> Vec<SkillInfo> {
             continue;
         }
 
+        let start = skills.len();
         let mut stack = vec![dir.clone()];
         while let Some(current) = stack.pop() {
             let dirname = current
@@ -202,9 +204,9 @@ pub fn discover_skills(dirs: &[PathBuf]) -> Vec<SkillInfo> {
                 }
             }
         }
+        skills[start..].sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
     }
 
-    skills.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
     skills
 }
 

@@ -152,13 +152,13 @@ impl Default for SkillCommandRegistry {
     }
 }
 
-/// Default installed skill roots shared by CLI and gateway surfaces.
+/// Default installed skill roots shared by CLI and gateway surfaces. The first copy of a skill
+/// wins, so this home comes before the older Hermes one.
 pub fn default_skill_roots() -> Vec<PathBuf> {
     let mut roots = vec![hermes_config::skills_dir()];
     if let Some(home) = hermes_config::paths::account_home_dir() {
         roots.push(home.join(".hermes").join("skills"));
     }
-    roots.sort();
     roots.dedup();
     roots
 }
@@ -631,7 +631,27 @@ mod tests {
             ],
             default_skill_roots,
         );
-        assert!(roots.contains(&sandbox.path().join(".hermes").join("skills")));
+        assert_eq!(
+            roots.last(),
+            Some(&sandbox.path().join(".hermes").join("skills"))
+        );
+    }
+
+    #[test]
+    fn the_first_folder_wins_when_two_hold_the_same_skill() {
+        let dir = tempdir().unwrap();
+        // The older home sorts before the current one.
+        let (current, older) = (dir.path().join("b"), dir.path().join("a"));
+        for (root, body) in [(&current, "current copy"), (&older, "older copy")] {
+            write_skill(root, "plan", "name: plan\ndescription: fixture", body);
+        }
+        let config = SkillCommandResolverConfig {
+            roots: vec![current, older],
+            ..SkillCommandResolverConfig::default()
+        };
+        let found = resolve_installed_skill_slash_command("plan", "", &config);
+        let message = found.unwrap().unwrap().message;
+        assert!(message.contains("current copy"), "{message}");
     }
 
     #[test]

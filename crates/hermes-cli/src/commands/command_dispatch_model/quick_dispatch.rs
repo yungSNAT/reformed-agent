@@ -289,6 +289,7 @@ async fn dispatch_slash_command(
             Ok(CommandResult::Handled)
         }
         "/retry" => {
+            restore_failed_prompt(app);
             app.retry_last().await?;
             Ok(CommandResult::Handled)
         }
@@ -493,6 +494,24 @@ async fn run_skill_command(
 }
 
 const PROMPT_EDITOR_HEADER: &str = "#! Compose your prompt below. Lines starting with '#!' are ignored.\n#! Save and quit to send; leave empty to cancel.\n\n";
+
+/// Puts the prompt of a turn that has just failed back at the end of the conversation. The failed
+/// turn left it among the display lines, where every other user line is a command. Only system
+/// notes, such as the one `/experiment` adds, can follow the latest failed prompt.
+fn restore_failed_prompt(app: &mut App) {
+    use hermes_core::MessageRole::{System, User};
+    let failed = app.ui_messages.iter().rposition(|line| {
+        let text = line.message.content.as_deref().unwrap_or_default();
+        let mut later = app.messages.iter().skip(line.insert_at);
+        line.message.role == User
+            && !is_slash_command(text, Some(&app.config))
+            && later.all(|message| message.role == System)
+    });
+    if let Some(at) = failed {
+        let prompt = app.ui_messages.remove(at).message;
+        app.messages.push(prompt);
+    }
+}
 
 fn prompt_editor_command() -> Result<Command, AgentError> {
     for key in ["VISUAL", "EDITOR"] {

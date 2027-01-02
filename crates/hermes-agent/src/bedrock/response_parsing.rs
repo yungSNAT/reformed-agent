@@ -22,6 +22,7 @@ pub fn map_bedrock_finish_reason(reason: Option<&str>) -> Option<String> {
             "tool_use" => "tool_calls",
             "max_tokens" => "length",
             "content_filtered" | "guardrail_intervened" => "content_filter",
+            "model_context_window_exceeded" => "model_context_window_exceeded",
             _ => "stop",
         }
         .to_string(),
@@ -48,6 +49,7 @@ pub fn parse_bedrock_response(json: &Value, model: &str) -> Result<LlmResponse, 
     let mut text_parts = Vec::new();
     let mut reasoning_parts = Vec::new();
     let mut tool_calls = Vec::new();
+    let ends_in_call = (content_blocks.last()).is_some_and(|block| block.get("toolUse").is_some());
     for block in content_blocks {
         if let Some(text) = block.get("text").and_then(Value::as_str) {
             if !text.is_empty() {
@@ -90,8 +92,13 @@ pub fn parse_bedrock_response(json: &Value, model: &str) -> Result<LlmResponse, 
         }
     }
     let usage = json.get("usage").map(parse_bedrock_usage);
-    let finish_reason = if tool_calls.is_empty() {
-        map_bedrock_finish_reason(json.get("stopReason").and_then(Value::as_str))
+    let reason = map_bedrock_finish_reason(json.get("stopReason").and_then(Value::as_str));
+    let cut = crate::tool_call_args::can_cut_a_call(reason.as_deref());
+    if cut && ends_in_call {
+        crate::tool_call_args::mark_last_call_unfinished(&mut tool_calls);
+    }
+    let finish_reason = if tool_calls.is_empty() || cut {
+        reason
     } else {
         Some("tool_calls".to_string())
     };
