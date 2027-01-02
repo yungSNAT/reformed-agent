@@ -634,8 +634,8 @@ impl GenericProvider {
         ));
     }
 
-    /// Sends a chat request. If the server refuses one that carries the profile's own
-    /// `max_tokens`, sends it again without: a window smaller than that limit can never fit it.
+    /// Sends a chat request. If a custom or local server refuses one that carries the default
+    /// `max_tokens`, sends it again without: a window no larger than that limit can never fit it.
     async fn send_chat_request(
         &self,
         url: &str,
@@ -644,30 +644,54 @@ impl GenericProvider {
         max_tokens: Option<u32>,
         extra_body: Option<&Value>,
     ) -> Result<reqwest::Response, AgentError> {
-        let has_default = max_tokens.is_none()
-            && extra_body.is_none_or(|extra| extra.get("max_tokens").is_none())
-            && body.get("max_tokens").is_some();
-        if has_default && !self.default_max_tokens_refused.load(Ordering::Relaxed) {
+        let Some(limit) = self.droppable_max_tokens(&body, max_tokens, extra_body) else {
+            return self
+                .send_with_dead_connection_recovery(url, api_key, &body)
+                .await;
+        };
+        let mut never_fits = true;
+        if !self.default_max_tokens_refused.load(Ordering::Relaxed) {
             let resp = self
                 .send_with_dead_connection_recovery(url, api_key, &body)
                 .await?;
             if !matches!(resp.status().as_u16(), 400 | 422) {
                 return Ok(resp);
             }
+            // A larger window takes the limit again once the conversation is shorter.
+            let refusal = read_bounded_error_body(resp, MAX_ERROR_BODY_BYTES).await;
+            never_fits =
+                parse_context_limit_from_error(&refusal).is_none_or(|window| window <= limit);
         }
-        if has_default {
-            if let Some(fields) = body.as_object_mut() {
-                fields.remove("max_tokens");
-            }
+        if let Some(fields) = body.as_object_mut() {
+            fields.remove("max_tokens");
         }
         let resp = self
             .send_with_dead_connection_recovery(url, api_key, &body)
             .await?;
-        if has_default && resp.status().is_success() {
+        if never_fits && resp.status().is_success() {
             self.default_max_tokens_refused
                 .store(true, Ordering::Relaxed);
         }
         Ok(resp)
+    }
+
+    /// The `max_tokens` in `body`, if it is the default for a custom or local server. A hosted
+    /// service keeps its own, which was chosen for its models.
+    fn droppable_max_tokens(
+        &self,
+        body: &Value,
+        max_tokens: Option<u32>,
+        extra_body: Option<&Value>,
+    ) -> Option<u64> {
+        let profile = self.profile_for_extra_body(extra_body)?;
+        let set_by_user = max_tokens.is_some()
+            || extra_body.is_some_and(|extra| extra.get("max_tokens").is_some());
+        if set_by_user
+            || provider_profiles::canonical_provider_profile_id(profile) != Some("custom")
+        {
+            return None;
+        }
+        body.get("max_tokens")?.as_u64()
     }
 
     async fn send_with_dead_connection_recovery(

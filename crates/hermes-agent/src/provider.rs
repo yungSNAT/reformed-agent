@@ -26,6 +26,7 @@ use hermes_intelligence::anthropic_adapter::{
     is_azure_anthropic_endpoint, is_oauth_token, is_third_party_endpoint, requires_bearer_auth,
     supports_fast_mode,
 };
+use hermes_intelligence::model_metadata::parse_context_limit_from_error;
 use hermes_intelligence::supports_vision;
 
 use crate::sse_buffer::{
