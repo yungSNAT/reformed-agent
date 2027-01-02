@@ -496,6 +496,7 @@ impl CodexProvider {
         let mut events = SseEvents::open(resp, api_key).await?;
         let mut content_text = String::new();
         let mut items: Vec<Value> = Vec::new();
+        // Every call that started. Those the reply gives whole are dropped at its end.
         let mut cut_calls: Vec<Value> = Vec::new();
         let mut completed_response: Option<serde_json::Map<String, Value>> = None;
 
@@ -516,10 +517,7 @@ impl CodexProvider {
                     item["arguments"] = CUT_ARGUMENTS.into();
                     cut_calls.push(item);
                 }
-                "response.output_item.done" => {
-                    cut_calls.retain(|call| call["call_id"] != json["item"]["call_id"]);
-                    items.push(json["item"].clone());
-                }
+                "response.output_item.done" => items.push(json["item"].clone()),
                 "response.completed" | "response.incomplete" => {
                     completed_response = json["response"].as_object().cloned();
                     if cut_reason(&event_type, &json["response"]).is_none() {
@@ -1037,6 +1035,8 @@ mod tests {
                 "name": "read_file", "arguments": arguments})
         });
         let message = serde_json::json!({"type": "message", "content": [{"text": "Hi"}]});
+        let begun = "event: response.output_item.added\n\
+            data: {\"item\":{\"type\":\"message\",\"content\":[{\"text\":\"H\"}]}}\n\n";
         let no_id = start("call_2").replace("\"call_id\":\"call_2\",", "");
         let completed = "event: response.completed\ndata: {\"response\":{}}\n\n";
         let text = "event: response.output_text.delta\ndata: {\"delta\":\"Hi\"}\n\n";
@@ -1084,6 +1084,14 @@ mod tests {
                 "{} {",
                 "length",
                 None,
+            ),
+            // An unfinished message is read from its pieces, not from what it started with.
+            (
+                format!("{begun}{text}{end}"),
+                Some("Hi"),
+                "",
+                "length",
+                Some(12),
             ),
             // A call without an id isn't taken for a message, which has none either.
             (
