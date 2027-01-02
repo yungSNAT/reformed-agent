@@ -48,6 +48,7 @@
 //! `tool.complete` has `is_error`, the agent's own verdict on the call: `summary` can be cut
 //! short, so a client cannot always tell from it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -62,6 +63,9 @@ use hermes_tools::{ToolOverrides, ToolRegistry};
 use serde_json::{json, Value};
 
 use super::{Chat, LiveSession, Turn};
+
+#[path = "tools_cache.rs"]
+mod cache;
 
 /// The platform whose toolsets a desktop turn is offered.
 const PLATFORM: &str = "desktop";
@@ -83,6 +87,7 @@ const UNFINISHED: &str = "stopped before it finished";
 pub(super) struct GatewayTools {
     pub(super) registry: Arc<ToolRegistry>,
     terminal: Arc<dyn TerminalBackend>,
+    offered: cache::OfferedCache,
     #[cfg(test)]
     pub(super) terminal_done: Arc<tokio::sync::Notify>,
 }
@@ -103,9 +108,11 @@ impl GatewayTools {
             hermes_tools::unbound_browser(),
             false,
         );
+        let offered = cache::OfferedCache::new(&registry, &chat.config);
         Self {
             registry,
             terminal,
+            offered,
             #[cfg(test)]
             terminal_done: Arc::new(tokio::sync::Notify::new()),
         }
@@ -130,38 +137,15 @@ pub(super) const OFFERED: &[&str] = &[
 
 /// The schemas a turn under `config` is offered: the platform's toolsets, kept to [`OFFERED`].
 fn offered(tools: &GatewayTools, config: &GatewayConfig) -> Vec<ToolSchema> {
-    let mut offered =
-        hermes_tool_planning::resolve_platform_tool_schemas(config, PLATFORM, &tools.registry);
-    offered.retain(|schema| OFFERED.contains(&schema.name.as_str()));
-    for schema in offered
-        .iter_mut()
-        .filter(|schema| schema.name == "terminal")
-    {
-        if let Some(properties) = schema.parameters.properties.as_mut() {
-            properties.shift_remove("background");
-        }
-    }
-    offered
+    tools.offered.schemas(&tools.registry, config)
 }
 
 /// The names of the tools a turn under `config` is offered, sorted, by toolset.
-pub(super) fn offered_by_toolset(
-    tools: &GatewayTools,
+pub(super) fn offered_by_toolset<'a>(
+    tools: &'a GatewayTools,
     config: &GatewayConfig,
-) -> BTreeMap<String, Vec<String>> {
-    let offered = offered(tools, config);
-    let mut by_toolset: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for schema in offered {
-        let toolset = tools
-            .registry
-            .get_tool(&schema.name)
-            .map(|tool| tool.toolset);
-        by_toolset
-            .entry(toolset.unwrap_or_default())
-            .or_default()
-            .push(schema.name);
-    }
-    by_toolset
+) -> Cow<'a, BTreeMap<String, Vec<String>>> {
+    tools.offered.by_toolset(&tools.registry, config)
 }
 
 /// `/tools`'s listing of `offered` ([`offered_by_toolset`]).
@@ -616,3 +600,7 @@ mod tests {
             .unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "tools_cache_tests.rs"]
+mod cache_tests;

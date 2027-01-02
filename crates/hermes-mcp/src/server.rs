@@ -9,7 +9,7 @@
 //! - resources/list, resources/read
 //! - prompts/list
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -295,8 +295,9 @@ impl McpServer {
     }
 
     fn tool_schema_for_name(&self, tool_name: &str) -> Option<Value> {
+        let names = HashSet::from([tool_name.to_string()]);
         self.tool_registry
-            .get_definitions()
+            .get_definitions_for_names(&names)
             .into_iter()
             .find(|schema| schema.name == tool_name)
             .and_then(|schema| serde_json::to_value(schema.parameters).ok())
@@ -1463,3 +1464,7 @@ mod tests {
         assert_eq!(replies[1]["result"], json!({}));
     }
 }
+
+#[cfg(test)]
+#[path = "server_schema_lookup_tests.rs"]
+mod schema_lookup_tests;
