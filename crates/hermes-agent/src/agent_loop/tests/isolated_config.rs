@@ -265,3 +265,197 @@
                     }
                 });
     }
+
+    const HINT_PROBE_BILLING_RULE: &str = "BILLING_SUBFOLDER_RULE: never edit invoices directly.";
+    const HINT_PROBE_AUTH_RULE: &str = "AUTH_SUBFOLDER_RULE: refresh tokens before tests.";
+    const HINT_PROBE_ROOT_RULE: &str = "ROOT_WORKSPACE_RULE: keep the fixture tidy.";
+
+    struct HintProbeProvider {
+        requests: Mutex<Vec<Vec<Message>>>,
+    }
+
+    impl HintProbeProvider {
+        fn next_message(&self, messages: &[Message]) -> Message {
+            let mut requests = self.requests.lock().unwrap();
+            requests.push(messages.to_vec());
+            match requests.len() {
+                1 => Message::assistant_with_tool_calls(
+                    None,
+                    vec![
+                        hint_probe_call("billing-first", "crates/billing/lib.rs"),
+                        hint_probe_call("billing-sibling", "crates/billing/invoice.rs"),
+                        hint_probe_call("auth-first", "crates/auth/mod.rs"),
+                    ],
+                ),
+                2 => Message::assistant_with_tool_calls(
+                    None,
+                    vec![hint_probe_call("billing-again", "crates/billing/ledger.rs")],
+                ),
+                _ => Message::assistant(
+                    "The fixture modules in crates/billing and crates/auth were inspected and summarized.",
+                ),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for HintProbeProvider {
+        async fn chat_completion(
+            &self,
+            messages: &[Message],
+            _tools: &[ToolSchema],
+            _max_tokens: Option<u32>,
+            _temperature: Option<f64>,
+            _model: Option<&str>,
+            _extra_body: Option<&serde_json::Value>,
+        ) -> Result<hermes_core::LlmResponse, AgentError> {
+            Ok(hermes_core::LlmResponse {
+                message: self.next_message(messages),
+                usage: None,
+                model: "fixture-model".into(),
+                finish_reason: Some("stop".into()),
+            })
+        }
+
+        fn chat_completion_stream(
+            &self,
+            _messages: &[Message],
+            _tools: &[ToolSchema],
+            _max_tokens: Option<u32>,
+            _temperature: Option<f64>,
+            _model: Option<&str>,
+            _extra_body: Option<&serde_json::Value>,
+        ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
+            unreachable!("this fixture only runs without streaming")
+        }
+    }
+
+    fn hint_probe_call(id: &str, path: &str) -> ToolCall {
+        ToolCall {
+            id: id.to_string(),
+            function: hermes_core::FunctionCall {
+                name: "read_file".to_string(),
+                arguments: serde_json::json!({"path": path}).to_string(),
+            },
+            extra_content: None,
+        }
+    }
+
+    fn hint_probe_registry() -> ToolRegistry {
+        let mut registry = ToolRegistry::new();
+        registry.register(
+            "read_file",
+            ToolSchema::new(
+                "read_file",
+                "Read a fixture file",
+                JsonSchema::new("object"),
+            ),
+            Arc::new(|args| {
+                let path = args["path"].as_str().unwrap_or_default();
+                Ok(format!("fixture body for {path}"))
+            }),
+        );
+        registry
+    }
+
+    fn run_hint_probe() -> (Vec<Vec<Message>>, Vec<Message>, bool) {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        for (relative, rule) in [
+            ("crates/billing", HINT_PROBE_BILLING_RULE),
+            ("crates/auth", HINT_PROBE_AUTH_RULE),
+        ] {
+            let dir = root.join(relative);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("AGENTS.md"), rule).unwrap();
+        }
+        std::fs::write(root.join("AGENTS.md"), HINT_PROBE_ROOT_RULE).unwrap();
+        let provider = Arc::new(HintProbeProvider {
+            requests: Mutex::default(),
+        });
+        let mut config = AgentConfig {
+            max_turns: 6,
+            isolated: true,
+            skip_memory: true,
+            code_index_enabled: false,
+            budget_pressure_enabled: false,
+            workspace_dir: Some(root.to_path_buf()),
+            ..AgentConfig::default()
+        };
+        let _home = isolate_route_learning_home(&mut config);
+        let agent = AgentLoop::new(
+            config,
+            Arc::new(hint_probe_registry()),
+            provider.clone(),
+        );
+        let result = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(agent.run(
+                vec![Message::user(
+                    "Inspect the fixture modules and summarize them.",
+                )],
+                Some(vec![ToolSchema::new(
+                    "read_file",
+                    "Read a fixture file",
+                    JsonSchema::new("object"),
+                )]),
+            ))
+            .unwrap();
+        let requests = provider.requests.lock().unwrap().clone();
+        (requests, result.messages, result.finished_naturally)
+    }
+
+    fn hint_probe_result<'a>(request: &'a [Message], id: &str) -> &'a str {
+        let message = request
+            .iter()
+            .find(|message| message.tool_call_id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("missing tool result {id}"));
+        assert_eq!(message.role, MessageRole::Tool, "result for {id}");
+        message.content.as_deref().unwrap_or_default()
+    }
+
+    fn hint_probe_count(messages: &[Message], role: Option<MessageRole>, needle: &str) -> usize {
+        messages
+            .iter()
+            .filter(|message| role.is_none_or(|role| message.role == role))
+            .filter_map(|message| message.content.as_deref())
+            .map(|content| content.matches(needle).count())
+            .sum()
+    }
+
+    #[test]
+    fn subdirectory_rule_reaches_model_once() {
+        if run_isolated_agent_test("agent_loop::tests::subdirectory_rule_reaches_model_once") {
+            return;
+        }
+        let (requests, messages, finished) = run_hint_probe();
+        assert!(finished);
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        let first_turn = &requests[1];
+        assert!(hint_probe_result(first_turn, "billing-first").contains(HINT_PROBE_BILLING_RULE));
+        assert!(!hint_probe_result(first_turn, "billing-sibling").contains(HINT_PROBE_BILLING_RULE));
+        assert!(hint_probe_result(first_turn, "auth-first").contains(HINT_PROBE_AUTH_RULE));
+        for (role, needle, expected) in [
+            (MessageRole::Tool, HINT_PROBE_BILLING_RULE, 1),
+            (MessageRole::System, HINT_PROBE_BILLING_RULE, 0),
+            (MessageRole::Tool, HINT_PROBE_AUTH_RULE, 1),
+            (MessageRole::System, HINT_PROBE_AUTH_RULE, 0),
+            (MessageRole::Tool, HINT_PROBE_ROOT_RULE, 0),
+        ] {
+            assert_eq!(hint_probe_count(first_turn, Some(role), needle), expected);
+        }
+        let second_turn = &requests[2];
+        assert!(!hint_probe_result(second_turn, "billing-again").contains(HINT_PROBE_BILLING_RULE));
+        assert_eq!(
+            hint_probe_count(second_turn, Some(MessageRole::Tool), HINT_PROBE_BILLING_RULE),
+            1
+        );
+        assert_eq!(
+            hint_probe_count(second_turn, Some(MessageRole::System), HINT_PROBE_BILLING_RULE),
+            0
+        );
+        assert_eq!(hint_probe_count(&messages, None, HINT_PROBE_BILLING_RULE), 1);
+        assert_eq!(hint_probe_count(&messages, None, HINT_PROBE_AUTH_RULE), 1);
+    }

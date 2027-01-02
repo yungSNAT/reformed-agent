@@ -46,6 +46,8 @@ pub struct AgentLoop {
     last_turn_meter: Arc<Mutex<Option<crate::resource_meter::TurnResourceMeter>>>,
     /// Cached formatted skill index invalidated whenever `skills_index_desc_limit` or skills change.
     skill_index_cache: Arc<Mutex<hermes_skills::SkillIndexCache>>,
+    /// Subfolder instruction files already loaded during this session.
+    subdirectory_hints: Arc<Mutex<crate::subdirectory_hints::SubdirectoryHintTracker>>,
     /// Rapid-refill guard over automatic compaction (per agent, so a rebuilt agent starts unarmed).
     compaction_refill_watch: Mutex<RefillWatch>,
 }

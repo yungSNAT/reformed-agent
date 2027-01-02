@@ -14,6 +14,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use hermes_config::file_safety::normalize_path_lexical;
 use tracing::debug;
 
 use crate::context_files::scan_context_content;
@@ -41,6 +42,17 @@ const COMMAND_TOOLS: &[&str] = &["terminal"];
 /// How many parent directories to walk up when looking for hints.
 const MAX_ANCESTOR_WALK: usize = 5;
 
+fn absolute_lexical(path: &Path) -> PathBuf {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    normalize_path_lexical(&joined)
+}
+
 /// Track which directories the agent visits and load hints on first access.
 pub struct SubdirectoryHintTracker {
     /// The project working directory.
@@ -52,7 +64,7 @@ pub struct SubdirectoryHintTracker {
 impl SubdirectoryHintTracker {
     /// Create a new tracker rooted at the given working directory.
     pub fn new(working_dir: &Path) -> Self {
-        let wd = working_dir.to_path_buf();
+        let wd = absolute_lexical(working_dir);
         let mut loaded = HashSet::new();
         // Pre-mark the working dir as loaded (startup context handles it)
         loaded.insert(wd.clone());
@@ -120,6 +132,10 @@ impl SubdirectoryHintTracker {
         } else {
             self.working_dir.join(p)
         };
+        let resolved = normalize_path_lexical(&resolved);
+        if !resolved.starts_with(&self.working_dir) {
+            return;
+        }
 
         // Use parent if it looks like a file path
         let mut current =

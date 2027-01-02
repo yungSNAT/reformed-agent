@@ -1185,6 +1185,36 @@ impl AgentLoop {
         results.into_iter().flatten().collect()
     }
 
+    fn append_subdirectory_hints(&self, tool_calls: &[ToolCall], results: &mut [ToolResult]) {
+        if self.config.skip_context_files {
+            return;
+        }
+        let mut tracker = match self.subdirectory_hints.lock() {
+            Ok(tracker) => tracker,
+            Err(_) => {
+                tracing::warn!("Subdirectory hint tracker lock poisoned");
+                return;
+            }
+        };
+        for result in results.iter_mut() {
+            if result.is_error {
+                continue;
+            }
+            let Some(call) = tool_calls
+                .iter()
+                .find(|call| call.id == result.tool_call_id)
+            else {
+                continue;
+            };
+            let Ok(args) = serde_json::from_str::<Value>(&call.function.arguments) else {
+                continue;
+            };
+            if let Some(hint) = tracker.check_tool_call(&call.function.name, &args) {
+                result.content.push_str(&hint);
+            }
+        }
+    }
+
     fn resolve_max_delegate_depth(&self) -> u32 {
         std::env::var("HERMES_MAX_DELEGATE_DEPTH")
             .ok()
