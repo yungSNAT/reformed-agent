@@ -134,6 +134,7 @@ struct ProcessSession {
     exited_rx: tokio::sync::watch::Receiver<bool>,
     readers_done: tokio::sync::watch::Receiver<bool>,
     output: Arc<Mutex<String>>,
+    max_output_chars: usize,
     stdin: Arc<AsyncMutex<Option<ProcessStdin>>>,
 }
 
@@ -242,35 +243,72 @@ impl LocalBackend {
         self.max_output_size.max(PROCESS_OUTPUT_WINDOW_CHARS)
     }
 
-    /// The end of `input`, at most `keep` bytes. A line the cut falls in is left out whole when
-    /// another follows it, and otherwise the word it falls in (dropped if no safe boundary
-    /// remains): the rest of a cut secret would not be recognised and redacted.
-    fn slice_to_tail_chars(input: &str, keep: usize) -> String {
+    /// Byte offset leaving the end of `input`, at most `keep` bytes. A line the cut falls in is
+    /// left out whole when another follows it, and otherwise the word it falls in (dropped if no
+    /// safe boundary remains): the rest of a cut secret would not be recognised and redacted.
+    fn tail_cut_offset(input: &str, keep: usize) -> usize {
         if input.len() <= keep {
-            return input.to_string();
+            return 0;
         }
         let mut start = input.len() - keep;
-        while start < input.len() && !input.is_char_boundary(start) {
+        while !input.is_char_boundary(start) {
             start += 1;
         }
         let (before, tail) = input.split_at(start);
         if before.ends_with('\n') {
-            return tail.to_string();
+            return start;
         }
         ['\n', ' ', '\t']
-            .iter()
-            .filter_map(|&end| tail.split_once(end))
-            .map(|(_, rest)| rest)
-            .find(|rest| !rest.is_empty())
-            .unwrap_or("")
-            .to_string()
+            .into_iter()
+            .filter_map(|delim| tail.split_once(delim))
+            .find(|(_, rest)| !rest.is_empty())
+            .map_or(input.len(), |(_, rest)| input.len() - rest.len())
+    }
+
+    /// Byte offset keeping at least `retain` trailing bytes on a valid UTF-8 boundary.
+    fn retain_tail_offset(input: &str, retain: usize) -> usize {
+        let mut cut = input.len().saturating_sub(retain);
+        while !input.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        cut
+    }
+
+    /// The end of `input`, at most `keep` bytes, cut only on a secret-safe boundary.
+    fn slice_to_tail_chars(input: &str, keep: usize) -> String {
+        input[Self::tail_cut_offset(input, keep)..].to_string()
     }
 
     fn append_output(output: &Mutex<String>, text: &str, max_chars: usize) {
-        let mut guard = output.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = output
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if max_chars == 0 {
+            guard.clear();
+            return;
+        }
+        let retain = max_chars.saturating_add(1);
+        if text.len() > max_chars {
+            let cut = Self::retain_tail_offset(text, retain);
+            guard.clear();
+            guard.push_str(&text[cut..]);
+            return;
+        }
+        if guard.len().saturating_add(text.len()) > max_chars.saturating_mul(2) {
+            let keep_prefix = retain.saturating_sub(text.len());
+            let cut = Self::retain_tail_offset(&guard, keep_prefix);
+            guard.drain(..cut);
+        }
         guard.push_str(text);
-        if guard.len() > max_chars {
-            *guard = Self::slice_to_tail_chars(&guard, max_chars);
+    }
+
+    fn trim_output_to_limit(output: &Mutex<String>, max_chars: usize) {
+        let mut guard = output
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cut = Self::tail_cut_offset(&guard, max_chars);
+        if cut > 0 {
+            guard.drain(..cut);
         }
     }
 
@@ -283,11 +321,11 @@ impl LocalBackend {
     }
 
     fn read_output_snapshot(session: &ProcessSession) -> String {
-        session
+        let guard = session
             .output
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::slice_to_tail_chars(&guard, session.max_output_chars)
     }
 
     fn process_summary(session: &ProcessSession) -> Value {
@@ -329,7 +367,7 @@ impl LocalBackend {
             match stream.read(&mut chunk).await {
                 Ok(0) => break,
                 Ok(read) => {
-                    let text = String::from_utf8_lossy(&chunk[..read]).to_string();
+                    let text = String::from_utf8_lossy(&chunk[..read]);
                     Self::append_output(&output, &text, max_output_chars);
                 }
                 Err(err) => {
@@ -339,6 +377,7 @@ impl LocalBackend {
                 }
             }
         }
+        Self::trim_output_to_limit(&output, max_output_chars);
     }
 
     fn append_bytes(output: &Arc<Mutex<Vec<u8>>>, bytes: &[u8], max_bytes: usize) {
@@ -897,6 +936,7 @@ impl TerminalBackend for LocalBackend {
                 exited_rx,
                 readers_done,
                 output: output.clone(),
+                max_output_chars,
                 stdin,
             };
             self.background_processes
@@ -921,6 +961,7 @@ impl TerminalBackend for LocalBackend {
                     Self::await_reader(stdout_task),
                     Self::await_reader(stderr_task),
                 );
+                Self::trim_output_to_limit(&output, max_output_chars);
                 let _ = stdin_ref.lock().await.take();
                 let _ = readers_done_tx.send(true);
             });
@@ -1340,5 +1381,7 @@ impl TerminalBackend for LocalBackend {
     }
 }
 
+#[cfg(test)]
+mod append_output_tests;
 #[cfg(test)]
 pub(crate) mod tests;
