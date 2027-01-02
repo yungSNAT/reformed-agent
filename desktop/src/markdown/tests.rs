@@ -248,6 +248,15 @@ fn handles_malformed_inline_delimiters_and_non_table_pipes_safely() {
         wiki.html
     );
 
+    let stray_close = render_markdown(") [ok](https://example.test/ok)");
+    assert!(
+        stray_close
+            .html
+            .contains(") <a href=\"https://example.test/ok\" rel=\"noopener noreferrer\">ok</a>"),
+        "an unmatched closing parenthesis before a link must stay literal text: {}",
+        stray_close.html
+    );
+
     let bad_table = "| a | b |\n| x | y |\n";
     let bad_table_doc = render_markdown(bad_table);
     assert!(
