@@ -35,7 +35,17 @@ fn decode_percent_fixed_point(input: &str) -> String {
 
 pub(super) fn is_sensitive_key(key: &str, set: &[&str]) -> bool {
     let decoded = decode_percent_fixed_point(key);
-    decoded
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, b) in decoded.bytes().enumerate() {
+        match b {
+            b'[' => depth += 1,
+            b']' => depth = depth.saturating_sub(1),
+            b'?' if depth == 0 => start = idx + 1,
+            _ => {}
+        }
+    }
+    decoded[start..]
         .split(['[', ']'])
         .any(|part| set.iter().any(|entry| entry.eq_ignore_ascii_case(part)))
 }
@@ -69,19 +79,29 @@ fn separator_len(rest: &[u8]) -> usize {
     }
 }
 
-fn push_pair(out: &mut String, pair: &str, sensitive_keys: &[&str]) {
-    let mut chunks = pair.split('?').peekable();
-    while let Some(chunk) = chunks.next() {
-        match chunk.split_once('=') {
-            Some((key, _value)) if is_sensitive_key(key, sensitive_keys) => {
-                out.push_str(key);
-                out.push_str("=***");
+fn push_pair(out: &mut String, mut pair: &str, sensitive_keys: &[&str]) {
+    loop {
+        let Some((key, value)) = pair.split_once('=') else {
+            out.push_str(pair);
+            return;
+        };
+        if is_sensitive_key(key, sensitive_keys) {
+            out.push_str(key);
+            out.push_str("=***");
+            return;
+        }
+        out.push_str(key);
+        out.push('=');
+        match value.split_once('?') {
+            Some((prefix, rest)) => {
+                out.push_str(prefix);
+                out.push('?');
+                pair = rest;
+            }
+            None => {
+                out.push_str(value);
                 return;
             }
-            _ => out.push_str(chunk),
-        }
-        if chunks.peek().is_some() {
-            out.push('?');
         }
     }
 }

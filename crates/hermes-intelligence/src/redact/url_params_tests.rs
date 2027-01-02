@@ -204,3 +204,44 @@ fn redacts_url_fragments_whilst_preserving_benign_hashes() {
         assert_eq!(redact_sensitive_text(input), input);
     }
 }
+
+#[test]
+fn redacts_bracketed_question_mark_keys_and_preserves_benign_routes() {
+    let secret_cases = [
+        (
+            "https://example.test/?access_token[tenant?region]=opaque-cobalt",
+            "https://example.test/?access_token[tenant?region]=***",
+        ),
+        (
+            "https://example.test/?access_token%5Btenant?region%5D=opaque-cobalt",
+            "https://example.test/?access_token%5Btenant?region%5D=***",
+        ),
+        (
+            "https://example.test/#/oauth/cb?access_token[tenant?region]=opaque-cobalt",
+            "https://example.test/#/oauth/cb?access_token[tenant?region]=***",
+        ),
+        (
+            "https://example.test/#state=ok?access_token[tenant?region]=opaque-cobalt",
+            "https://example.test/#state=ok?access_token[tenant?region]=***",
+        ),
+        (
+            "https://example.test/#/users/[id]?access_token=opaque-cobalt",
+            "https://example.test/#/users/[id]?access_token=***",
+        ),
+        (
+            "https://example.test/#/oauth/cb?foo[bar]%3Faccess_token=opaque-cobalt",
+            "https://example.test/#/oauth/cb?foo[bar]%3Faccess_token=***",
+        ),
+    ];
+    for (input, expected) in secret_cases {
+        assert!(holds_credential(input), "expected credential in {input}");
+        let redacted = redact_sensitive_text(input);
+        assert_eq!(redacted, expected);
+        assert_eq!(redact_sensitive_text(&redacted), expected);
+        assert!(!holds_credential(&redacted));
+    }
+
+    let benign = "https://example.test/docs#token?page=2";
+    assert!(!holds_credential(benign));
+    assert_eq!(redact_sensitive_text(benign), benign);
+}
