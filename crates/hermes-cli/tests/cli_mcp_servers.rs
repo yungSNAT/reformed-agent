@@ -209,10 +209,102 @@ fn query_budgets_reach_the_provider(home: &Path, marker: &Path) {
     }
 }
 
-const TEST_NAMES: [&str; 3] = [
+/// A chat turn through `gateway run` offers the server's tool, once it has
+/// connected in the background.
+fn gateway_turns_offer_configured_servers_tools(home: &Path, marker: &Path) {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let server = runtime.block_on(MockServer::start());
+    runtime.block_on(
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "chatcmpl-fixture", "object": "chat.completion",
+                "model": "deterministic", "created": 0, "choices": [{
+                    "index": 0, "message": {"role": "assistant", "content": "ready"},
+                    "finish_reason": "stop"
+                }]
+            })))
+            .mount(&server),
+    );
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|listener| listener.local_addr())
+        .expect("free port")
+        .port();
+    let token = format!("fixture-{}", uuid::Uuid::new_v4());
+    // The `mcp` tool's reach follows the CLI's tools, so the gateway lists
+    // each MCP tool in either mode.
+    let settings = format!(
+        r#"mcp_tool_mode: gateway
+streaming:
+  enabled: false
+platforms:
+  api_server:
+    enabled: true
+    token: {token}
+    host: 127.0.0.1
+    port: {port}
+    allowed_users: [fixture-client]
+"#
+    );
+    write_home(home, marker, &server.uri(), &settings);
+    let log = home.join("gateway-test.log");
+    let output = std::fs::File::create(&log).expect("gateway log");
+    let mut gateway = std::process::Command::new(assert_cmd::cargo::cargo_bin("reformed"))
+        .current_dir(home)
+        .args(["gateway", "run"])
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .stdin(std::process::Stdio::null())
+        .stdout(output.try_clone().expect("share log"))
+        .stderr(output)
+        .spawn()
+        .expect("start the gateway");
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("client");
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut offered = Vec::new();
+    while Instant::now() < deadline && !offered.iter().any(|name| name == SESSION_TOOL) {
+        std::thread::sleep(Duration::from_millis(250));
+        let turn = client
+            .post(format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .bearer_auth(&token)
+            .timeout(Duration::from_secs(20))
+            .json(&json!({
+                "user": "fixture-client",
+                "messages": [{"role": "user", "content": "ping"}]
+            }));
+        let _ = runtime.block_on(async { turn.send().await?.bytes().await });
+        let requests = runtime.block_on(server.received_requests()).unwrap();
+        offered = requests
+            .last()
+            .and_then(|request| request.body_json::<Value>().ok())
+            .and_then(|body| body["tools"].as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
+            .collect();
+    }
+    let _ = gateway.kill();
+    let _ = gateway.wait();
+    let transcript = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        offered.iter().any(|name| name == SESSION_TOOL),
+        "{SESSION_TOOL} missing from the gateway's tools {offered:?}\n{transcript}"
+    );
+    assert!(!offered.iter().any(|name| name == "mcp"), "{offered:?}");
+}
+
+const TEST_NAMES: [&str; 4] = [
     "app_session_registers_configured_server_tools",
     "oneshot_session_starts_configured_servers",
     "query_budgets_reach_the_provider",
+    "gateway_turns_offer_configured_servers_tools",
 ];
 
 fn main() {
@@ -236,7 +328,7 @@ fn main() {
         .filter(|arg| !arg.starts_with('-'))
         .collect();
     let selected = |name: &str| filters.is_empty() || filters.iter().any(|f| name.contains(f));
-    let [app_test, oneshot_test, budget_test] = TEST_NAMES;
+    let [app_test, oneshot_test, budget_test, gateway_test] = TEST_NAMES;
     if !TEST_NAMES.into_iter().any(selected) {
         return;
     }
@@ -268,5 +360,9 @@ fn main() {
     if selected(budget_test) {
         query_budgets_reach_the_provider(home.path(), &marker);
         println!("{budget_test}: ok");
+    }
+    if cfg!(feature = "gateway-api-server") && selected(gateway_test) {
+        gateway_turns_offer_configured_servers_tools(home.path(), &marker);
+        println!("{gateway_test}: ok");
     }
 }
